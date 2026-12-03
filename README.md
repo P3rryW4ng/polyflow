@@ -113,6 +113,8 @@ python3 manage.py init --workspace "/绝对路径/你的项目" --state "/绝对
 
 ## 维护与验证
 
+Android 的同一模块可以同时使用 XML 和 Compose。已登记项目可以直接派发「新增收藏 Tab」。想看开发者收到了哪些文件、怎样选择技术，可以运行[双栈 Android 对照示例](examples/mixed-tabs/README.md)。
+
 ![Codex 主窗口、调度器、四个岗位和项目工作区的关系](docs/assets/architecture.png)
 
 每次迭代先选定一个可观察的结果。用真实入口或能说明边界的测试验证它，再同步架构图、使用说明和近期目标。近期优先验证**协调者实现可替换**。当前已有按岗位切换说明、模型和后端的能力，按配置替换整套分析逻辑仍在规划中。[当前架构](docs/architecture.md) · [下一步和完成条件](docs/roadmap.md)
