@@ -10,13 +10,15 @@ from policy import enforce
 ANDROID_MODULES = HERE/"adapters/android"
 INSTRUCTIONS = {
     "developer":"在分配模块内只编辑生产 Java/Kotlin 或 Android layout 资源。files 返回完整文件。",
-    "tester":("逐一为 gradle_tasks 中每个直接模块新增独立 JUnit 测试。gradle_tasks 回复完整任务路径字符串列表，"
-              "expected_tests 每项填写 task、class_name（JVM 全名）、method_name。按原合同与公开资源测试。"),
+    "tester":("你只负责依据本次投递的 public_context、existing_tests 和合同编写测试，用单个 JSON 回传完整文件。"
+              "按已有测试的 JUnit 版本与公开 API 写可在本地 JVM 执行的新用例。每个直接模块至少一项。"
+              "Gradle、Git、终端、设备和文件操作由调度程序执行；本岗位直接返回 JSON，无需调用工具。"
+              "gradle_tasks 回复完整任务路径字符串列表，expected_tests 每项填写 task、class_name（JVM 全名）、method_name。"),
     "reviewer":REVIEW_GUIDE
 }
 
 
-def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_review=None):
+def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_review=None,scope_request=None):
     sys.path.insert(0,str(ANDROID_MODULES))
     try:
         from android_engine import WorkflowError as AndroidError, run_android
@@ -25,8 +27,22 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
         def deliver(*,role,model,docs,schema,mode):
             delivered={k:v for k,v in docs.items() if k!="private_note"}
             delivered.update(contract=contract,standards=standards,role_contract=INSTRUCTIONS[role])
+            if role=="developer" and "decision" in schema["required"]:
+                delivered["role_contract"]+=" 在 decision 中简述你选择的实现技术、依据的项目文件和调用关系。"
+            if role=="developer" and "read_more" in schema["required"]:
+                delivered["role_contract"]+=" 需要补读源码时，按 source_selection 的说明使用 read_more。"
             if role=="reviewer": delivered["requirement_sources"]=read(out/"sources.json")
             answer=rooms.call(role,delivered,review_schema(contract,docs["change_id"],docs["evidence_id"],docs.get("commit")) if role=="reviewer" else schema)
+            if role=="developer":
+                # Measure the actual documents sent across the role boundary.
+                # Public symbol projections are generated summaries, not file bodies.
+                rooms.calls[-1]["file_inputs"] = {
+                    kind: {name:len(content.encode("utf-8")) for name,content in values.items()
+                           if name!="api_signatures"}
+                    for kind,values in (("production",delivered["production_sources"]),
+                                        ("public_context",delivered["public_context"]),
+                                        ("project_standards",standards["project"]))
+                }
             if role in ("developer","tester"):
                 changed.update(f["path"] for f in answer["files"])
                 enforce(standards["machine_rules"],changed)
@@ -44,7 +60,9 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
                 # The Android engine only publishes diagnostics from its own error type.
                 rooms.check(str(error))
                 raise AndroidError(str(error)) from None
-        settings={key:config[key] for key in ("gradle_version","java_home","sdk_root","gradle_bin","readonly_modules_cache","require_red") if key in config}
+        settings={key:config[key] for key in ("gradle_version","java_home","sdk_root","gradle_bin","readonly_modules_cache",
+                                              "require_red","developer_context_mode","developer_explain") if key in config}
+        settings["developer_context_request"]=scope_request or contract["summary"]
         settings.update(repository=str(repo),models={r:v["model"] for r,v in rooms.role_map.items() if r!="coordinator"},private_documents={})
         with tempfile.TemporaryDirectory(prefix="workflow-android-config-") as tmp:
             path=Path(tmp)/"config.json";save(path,settings)
@@ -55,7 +73,7 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
     if result.get("status")!="passed":
         if public_review:
             save(out / "review.json", public_review)
-        failure = {key: result[key] for key in ("status", "failed_stage", "failure_kind", "candidates", "commit",
+        failure = {key: result[key] for key in ("status", "failed_stage", "failure_kind", "candidates", "commit","developer_context",
                                                  "parent_commit", "change_id", "evidence_id") if key in result}
         failure.update(reason=result.get("reason", "请查阅 Android 适配器报告。"), android_report="android/report.json")
         rooms.check(failure)
@@ -90,4 +108,4 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
     save(out / "review.json", public_review)
     return dict(status="passed",change_id=result["change_id"],evidence_id=result["evidence_id"],patch_sha256=result["patch_sha256"],
                 evidence_passed=True,review_passed=True,changed_sources=result["changed_production"],changed_tests=result["changed_tests"],
-                postimages=post,android_report="android/report.json")
+                postimages=post,android_report="android/report.json",developer_context=result.get("developer_context",{}))

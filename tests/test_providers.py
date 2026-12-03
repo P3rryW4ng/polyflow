@@ -1,5 +1,6 @@
 """Metadata, isolation boundaries and role receipt regression tests (no inference)."""
 import os
+import time
 from pathlib import Path
 import tempfile
 import unittest
@@ -40,6 +41,19 @@ class ClaudeControl:
 
 
 class ProvidersTests(unittest.TestCase):
+    def test_unavailable_codex_event_reports_only_a_known_category(self):
+        session = codex.Session.__new__(codex.Session)
+        session.deadline = time.monotonic() + 5
+        session.thread_id = "test"
+        session.events = Mock()
+        for kind, label in [("commandExecution", "commandExecution"), ("private label", "其他事件")]:
+            session.events.get.return_value = {"method":"item/started", "params":{
+                "threadId":"test", "item":{"type":kind, "text":"private arguments"}}}
+            with self.assertRaises(ModelCallError) as error:
+                session.next()
+            self.assertIn(label, str(error.exception))
+            self.assertNotIn("private", str(error.exception))
+
     def test_catalog_aliases_are_resolved_and_do_not_prove_inference(self):
         rows = claude.model_rows([{"value": "default", "resolvedModel": ID}, {"value": "sonnet", "resolvedModel": ID},
                                   {"value": "old-selection", "displayName": "an unresolved alias"}])

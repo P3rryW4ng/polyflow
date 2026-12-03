@@ -112,7 +112,10 @@ class Session:
             item = params.get("item", {})
             kind = item.get("type")
             if kind not in {"userMessage", "agentMessage", "reasoning"}:
-                raise ModelCallError("Codex 角色尝试使用超出范围的能力，已拒绝交付。")
+                # Expose a protocol category, never the tool arguments, output or role documents.
+                label = kind if kind in {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall",
+                                         "webSearch", "plan", "contextCompaction"} else "其他事件"
+                raise ModelCallError(f"Codex 角色产生了本岗位未开放的事件（{label}），已拒绝交付。")
             if method == "item/completed" and kind == "agentMessage" and item.get("phase") != "commentary":
                 self.message = item.get("text")
         if method == "model/rerouted":

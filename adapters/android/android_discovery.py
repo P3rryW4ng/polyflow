@@ -247,6 +247,10 @@ def choose_modules(requirement, acceptance, directories, source_index, docs):
             reasons[next(iter(owners))].append("源码或资源标识 "+symbol)
     for mod, words in semantic_evidence(text, docs).items():
         reasons[mod].append("模块公开文档中的特有表述 "+ "、".join(words))
+    if not reasons and len(directories)==1 and not re.search(r"(?<![\w:]):[A-Za-z0-9_-]", text):
+        from android_context import navigation_request
+        if navigation_request(requirement):
+            reasons[next(iter(directories))].append("唯一已注册的业务模块，继续按导航入口定位源码")
     if not reasons:
         candidates = sorted({m for owners in by_symbol.values() for m in owners}) or sorted(directories)
         options = [{"module": n, "symbols": sorted(source_index[n] - {"androidmanifest"})[:8]}

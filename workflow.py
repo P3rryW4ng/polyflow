@@ -323,7 +323,8 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None):
                 stage="delivery"
                 if android:
                     from android_bridge import run_android_job
-                    result=run_android_job(repo,base,rooms,contract,standards,out,config,before_review=before_review)
+                    result=run_android_job(repo,base,rooms,contract,standards,out,config,before_review=before_review,
+                                           scope_request=title)
                 else:
                     result=run_generic(repo,base,plan,rooms,contract,standards,out,config,extension,before_review=before_review)
                     if result["status"]=="needs_changes" and before_review is None:

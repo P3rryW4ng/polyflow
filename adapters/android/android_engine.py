@@ -260,6 +260,8 @@ class Broker:
         call_role = self.dispatch
         docs = deepcopy({**self.shared, **extra, "private_note": self.read_note(role, role)})
         scope = SCOPES[role]
+        if role == "developer" and "source_selection" in extra:
+            scope = scope | {"source_selection"}
         if role == "reviewer" and "commit" in extra:
             scope = scope | {"commit", "parent_commit"}
         if set(docs) != scope:
@@ -278,6 +280,59 @@ class Broker:
         if not isinstance(value, dict) or set(value) != set(schema["required"]):
             raise WorkflowError("角色交付字段不完整。")
         return value
+
+
+def development_delivery(broker, originals, roots, contexts, direct, config, requirement, model, mode, report, acceptance=()):
+    from android_context import select_sources
+    strategy = config.get("developer_context_mode", "auto")
+    explain = config.get("developer_explain", False)
+    if strategy not in ("auto", "full") or type(explain) is not bool:
+        raise WorkflowError("开发者上下文选项无效。")
+    eligible = sorted(p for p in originals if allowed_edit(p, roots, "developer"))
+    context = select_sources(originals, eligible, [i["module_dir"] for i in direct.values()],
+                             config.get("developer_context_request") or requirement, strategy, "\n".join([requirement, *acceptance]))
+    selected = context["production_files"]
+    focused = context["mode"] == "entry"
+    remaining = sorted(set(eligible) - set(selected)) if focused else []
+    context.update(public_files=sorted(contexts), name_only_files=remaining, deliveries=[], total_production_bytes=0)
+    report["developer_context"] = context
+    for attempt in range(2):
+        docs = {"production_sources": texts(originals, selected), "owned_roots": roots}
+        schema = dict(DEV_SCHEMA["properties"])
+        if explain or focused:
+            schema["decision"] = dict(STRING, description="简述实际选择的实现方式，引用所见入口或调用关系作为依据。")
+        if focused:
+            route = {k: context[k] for k in ("manifest", "entry", "edges", "ui_evidence")}
+            if attempt == 0:
+                # Names only; file bodies must be explicitly requested within the approved snapshot.
+                schema["read_more"] = {"type": "array", "items": STRING}
+                route.update(available_files=remaining, instruction="资料足够时交付 files 和空 read_more；需要补读时提交空 files 和最多 12 个 available_files 路径。")
+            docs["source_selection"] = route
+        sent = sum(len(originals[p][0]) for p in selected)
+        context.update(production_files=selected, production_bytes=sent)
+        context["total_production_bytes"] += sent
+        context["deliveries"].append({"production_files": selected, "production_bytes": sent})
+        delivery = broker.call("developer", docs, obj(schema), model, mode, report)
+        if "decision" in schema:
+            decision = delivery["decision"]
+            if not isinstance(decision, str) or not 1 <= len(decision.strip()) <= 3000:
+                raise WorkflowError("开发者须给出简短、可公开核对的实现依据。")
+            context["decision"] = decision.strip()
+        more = delivery.get("read_more", [])
+        if (not isinstance(more, list) or len(more) > 12
+                or any(not isinstance(p, str) or p not in remaining for p in more)
+                or len(more) != len(set(more))):
+            raise WorkflowError("补读请求须在本次候选源码清单内。")
+        if more:
+            if delivery["files"] != []:
+                raise WorkflowError("补读须在交付代码前完成。")
+            selected = sorted(set(selected) | set(more))
+            context["name_only_files"] = sorted(set(remaining) - set(more))
+            continue
+        production = edits(delivery, roots, originals, "developer")
+        if any(p in originals and p not in selected for p in production):
+            raise WorkflowError("开发者试图修改未投递的既有文件，请先补读对应源码。")
+        return production
 
 
 def edits(value, roots, originals, role):
@@ -523,9 +578,8 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["stages"][stage] = "passed"
 
         stage = "developer"
-        delivery = broker.call(stage, {"production_sources":texts(originals, [p for p in originals if allowed_edit(p, proots, stage)]),
-                                      "owned_roots":proots}, DEV_SCHEMA, models[stage], mode, report)
-        production = edits(delivery, proots, originals, stage)
+        production = development_delivery(broker, originals, proots, contexts, direct, config,
+                                          requirement, models[stage], mode, report, acceptance)
         if any(not any(p.startswith(module_prefix(i["module_dir"]) + "src/") for p in production)
                for i in direct.values()):
             raise WorkflowError("开发交付未覆盖发现的每个直接变更模块，请核对需求、模块划分和改动。")

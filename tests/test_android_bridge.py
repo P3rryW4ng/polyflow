@@ -139,6 +139,12 @@ class BridgeTest(unittest.TestCase):
         report = self.run_case()
         self.assertEqual(report["status"], "passed", report)
         self.assertEqual(list(self.observed), list(ROLES))
+        sent = self.observed["developer"]
+        receipt = next(c["file_inputs"] for c in report["model_calls"] if c["role"]=="developer")
+        self.assertEqual(receipt["production"], {p:len(s.encode()) for p,s in sent["production_sources"].items()})
+        self.assertEqual(receipt["public_context"], {p:len(s.encode()) for p,s in sent["public_context"].items()
+                                                      if p!="api_signatures"})
+        self.assertEqual(receipt["project_standards"], {p:len(s.encode()) for p,s in sent["standards"]["project"].items()})
         self.assertEqual(len({r["private_note"]["marker"] for r in self.observed.values()}), 4)
         self.assertEqual(sum(not row["allowed"] for row in report["isolation"]), 12)
         for role, documents in self.observed.items():
