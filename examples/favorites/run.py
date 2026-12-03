@@ -101,16 +101,20 @@ def write_walkthrough(root, result):
     (root / "walkthrough.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-def run(output, review_model):
-    root = output.expanduser().absolute()
-    root.mkdir(parents=True, exist_ok=False)
-    root = root.resolve()
+def prepare_project(root, list_ready=False):
     repo = root / "project"
     shutil.copytree(EXAMPLE / "project", repo)
+    if list_ready:
+        for name, directory in (("FavoritesList.java", JAVA), ("FavoritesListTest.java", TEST)):
+            shutil.copyfile(EXAMPLE / "deliveries" / name, repo / directory / name)
     git(repo, "init", "--template=", "-q", "-b", "main")
     git(repo, "add", ".")
     git(repo, "-c", "user.name=Polyflow Demo", "-c", "user.email=demo@example.invalid",
         "commit", "-qm", "Android 首页基线")
+    return repo
+
+
+def run_job(root, repo, title, steps, review_model, reply):
     state = root / "state"
     roles = {role: {"backend": "example", "model": "recorded-" + role} for role in ROLES}
     if review_model:
@@ -119,21 +123,29 @@ def run(output, review_model):
     run_id = str(uuid.uuid4())
     job = state / "jobs" / run_id
     save(state / "config.json", config)
-    save(job / "request.json", {"title": TITLE, "files": [], "subtasks": STEPS, "config": config})
+    save(job / "request.json", {"title": title, "files": [], "subtasks": steps, "config": config})
     save(job / "status.json", {"run_id": run_id, "state": "running"})
     print(f"Task {run_id}\nRepository {repo}", flush=True)
     # The example supplies authored role replies in-process. The same worker,
     # artifact checks, Git operations and Gradle runner serve normal MCP jobs.
     with patch.dict(os.environ, POLYFLOW_STATE=str(state)), \
-            patch("providers.call_role", side_effect=role_player(review_model)), \
+            patch("providers.call_role", side_effect=reply), \
             (job / "active.lock").open("a") as active:
         fcntl.flock(active, fcntl.LOCK_EX)
         server.work(run_id)
-        result = server.status(run_id)
+        return server.status(run_id)
+
+
+def run(output, review_model):
+    root = output.expanduser().absolute()
+    root.mkdir(parents=True, exist_ok=False)
+    root = root.resolve()
+    repo = prepare_project(root)
+    result = run_job(root, repo, TITLE, STEPS, review_model, role_player(review_model))
     save(root / "run.json", result)
     if result.get("result", {}).get("status") == "subtasks_passed":
         write_walkthrough(root, result)
-    print(json.dumps({"job": run_id, "state": result.get("state"),
+    print(json.dumps({"job": result["run_id"], "state": result.get("state"),
                       "result": result.get("result", {}).get("status"), "receipt": str(root / "run.json")},
                      ensure_ascii=False, indent=2), flush=True)
     return result

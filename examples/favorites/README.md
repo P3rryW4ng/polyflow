@@ -17,3 +17,14 @@ python3 examples/favorites/run.py --output ../favorites-live --live-reviewer gpt
 示例在两种模式下都需要 Polyflow Android 适配器支持的 macOS Gradle 运行环境。这个项目使用 Android SDK 35、Gradle 8.13、Android Gradle Plugin 8.13.2 和 JUnit 4.13.2。运行器从本机只读缓存离线解析依赖。详细配置见[仓库 README](../../README.md)。
 
 打开输出目录里的 `walkthrough.md` 查看实际提交号、评审意见及测试报告。示例项目在 `project/`，两个提交保存在同一个本地 `polyflow/<任务号>` 分支，初始首页保存在 `main`。用 `git -C project log --all --oneline --graph` 查看两个分支。
+
+## 比较两种都通过测试的写法
+
+收藏列表已经实现，现在要给首页添加收藏入口。从相同的父提交派两次相同的导航需求。一个候选在 `HomePage.open` 调用 `FavoritesList.rows`，另一个在同一位置直接复制标题。两者执行相同的 Gradle 测试，分别交给同一个真实评审模型，评审依据是项目的 [FAV-01 规则](project/QUALITY.md)。使用本机可用的 Codex 模型和全新的输出目录。
+
+```sh
+python3 examples/favorites/compare_reviews.py \
+  --output ../favorites-quality --live-reviewer gpt-6.2-astra
+```
+
+打开输出目录里的 `comparison.json` 对照两个提交的测试与评审。在 `state/jobs/` 可以查看原始 Gradle 报告和模型回执。协调者的规格、开发者提供的两份候选和测试者的用例均由示例预先给定，便于检查单行实现差异如何影响真实评审。
