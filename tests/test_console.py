@@ -32,7 +32,7 @@ class TestConsole(unittest.TestCase):
         self.workspace.mkdir()
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
-        for f in ("server.py","manage.py","archive_job.py","common.py","AGENTS.md"):
+        for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
         (self.package/"workflow.py").write_text(
@@ -69,7 +69,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
                          {"list_models","get_roles","set_roles","inspect_project","start_job","status",
-                          "apply_change","archive_job"})
+                          "apply_change","archive_job","create_worktree"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
         before=self.tool("get_roles")["roles"]
@@ -116,14 +116,16 @@ class TestConsole(unittest.TestCase):
 
     def test_reinit_updates_factory_console_instructions_and_protects_custom_edits(self):
         template=(HERE/"AGENTS.md").read_text()
-        old,marker,_=template.partition("- 发布后，")
-        self.assertTrue(marker)
         path=self.state/"console/AGENTS.md"
-        path.write_text(old)
         args=("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
-        self.cli(*args)
-        self.assertEqual(path.read_text(),template)
-        custom=old+"项目自定义的工作说明\n"
+        for first_new_line in ("- 发布后，","- 需要临时 Git 工作树"):
+            with self.subTest(first_new_line=first_new_line):
+                old,marker,_=template.partition(first_new_line)
+                self.assertTrue(marker)
+                path.write_text(old)
+                self.cli(*args)
+                self.assertEqual(path.read_text(),template)
+        custom=template+"项目自定义的工作说明\n"
         path.write_text(custom)
         result=subprocess.run([sys.executable,str(self.package/"manage.py"),*args],env=self.env,capture_output=True)
         self.assertNotEqual(result.returncode,0)

@@ -41,7 +41,9 @@ TOOLS = [
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("apply_change","用户明确确认写回指定作业后调用；只接受已验收通过的版本。",
          dict(RID,confirmed={"type":"boolean","const":True}),["run_id","confirmed"]),
-    tool("archive_job","发布后按指定 Git 提交或标签预览清理清单。用户明确确认归档后，传入预览返回的提交号和 confirmed=true；status 仍可查发布索引。",
+    tool("create_worktree","需要临时 Git 工作树时，为指定作业创建并登记；同一用途重试沿用 key。返回独立的工作树路径。",
+         dict(RID,key={"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"}),["run_id","key"]),
+    tool("archive_job","发布后按 Git 提交或标签预览本单文件和登记的工作树，展示各工作树清理或保留的原因。用户确认后传预览的完整提交号和 confirmed=true。有受保护工作树时可稍后用同一提交号继续。",
          dict(RID,revision=STR,confirmed={"type":"boolean"}),["run_id","revision"]),
 ]
 
@@ -319,8 +321,25 @@ def archive_job(run_id,revision,confirmed=False):
     with job_lock(job):
         return archive(job,load_config(),revision,confirmed)
 
+def create_worktree(run_id,key):
+    from archive_job import archive_index, job_lock
+    from managed_worktrees import create
+    job=job_dir(run_id)
+    config=load_config()
+    with job_lock(job):
+        if archive_index(job,config) is not None:
+            raise ValueError("已进入归档的作业不能创建工作树。")
+        request=read_json(job/"request.json")
+        state=read_json(job/"status.json")
+        if binding(request["config"])!=binding(config) or state.get("run_id")!=run_id:
+            raise ValueError("工作树申请与登记的作业或项目不符。")
+        if state.get("state") not in {"running","finished"}:
+            raise ValueError("该作业当前不能申请工作树。")
+        return create(job,config,key)
 
-HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,start_job,status,apply_change,archive_job)}
+
+HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,start_job,status,apply_change,
+                                     create_worktree,archive_job)}
 
 
 def dispatch(message):

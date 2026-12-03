@@ -13,8 +13,11 @@ import tomllib
 import server
 
 HERE=Path(__file__).resolve().parent
-# Factory console instructions shipped before release archives were introduced.
-PRE_ARCHIVE_INSTRUCTIONS_SHA256="8e35ce699d563c69e2e2e66be9bc2c77aa8ae00e31bdb57ffb2e302365801ee1"
+# Only update unmodified factory instructions in an existing console.
+LEGACY_INSTRUCTIONS_SHA256={
+    "8e35ce699d563c69e2e2e66be9bc2c77aa8ae00e31bdb57ffb2e302365801ee1",
+    "e584ec6997033eda0b6fad400122e6b447aa8eeb89017bb86db7df42a386d70c",
+}
 
 
 def _existing(path, *, directory):
@@ -62,7 +65,7 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
             name in {".codex",".claude",".ssh",".aws"} for name in state.parts):
         raise ValueError("状态目录应是本项目独立目录。")
     project=state/"console"
-    if any(repo.is_relative_to(p) or inputs.is_relative_to(p) for p in (project,state/"jobs")):
+    if any(repo.is_relative_to(p) or inputs.is_relative_to(p) for p in (project,state/"jobs",state/"worktrees")):
         raise ValueError("业务源码、需求资料和控制台/作业目录须独立。")
     config=state/"config.json"
     with server.assignment_lock():
@@ -83,7 +86,7 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
         if instructions.is_symlink() or instructions.resolve()!=instructions:
             raise ValueError("console/AGENTS.md 已存在其他指令，请选择独立的状态目录。")
         installed = instructions.read_bytes() if instructions.exists() else None
-        if installed is not None and installed!=expected and hashlib.sha256(installed).hexdigest()!=PRE_ARCHIVE_INSTRUCTIONS_SHA256:
+        if installed is not None and installed!=expected and hashlib.sha256(installed).hexdigest() not in LEGACY_INSTRUCTIONS_SHA256:
             raise ValueError("console/AGENTS.md 已存在其他指令，请选择独立的状态目录。")
         dest=project/".codex"/"config.toml"
         dest.parent.mkdir(exist_ok=True)
@@ -149,6 +152,9 @@ def main():
     p=cmd("apply")
     p.add_argument("run_id")
     p.add_argument("--confirmed",action="store_true")
+    p=cmd("worktree")
+    p.add_argument("run_id")
+    p.add_argument("--key",required=True,help="本单内的工作树用途，例如 favorites-list")
     p=cmd("archive")
     p.add_argument("run_id")
     p.add_argument("--revision",required=True,help="包含本次交付的 Git 提交号或发布标签")
@@ -173,6 +179,8 @@ def main():
             result=server.status(args.run_id,args.wait)
         elif args.action=="apply":
             result=server.apply_change(args.run_id,args.confirmed)
+        elif args.action=="worktree":
+            result=server.create_worktree(args.run_id,args.key)
         elif args.action=="archive":
             result=server.archive_job(args.run_id,args.revision,args.confirmed)
     except (ValueError,OSError,subprocess.SubprocessError,RuntimeError) as exc:

@@ -8,6 +8,7 @@ import re
 import stat
 
 from common import WorkflowError, canonical, git, safe_path, sha
+import managed_worktrees
 
 
 PUBLIC = {"contract.json", "project.json", "sources.json", "standards.json", "evidence.json",
@@ -105,8 +106,8 @@ def _record(job, config):
 
 
 def _summary(record):
-    return {**{key: record[key] for key in ("run_id", "workspace_id", "release_commit", "file_count", "byte_count")},
-            "state": record["phase"]}
+    keys = ("run_id", "workspace_id", "release_commit", "file_count", "byte_count", "worktree_count")
+    return {**{key: record[key] for key in keys if key in record}, "state": record["phase"]}
 
 
 def archive_index(job, config):
@@ -345,7 +346,7 @@ def _remove_entry(path, entry):
             os.unlink(path.name, dir_fd=parent)
 
 
-def _finish(job, record, confirmed):
+def _finish(job, config, record, confirmed):
     manifest = record["pending"]
     if not isinstance(manifest, dict) or sha(canonical(manifest)) != record["pending_sha256"]:
         _reject("归档中的资源清单已损坏。")
@@ -357,17 +358,44 @@ def _finish(job, record, confirmed):
     remaining = _inventory(job, files, directories)
     if any(manifest.get(name) != entry for name, entry in remaining.items()):
         _reject("待清理材料在归档中断后发生变化。")
+    response = _summary(record)
+    if not confirmed:
+        response["files"] = sorted(name for name, entry in remaining.items() if entry[0] == "file")
+    outcomes = {}
+    if "worktrees_sha256" in record:
+        ledger = job / managed_worktrees.LEDGER
+        if not os.path.lexists(ledger) or sha(_data(ledger)) != record["worktrees_sha256"]:
+            _reject("工作树登记表已丢失或更改，请保留作业材料。")
+        # Keep the ledger and every delivery file until all owned trees have
+        # been handled. Crash recovery can repeat an already successful Git
+        # removal: the resource owner then reports that registration as absent.
+        cleared = {key: value for key, value in record.items() if key != "worktrees_sha256"}
+        _check_stage(job, canonical(cleared) + b"\n")
+        operation = managed_worktrees.cleanup if confirmed else managed_worktrees.preview
+        rows = operation(job, config, record["release_commit"])
+        if len(rows) != record["worktree_count"]:
+            _reject("归档中的工作树数量与登记表不一致。")
+        outcomes["worktrees"] = rows
+        if any(row["action"] == "keep" for row in rows):
+            return {**response, **outcomes, "file_cleanup_deferred": True}
+        if not confirmed:
+            return {**response, **outcomes}
+        if any(row["action"] not in {"removed", "absent"} for row in rows):
+            _reject("工作树清理未返回明确结果，已保留作业材料。")
+        # Persist this boundary before deleting the ledger itself.
+        _store(job, cleared)
+        record = cleared
     final = {key: value for key, value in record.items() if key not in {"pending", "pending_sha256"}}
     final["phase"] = "archived"
     _check_stage(job, canonical(final) + b"\n")
     if not confirmed:
-        return {**_summary(record), "files": sorted(name for name, entry in remaining.items() if entry[0] == "file")}
+        return response
     for name in sorted(remaining, key=lambda value: (-len(Path(value).parts), value)):
         _remove_entry(job / name, remaining[name])
     if _inventory(job, files, directories):
         _reject("清理期间出现新的资源，已停止归档。")
     _store(job, final)
-    return _summary(final)
+    return {**_summary(final), **outcomes}
 
 
 def archive(job, config, release, confirmed=False):
@@ -393,7 +421,7 @@ def archive(job, config, release, confirmed=False):
             _reject("该任务已绑定另一发布提交。")
         if record["phase"] == "archived":
             return _summary(record)
-        return _finish(job, record, confirmed)
+        return _finish(job, config, record, confirmed)
     active = job / "active.lock"
     _regular(active)
     with os.fdopen(os.open(active, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
@@ -402,15 +430,27 @@ def archive(job, config, release, confirmed=False):
         except BlockingIOError:
             _reject("后台任务仍在运行。")
         request, report = _delivery(job, config, folder, commit)
-        manifest = _inventory(job, _allowed(job, report))
+        allowed = _allowed(job, report)
+        ledger = job / managed_worktrees.LEDGER
+        resource_fields = {}
+        preview = {}
+        if os.path.lexists(ledger):
+            allowed.add(Path(managed_worktrees.LEDGER))
+            digest = sha(_data(ledger))
+            rows = managed_worktrees.preview(job, config, commit)
+            resource_fields = {"worktree_count": len(rows), "worktrees_sha256": digest}
+            preview["worktrees"] = rows
+            if any(row["action"] == "keep" for row in rows):
+                preview["file_cleanup_deferred"] = True
+        manifest = _inventory(job, allowed)
         files = sorted(name for name, entry in manifest.items() if entry[0] == "file")
         record = {"run_id": job.name, "phase": "archiving", "release_commit": commit,
                   "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(_binding(config))),
                   "request_sha256": request_fingerprint(request["title"], request["files"], config),
                   "file_count": len(files), "byte_count": sum(manifest[name][3] for name in files),
-                  "pending": manifest, "pending_sha256": sha(canonical(manifest))}
+                  "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields}
         _check_stage(job, canonical(record) + b"\n")
         if not confirmed:
-            return {**_summary(record), "state": "archive_preview", "files": files}
+            return {**_summary(record), "state": "archive_preview", "files": files, **preview}
         _store(job, record)
-        return _finish(job, record, True)
+        return _finish(job, config, record, True)
