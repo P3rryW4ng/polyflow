@@ -1,0 +1,4 @@
+{
+  "protected_paths": ["**/generated/*", "src/dispatch/__init__.py"],
+  "max_changed_files": 4
+}

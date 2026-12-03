@@ -1,0 +1,171 @@
+"""Verify actual Git/plain-folder delivery, permission routing and traceability gates."""
+import shutil
+import sys
+import tempfile
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from common import HERE, ROLES, WorkflowError, read, save, sha, git
+from apply_change import apply_job
+from rooms import Rooms
+from workflow import validate_contract, check_review, run_job, changes_for, expected_cases
+from policy import enforce
+from workspace import view
+
+
+class RulesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.repo=self.root/"workspace"
+        shutil.copytree(HERE/"sample-project",self.repo,ignore=shutil.ignore_patterns(".git","__pycache__"))
+        self.roles={r:{"backend":"codex","model":"unit-model"} for r in ROLES}
+        self.config={"workspace":str(self.repo),"input_root":str(HERE/"sample-inputs"),"roles":self.roles}
+        self.out=self.root/"jobs/a/artifacts"
+
+    def test_all_pairwise_private_reads_are_checked(self):
+        rooms=Rooms(self.repo,self.roles)
+        self.assertEqual((sum(d["allowed"] for d in rooms.audit),len(rooms.audit)),(4,16))
+        with self.assertRaises(WorkflowError):rooms.check({"result":rooms.read_note("tester","tester")["text"]})
+        with self.assertRaises(PermissionError):rooms.read_note("reviewer","coordinator")
+
+    def test_contract_and_gates_refuse_stale_evidence_and_unresolved_sources(self):
+        d=[{"name":"附件","segments":[{"id":"doc#A1","text":"需求"}]}]
+        c=dict(summary="功能",terms=[],acceptance=[dict(id="A",check="验证",refs=["fake"])],questions=[],bindings=[])
+        with self.assertRaises(WorkflowError):validate_contract(c,d)
+        c["acceptance"][0]["refs"]=["doc#A1"];validate_contract(c,d)
+        v=dict(approved=True,standards_met=True,reason="ok",checks=[dict(id="A",passed=True,reason="x")],change_id="x",evidence_id="old")
+        with self.assertRaises(WorkflowError):check_review(v,c,"x","new")
+        with self.assertRaises(WorkflowError):expected_cases({"cases":[{"source":"tests/t.py","method_name":"test_x","acceptance_ids":["Z"]}]},{"tests/t.py":"x"},c["acceptance"])
+
+    def test_protected_paths_and_test_ownership(self):
+        with self.assertRaises(WorkflowError):enforce({"protected_paths":["src/locked/*"],"max_changed_files":2},["src/locked/a.py"])
+        plan={"production_roots":["."],"test_roots":["tests"],"production_files":["m.py"],"test_files":["tests/test_old.py"],"profile":"python-unittest"}
+        for role,path in (("developer","tests/helper.py"),("tester","m.py"),("tester","tests/test_old.py")):
+            with self.assertRaises(WorkflowError):changes_for({"files":[dict(path=path,content="something\n")]},role,plan,{"tests/test_old.py":(b"old",False)})
+
+    def run_product(self, adjust=None):
+        path="src/dispatch/labels.py"; test="tests/test_today.py"
+        def call(backend,model,role,doc,schema):
+            if role=="coordinator":
+                val=dict(summary="0 显示今天",terms=[],questions=[],bindings=[],acceptance=[dict(id="A",check="0 显示今天",refs=["chat"])])
+            elif role=="developer":
+                val=dict(files=[dict(path=path,content='def shipping_label(days: int) -> str:\n    return "今天" if days == 0 else "已过期" if days < 0 else f"{days} 天后"\n')])
+            elif role=="tester":
+                self.assertNotIn("sources",doc)
+                val=dict(files=[dict(path=test,content="import unittest\nfrom dispatch.labels import shipping_label\nclass Today(unittest.TestCase):\n    def test_today(self):\n        self.assertEqual(shipping_label(0), '今天')\n")],cases=[dict(source=test,method_name="test_today",acceptance_ids=["A"])])
+            else:
+                val=dict(test_brief=[],approved=True,standards_met=True,reason="OK",checks=[dict(id="A",passed=True,reason="OK")],change_id=doc["change_id"],evidence_id=doc["evidence_id"])
+            return (adjust(role,doc,val) if adjust else val),{"unit_test":True}
+        def checks(snapshot,plan,out):
+            out.mkdir(parents=True)
+            green="今天" in (snapshot/path).read_text()
+            raw=out/"unittest.json";save(raw,{"unit_test":True})
+            return dict(status="passed" if green else "tests_failed",executed=1,failures=int(not green),skipped=0,
+                        cases=[dict(class_name="Today",source=test,method_name="test_today",status="passed" if green else "failed")],
+                        case_artifact=raw.name,case_artifact_sha256=sha(raw.read_bytes()))
+        with patch("providers.call_role",side_effect=call),patch("workflow.run_checks",side_effect=checks):
+            result=run_job(self.config,"0 显示今天",[],self.out)
+        self.assertEqual(result["status"],"passed",result)
+        return test
+
+    def test_plain_folder_real_patch_then_idempotent(self):
+        test=self.run_product()
+        self.assertEqual(apply_job(self.config,self.out)["status"],"applied")
+        self.assertFalse((self.repo/".git").exists())
+        self.assertTrue((self.repo/test).is_file())
+        self.assertEqual(apply_job(self.config,self.out)["status"],"already_applied")
+
+    def test_manually_edited_folder_refuses_apply(self):
+        self.run_product()
+        (self.repo/"src/dispatch/labels.py").write_text("manual change")
+        with self.assertRaises(WorkflowError):apply_job(self.config,self.out)
+
+    def test_git_worktree_real_patch_without_staging(self):
+        git(self.repo,"init","-q");git(self.repo,"add",".")
+        git(self.repo,"-c","user.name=Sample","-c","user.email=demo@localhost","commit","-qm","base")
+        self.run_product()
+        self.assertEqual(apply_job(self.config,self.out)["status"],"applied")
+        self.assertFalse(git(self.repo,"diff","--cached","--name-only").stdout)
+
+    def test_cannot_apply_changed_review(self):
+        self.run_product()
+        save(self.out/"review.json",{"approved":True})
+        with self.assertRaises(WorkflowError):apply_job(self.config,self.out)
+
+    def test_refused_review_retries_once_with_public_role_specific_feedback(self):
+        calls={role:[] for role in ROLES}
+        reviews=[]
+        reason="请简化发货倒计时实现中的重复判断。"
+        brief=["核对输入零时显示的标签。"]
+        def adjust(role,docs,result):
+            calls[role].append(deepcopy(docs))
+            if role=="developer":
+                result["files"][0]["content"]+=f"# Candidate implementation {len(calls[role])}\n"
+            elif role=="reviewer":
+                if not reviews:
+                    result.update(approved=False,reason=reason,test_brief=brief)
+                reviews.append(deepcopy(result))
+            return result
+
+        self.run_product(adjust)
+        self.assertEqual([len(calls[r]) for r in ROLES],[1,2,2,2])
+        contract=read(self.out/"contract.json")
+        for role in ("developer","tester","reviewer"):
+            self.assertTrue(all(payload["contract"]==contract for payload in calls[role]))
+        self.assertEqual(calls["developer"][1]["public_review_feedback"],reason)
+        first_tester,second_tester=calls["tester"]
+        self.assertEqual(second_tester,{**first_tester,"observable_test_requests":brief})
+        for payload in calls["tester"]:
+            for key in ("diff","sources","public_review_feedback","test_evidence"):
+                self.assertNotIn(key,payload)
+            self.assertNotIn(reason,str(payload))
+            self.assertNotIn("Candidate implementation",str(payload))
+        history=self.out/"attempts"/"01"
+        self.assertEqual(read(history/"review.json"),reviews[0])
+        self.assertEqual(read(self.out/"review.json"),reviews[1])
+        self.assertEqual(read(history/"decision.json")["status"],"needs_changes")
+        self.assertNotEqual(reviews[0]["change_id"],reviews[1]["change_id"])
+        self.assertEqual((history/"change.patch").read_text(),calls["reviewer"][0]["diff"])
+        self.assertEqual((self.out/"change.patch").read_text(),calls["reviewer"][1]["diff"])
+        self.assertEqual(read(history/"evidence.json"),calls["reviewer"][0]["test_evidence"])
+        self.assertEqual(read(self.out/"report.json")["prior_attempt"]["review"],"attempts/01/review.json")
+
+    def test_delivery_summary_uses_verified_contract_terms_and_actual_checks(self):
+        from server import delivery_summary
+        def bind(role,docs,result):
+            if role=="coordinator":
+                symbol=next(s for s in docs["project"]["public_symbols"] if s["symbol"].endswith("shipping_label"))
+                result["bindings"]=[dict(term="发货倒计时",target_id=symbol["id"],reason="发货标签入口",refs=["chat"])]
+            return result
+        test=self.run_product(bind)
+        report=read(self.out/"report.json")
+        summary=delivery_summary(self.out,report)
+        contract=read(self.out/"contract.json")
+        self.assertEqual(summary["summary"],contract["summary"])
+        self.assertEqual(summary["acceptance"],contract["acceptance"])
+        self.assertEqual(summary["terms"][0]["documents"],["主窗口"])
+        self.assertEqual(summary["terms"][0]["target"]["path"],"src/dispatch/labels.py")
+        self.assertEqual(summary["review"],read(self.out/"review.json"))
+        self.assertEqual(summary["material_files"],sorted(report["artifact_sha256"]))
+        counts=summary["actual_tests"]
+        self.assertEqual((counts["baseline"]["status"],counts["candidate"]["executed"]),("tests_failed",1))
+        self.assertEqual(counts["cases"],[dict(source=test,method="test_today",acceptance_ids=["A"],
+                                              candidate="passed",failed_before=True)])
+        self.assertTrue(summary["diff"]["complete"])
+        self.assertIn(test,summary["diff"]["text"])
+        for name in ("contract.json","sources.json","project.json","public-symbols.json","evidence.json","review.json","change.patch"):
+            with self.subTest(tampered=name):
+                path=self.out/name
+                original=path.read_bytes()
+                try:
+                    path.write_bytes(original+b" ")
+                    with self.assertRaisesRegex(ValueError,"验收后有变化"):
+                        delivery_summary(self.out,report)
+                finally:
+                    path.write_bytes(original)
+
+
+if __name__=="__main__":unittest.main()

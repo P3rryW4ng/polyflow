@@ -1,0 +1,348 @@
+"""Project-local MCP control plane for Polyflow. Run without arguments for stdio."""
+import contextlib
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_STATE = HERE / "local-state"
+ROLES = ("coordinator", "developer", "tester", "reviewer")
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+STR = {"type":"string"}
+RID = {"run_id":{"type":"string","format":"uuid"}}
+
+
+def tool(name, desc, fields=None, required=(), read_only=False):
+    schema = {"type":"object", "properties":fields or {}, "required":list(required), "additionalProperties":False}
+    return {"name":name, "description":desc, "inputSchema":schema,
+            "annotations":{"readOnlyHint":read_only}}
+
+
+assignment = {"type":"object", "properties":{"backend":STR,"model":STR}, "required":["backend","model"],
+              "additionalProperties":False}
+TOOLS = [
+    tool("list_models","读取已安装后端的实时模型目录、隔离身份和模型可用性说明。",read_only=True),
+    tool("inspect_project","识别当前项目、模块、受控测试入口及适配范围。",read_only=True),
+    tool("get_roles","查看当前项目四个角色的后端和模型。",read_only=True),
+    tool("set_roles","按实际隔离身份与目录，持久化指定角色的具体模型；已启动的任务继续使用派单时的配置。",
+         {"roles":{"type":"object","properties":dict.fromkeys(ROLES,assignment),"minProperties":1,
+                   "additionalProperties":False}},["roles"]),
+    tool("start_job","派发一段需求及已登记目录中的附件，返回可重连的 run_id。重复传输沿用 request_id。",
+         {"title":{"type":"string","maxLength":12000},"files":{"type":"array","maxItems":12,"items":STR},
+          "request_id":{"type":"string","minLength":1,"maxLength":128}},[]),
+    tool("status","查看本次派单状态与公开产物。running 时继续等待。",dict(RID,wait_seconds={
+        "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
+    tool("apply_change","用户明确确认写回指定作业后调用；只接受已验收通过的版本。",
+         dict(RID,confirmed={"type":"boolean","const":True}),["run_id","confirmed"]),
+]
+
+
+def state_dir():
+    state=Path(os.environ.get("POLYFLOW_STATE", DEFAULT_STATE)).expanduser().resolve()
+    if state==Path.home() or any(p in {".codex",".claude",".ssh",".aws"} for p in state.parts):
+        raise ValueError("状态目录须位于项目专用文件夹。")
+    return state
+
+
+def save_json(path, value):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as tmp:
+        json.dump(value,tmp,ensure_ascii=False,indent=2)
+        tmp.write("\n")
+        tmp.flush()
+        os.fsync(tmp.fileno())
+    os.replace(tmp.name,path)
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@contextlib.contextmanager
+def assignment_lock():
+    state = state_dir()
+    state.mkdir(mode=0o700,parents=True,exist_ok=True)
+    with (state/"config.lock").open("a+b") as stream:
+        fcntl.flock(stream,fcntl.LOCK_EX)
+        yield
+
+
+def load_config():
+    path = state_dir()/"config.json"
+    if not path.is_file() or path.resolve()!=path:
+        raise ValueError("没有找到项目登记，请先使用 manage.py init。")
+    return read_json(path)
+
+
+def list_models():
+    from providers import list_providers
+    return list_providers()
+
+
+def select_roles(roles, catalog):
+    if not isinstance(roles,dict) or not roles or set(roles)-set(ROLES):
+        raise ValueError("请选择 coordinator、developer、tester 或 reviewer。")
+    for role, spec in roles.items():
+        if not isinstance(spec,dict) or set(spec)!={"backend","model"} or not all(
+                isinstance(val,str) and 0<len(val)<=200 for val in spec.values()):
+            raise ValueError("每个角色需要明确的 backend 和 model。")
+        backend, model = spec["backend"], spec["model"]
+        provider = catalog.get(backend, {})
+        if (provider.get("installed") is not True or provider.get("catalog_status")!="ok" or
+                provider.get("isolation_status") not in {"checked","checked_on_call"} or
+                provider.get("isolated_auth_status")!="signed_in"):
+            raise ValueError(f"{role} 所选后端的独立执行环境、认证或实时目录尚不可用：{backend}。")
+        item = next((v for v in provider["models"] if v["id"]==model and v.get("kind")=="model"),None)
+        if item is None or item.get("availability") in {"unavailable","denied"}:
+            raise ValueError(f"{role} 的模型不是此后端可选的具体模型：{model}。请调用 list_models。")
+
+
+def default_roles(catalog):
+    # Prefer the catalogued Codex default when both authenticated transports are available.
+    for key in sorted(catalog,key=lambda k:(k!="codex",k)):
+        provider = catalog[key]
+        available = [item["id"] for item in provider.get("models",[]) if item.get("kind")=="model" and
+                     item.get("availability") not in {"unavailable","denied"}]
+        if not available:
+            continue
+        primary = next((v["id"] for v in provider["models"] if v.get("default") and v["id"] in available),available[0])
+        reviewer = next((m for m in available if key=="codex" and m.endswith("-astra") and m!=primary),primary)
+        roles = {r:{"backend":key, "model":reviewer if r in {"coordinator","reviewer"} else primary} for r in ROLES}
+        try:
+            select_roles(roles,catalog)
+        except ValueError:
+            continue
+        return roles
+    raise ValueError("没有已在独立执行环境认证且能列出具体模型的后端，请先核对 models 输出。")
+
+
+def get_roles():
+    return {"roles":load_config()["roles"], "availability":"目录允许选择，实际执行以每个角色的运行回执为准。"}
+
+
+def set_roles(roles):
+    select_roles(roles,list_models())
+    with assignment_lock():
+        conf=load_config()
+        conf["roles"] = {**conf["roles"],**roles}
+        save_json(state_dir()/"config.json",conf)
+        return {"roles":conf["roles"],"availability":"已核对目录与独立身份，模型实际可调用性以本次回执为准。"}
+
+
+def inspect_project():
+    from workspace import view
+    from project import inspect_project as inspect
+    from extensions import route
+    config=load_config()
+    with view(config["workspace"]) as (repo, base, kind):
+        plan,_=route(repo,base,inspect(repo,base),config)
+        return {**plan,"workspace_type":kind}
+
+
+def job_dir(run_id):
+    try:
+        good = isinstance(run_id,str) and str(uuid.UUID(run_id)) == run_id
+    except ValueError:
+        good = False
+    if not good:
+        raise ValueError("run_id 须为 start_job 返回的 UUID。")
+    return state_dir() / "jobs" / run_id
+
+
+def binding(config):
+    return {k:v for k,v in config.items() if k!="roles"}
+
+
+def start_job(title="",files=None,request_id=None):
+    files=[] if files is None else files
+    if (not isinstance(title,str) or len(title)>12000 or not isinstance(files,list) or len(files)>12 or
+            any(not isinstance(p,str) or not p.strip() or len(p)>2000 for p in files) or not (title.strip() or files)):
+        raise ValueError("请提供有效需求或至多 12 个附件路径。")
+    if request_id is not None and (not isinstance(request_id,str) or not 1<=len(request_id.strip())<=128):
+        raise ValueError("request_id 须为 1–128 个字符。")
+    config = load_config()
+    state = state_dir()
+    run_id = str(uuid.uuid4() if request_id is None else uuid.uuid5(uuid.NAMESPACE_URL,
+                 "polyflow:"+str(state)+":"+request_id))
+    job = job_dir(run_id)
+    submitted = {"title":title, "files":files}
+    initial = {"state":"running","run_id":run_id}
+    job.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+    # Publish the locked, fully written job directory once across connection or process retries.
+    with tempfile.TemporaryDirectory(prefix=".new-",dir=job.parent) as temp:
+        pending=Path(temp)
+        save_json(pending/"request.json",dict(submitted,config=config))
+        save_json(pending/"status.json",initial)
+        with (pending/"active.lock").open("w") as active:
+            fcntl.flock(active,fcntl.LOCK_EX)
+            try:
+                pending.rename(job)
+            except OSError as exc:
+                if exc.errno not in {errno.EEXIST,errno.ENOTEMPTY}:
+                    raise
+                old=read_json(job/"request.json")
+                if any(old[k]!=v for k,v in submitted.items()) or binding(old["config"])!=binding(config):
+                    raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
+                return status(run_id)
+            try:
+                env={**os.environ,"POLYFLOW_STATE":str(state)}
+                subprocess.Popen([sys.executable,"-I",str(Path(__file__).resolve()),"--worker",run_id],
+                       pass_fds=(active.fileno(),),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL,start_new_session=True)
+            except OSError:
+                save_json(job/"status.json",{**initial,"state":"failed","error":"未能启动后台进程。"})
+    return status(run_id)
+
+
+def delivery_summary(folder,report):
+    """Expose the accepted public evidence to a chat without filesystem permissions."""
+    from common import sha
+    def verified(name,raw=False):
+        data=(folder/name).read_bytes()
+        if sha(data)!=report["artifact_sha256"][name]:
+            raise ValueError("公开交付材料在验收后有变化。")
+        return data if raw else json.loads(data)
+    contract=verified("contract.json")
+    sources=verified("sources.json")
+    verified("project.json")
+    evidence=verified("evidence.json")
+    review=verified("review.json")
+    source_names={s["id"]:d["name"] for d in sources for s in d["segments"]}
+    index=verified("public-symbols.json") if "public-symbols.json" in report["artifact_sha256"] else []
+    targets={row["id"]:row for row in index}
+    terms=[{**b,"target":targets.get(b["target_id"]),"documents":list(dict.fromkeys(source_names[r] for r in b["refs"]))}
+           for b in contract["bindings"]]
+    if "candidate" in evidence:
+        counts={phase:{k:evidence[phase].get(k) for k in ("status","executed","failures","skipped")}
+                for phase in ("baseline","candidate")}
+        checks={**counts,"cases":evidence["tests"]}
+    else:
+        checks={"gradle_tasks":evidence["checks"]["tasks"]}
+    patch=verified("change.patch",raw=True).decode("utf-8")
+    return {"summary":contract["summary"],"terms":terms,"acceptance":contract["acceptance"],
+            "diff":{"text":patch[:16000],"complete":len(patch)<=16000,"path":"change.patch"},
+            "actual_tests":checks,"review":review,"material_files":sorted(report["artifact_sha256"])}
+
+
+def status(run_id,wait_seconds=0):
+    job=job_dir(run_id)
+    if type(wait_seconds) is not int or not 0<=wait_seconds<=15:
+        raise ValueError("wait_seconds 应为 0–15 的整数。")
+    if not (job/"request.json").is_file():
+        raise ValueError("当前状态目录中没有这个任务。")
+    if binding(read_json(job/"request.json")["config"])!=binding(load_config()):
+        raise ValueError("作业所属工作区配置已改变。")
+    limit=time.monotonic()+wait_seconds
+    while True:
+        res=read_json(job/"status.json")
+        if res["state"]=="running":
+            with (job/"active.lock").open("r") as active:
+                try:
+                    fcntl.flock(active,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:
+                    pass
+                else:
+                    res=read_json(job/"status.json")
+                    if res["state"]=="running":
+                        res={**res,"state":"failed","error":"后台进程在交付结果前终止。"}
+                        save_json(job/"status.json",res)
+        if res["state"]!="running" or time.monotonic()>=limit:
+            response={**res, "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
+            report=res.get("result",{})
+            if report.get("status")=="passed" and report.get("artifact_sha256"):
+                response["delivery"]=delivery_summary(job/"artifacts",report)
+            return response
+        time.sleep(min(0.2,max(0,limit-time.monotonic())))
+
+
+def work(run_id):
+    job=job_dir(run_id)
+    req=read_json(job/"request.json")
+    try:
+        if binding(req["config"])!=binding(load_config()):
+            raise ValueError("工作区设置在派单后改变。")
+        from workflow import run_job
+        result=run_job(req["config"],req["title"],req["files"],job/"artifacts")
+        final={"state":"finished","result":result}
+    except Exception as exc:
+        final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
+    save_json(job/"status.json",{**final,"run_id":run_id})
+
+
+def apply_change(run_id,confirmed):
+    if confirmed is not True:
+        raise ValueError("此工具需要用户明确确认写回该版本。")
+    record=status(run_id)
+    if record["state"]!="finished" or record.get("result",{}).get("status")!="passed":
+        raise ValueError("只有已通过验收的任务可以写回。")
+    from apply_change import apply_job
+    job=job_dir(run_id)
+    return apply_job(read_json(job/"request.json")["config"],job/"artifacts")
+
+
+HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,start_job,status,apply_change)}
+
+
+def dispatch(message):
+    rid=message.get("id")
+    def error(code,msg):
+        return {"jsonrpc":"2.0","id":rid,"error":{"code":code,"message":msg}}
+    method=message.get("method")
+    if message.get("jsonrpc")!="2.0" or not isinstance(method,str):
+        return error(-32600,"Invalid Request")
+    if "id" not in message:
+        return None
+    params=message.get("params",{})
+    if not isinstance(params,dict):
+        return error(-32602,"Invalid params")
+    if method=="initialize":
+        version=params.get("protocolVersion")
+        result={"protocolVersion":version if version in VERSIONS else VERSIONS[0],
+                "capabilities":{"tools":{}},"serverInfo":{"name":"polyflow","version":"1.0"}}
+    elif method=="ping":
+        result={}
+    elif method=="tools/list":
+        result={"tools":TOOLS}
+    elif method=="tools/call":
+        name=params.get("name")
+        args=params.get("arguments",{})
+        if not isinstance(name,str) or name not in HANDLERS or not isinstance(args,dict):
+            return error(-32602,"Unknown tool or invalid arguments")
+        try:
+            value=HANDLERS[name](**args)
+            result={"content":[{"type":"text","text":json.dumps(value,ensure_ascii=False)}]}
+        except Exception as exc:
+            message=str(exc) if isinstance(exc,(TypeError,ValueError)) else getattr(exc,"public_message",None)
+            result={"isError":True,"content":[{"type":"text","text":message or "服务未能完成这次请求。"}]}
+    else:
+        return error(-32601,"Method not found")
+    return {"jsonrpc":"2.0","id":rid,"result":result}
+
+
+def serve():
+    for line in sys.stdin:
+        try:
+            request=json.loads(line)
+            reply=dispatch(request) if isinstance(request,dict) else {"jsonrpc":"2.0","id":None,
+                   "error":{"code":-32600,"message":"Invalid Request"}}
+        except (ValueError,TypeError):
+            reply={"jsonrpc":"2.0","id":None,"error":{"code":-32700,"message":"Parse error"}}
+        if reply is not None:
+            print(json.dumps(reply,ensure_ascii=False),flush=True)
+
+
+if __name__ == "__main__":
+    # -I ignores PYTHONPATH and the caller's current directory. Import only the installed kit.
+    sys.path.insert(0,str(HERE))
+    if len(sys.argv)==3 and sys.argv[1]=="--worker":
+        work(sys.argv[2])
+    elif len(sys.argv)==1:
+        serve()
+    else:
+        raise SystemExit("usage: python3 server.py")

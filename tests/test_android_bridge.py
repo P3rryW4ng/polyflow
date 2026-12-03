@@ -1,0 +1,243 @@
+"""Exercise real job/room/adapter and Git boundaries. Only model and Gradle are doubles."""
+from contextlib import contextmanager
+from copy import deepcopy
+from pathlib import Path
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import android_bridge
+import workflow
+from common import ROLES, canonical, git, read, sha
+from apply_change import apply_job
+
+
+JAVA = "app/src/main/java/product/Counter.java"
+JTEST = "app/src/test/java/product/NegativeTest.java"
+SOURCE = "src/counter.mjs"
+NTEST = "test/negative.test.mjs"
+ROLE_MAP = {role: {"backend": "codex" if role != "tester" else "claude", "model": "explicit-" + role}
+            for role in ROLES}
+
+
+@contextmanager
+def stub_gradle(fake):
+    sys.path.insert(0, str(android_bridge.ANDROID_MODULES))
+    try:
+        import gradle_runner
+        with patch.object(gradle_runner, "run_gradle", side_effect=fake):
+            yield
+    finally:
+        sys.path.remove(str(android_bridge.ANDROID_MODULES))
+
+
+class BridgeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        self.out = self.root / "job"
+        self.config = {"workspace": str(self.repo), "input_root": str(self.root),
+                       "require_red": True, "roles": ROLE_MAP, "private_root": str(self.root / "private")}
+        for role in ROLES:
+            self.write(self.root, "private/" + role + ".md", "Independent instructions for the " + role + " only.")
+        self.variant = "android"
+        self.replies = {}
+        self.observed = {}
+        self.revision = None
+        self.tamper = None
+        self.review_checks_pass = True
+
+    @staticmethod
+    def write(directory, rel, body):
+        name = directory / rel
+        name.parent.mkdir(parents=True, exist_ok=True)
+        name.write_text(body)
+
+    def fixture(self, variant):
+        self.variant = variant
+        self.write(self.repo, "AGENTS.md", "Every role must preserve the public API.")
+        if variant == "android":
+            self.write(self.repo, "settings.gradle", "include ':app'\n")
+            self.write(self.repo, "app/build.gradle", "plugins { id 'com.android.library' }\n")
+            self.write(self.repo, "app/PUBLIC-API.md", "product.Counter.normalize(int) returns a normalized count.")
+            self.write(self.repo, JAVA, "package product;\npublic class Counter { public static int normalize(int n) { return n; } }\n")
+            self.write(self.repo, "app/src/test/java/product/ExistingTest.java", "package product;\npublic class ExistingTest {}\n")
+        else:
+            self.write(self.repo, "package.json", '{"name":"counter","type":"module","scripts":{"test":"node --test"}}')
+            self.write(self.repo, "PUBLIC-API.md", "Import normalize(n) from src/counter.mjs; it returns a normalized count.")
+            self.write(self.repo, SOURCE, "export function normalize(n) { return n; }\n")
+            self.write(self.repo, "test/existing.test.mjs", "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+                       "import { normalize } from '../src/counter.mjs';\ntest('keeps positives', () => assert.equal(normalize(3), 3));\n")
+        git(self.repo, "init", "--template=", "-q")
+        git(self.repo, "add", ".")
+        git(self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "baseline")
+        self.revision = git(self.repo, "rev-parse", "HEAD").stdout.decode().strip()
+
+    def model(self, backend, model, role, documents, schema):
+        self.assertEqual({"backend": backend, "model": model}, ROLE_MAP[role])
+        self.assertEqual(documents["private_note"]["text"], "Independent instructions for the " + role + " only.")
+        serialized = json.dumps(documents)
+        self.assertNotIn("Independent instructions for the " + next(r for r in ROLES if r != role) + " only.", serialized)
+        self.assertTrue(documents["standards"]["user"])
+        self.assertEqual(documents["standards"]["project"], {"AGENTS.md": "Every role must preserve the public API."})
+        self.observed[role] = deepcopy(documents)
+        if role == "coordinator":
+            target = documents["project"]["public_symbols"][0]["id"]
+            summary = "For :app normalize negative counts to zero." if self.variant == "android" else "Normalize negative counts to zero."
+            value = {"summary": summary, "terms": [], "questions": [], "acceptance": [
+                {"id": "A1", "check": "Negative inputs return zero", "refs": ["chat"]}],
+                "bindings": [{"term": "counter", "target_id": target, "reason": "The public counter normalizes counts.", "refs": ["chat"]}]}
+        elif role == "developer":
+            source = JAVA if self.variant == "android" else SOURCE
+            original = documents.get("production_sources", documents.get("sources", {}))[source]
+            after = original.replace("return n;", "return Math.max(0, n);")
+            value = {"files": [{"path": source, "content": after}]}
+        elif role == "tester":
+            self.assertFalse({"production_sources", "sources", "diff", "test_evidence"} & set(documents))
+            if self.variant == "android":
+                value = {"files": [{"path": JTEST, "content":
+                         "package product;\nimport org.junit.Test;\nimport static org.junit.Assert.assertEquals;\n"
+                         "public class NegativeTest { @Test public void negativesToZero() { assertEquals(0, Counter.normalize(-1)); } }\n"}],
+                         "gradle_tasks": [":app:testDebugUnitTest"], "expected_tests": [
+                             {"task": ":app:testDebugUnitTest", "class_name": "product.NegativeTest", "method_name": "negativesToZero"}]}
+            else:
+                value = {"files": [{"path": NTEST, "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+                         "import { normalize } from '../src/counter.mjs';\ntest('handles negatives', () => assert.equal(normalize(-1), 0));\n"}],
+                         "cases": [{"source": NTEST, "method_name": "handles negatives", "acceptance_ids": ["A1"]}]}
+        else:
+            self.assertIn("Math.max(0, n)", documents["diff"])
+            value = {"test_brief": [], "approved": True, "standards_met": True, "reason": "Checked actual change.", "checks": [
+                {"id": "A1", "passed": self.review_checks_pass, "reason": "Observed before/after."}],
+                "change_id": documents["change_id"], "evidence_id": documents["evidence_id"]}
+            if self.tamper:
+                self.tamper(value)
+        self.replies[role] = deepcopy(value)
+        return value, {"backend": backend, "model": model, "role": role, "response_id": "fixture-" + role}
+
+    def gradle(self, snapshot, config, results_dir):
+        self.assertEqual(config["gradle_task"], ":app:testDebugUnitTest")
+        self.assertTrue((snapshot / JTEST).is_file())
+        passed = "Math.max(0, n)" in (snapshot / JAVA).read_text()
+        (results_dir / "junit-1.xml").write_text("<testsuite tests='1'/>\n")
+        return {"status": "passed" if passed else "tests_failed", "task": config["gradle_task"], "module_dir": "app",
+                "cases": [{"class_name": "product.NegativeTest", "method_name": "negativesToZero",
+                           "status": "passed" if passed else "failed"}], "xml_files": ["junit-1.xml"]}
+
+    def run_case(self):
+        with patch("providers.call_role", side_effect=self.model), stub_gradle(self.gradle):
+            return workflow.run_job(self.config, "Normalize negative counts to zero.", [], self.out)
+
+    def test_android_full_handoff_and_bound_bytes(self):
+        self.fixture("android")
+        report = self.run_case()
+        self.assertEqual(report["status"], "passed", report)
+        self.assertEqual(list(self.observed), list(ROLES))
+        self.assertEqual(len({r["private_note"]["marker"] for r in self.observed.values()}), 4)
+        self.assertEqual(sum(not row["allowed"] for row in report["isolation"]), 12)
+        for role, documents in self.observed.items():
+            self.assertEqual(documents["standards"], self.observed["coordinator"]["standards"])
+            for other in set(ROLES) - {role}:
+                self.assertNotIn(self.observed[other]["private_note"]["marker"], json.dumps(documents))
+        self.assertEqual(self.observed["reviewer"]["requirement_sources"], self.observed["coordinator"]["requirement_sources"])
+        patch_bytes = (self.out / "change.patch").read_bytes()
+        self.assertEqual(patch_bytes.decode(), self.observed["reviewer"]["diff"])
+        evidence = read(self.out / "evidence.json")
+        self.assertEqual(evidence, self.observed["reviewer"]["gradle_evidence"])
+        self.assertEqual(sha(patch_bytes), report["patch_sha256"])
+        self.assertEqual(sha(canonical(evidence)), report["evidence_id"])
+        self.assertEqual(sha(canonical({"base_commit": self.revision, "patch_sha256": sha(patch_bytes)})), report["change_id"])
+        self.assertEqual(evidence["checks"]["tasks"][0]["baseline"], "tests_failed")
+        self.assertEqual(evidence["checks"]["tasks"][0]["candidate"], "passed")
+        self.assertTrue(read(self.out / "review.json")["checks"][0]["passed"])
+        self.assertNotIn("Math.max", (self.repo / JAVA).read_text())
+        self.assertEqual(apply_job(self.config, self.out)["status"], "applied")
+        self.assertIn("Math.max", (self.repo / JAVA).read_text())
+        self.assertTrue((self.repo / JTEST).is_file())
+
+    def test_android_requires_every_acceptance_and_both_version_ids(self):
+        self.fixture("android")
+        for key, value in [("change_id", "older"), ("evidence_id", "older"), ("checks", [])]:
+            with self.subTest(key=key):
+                self.out = self.root / ("job-" + key)
+                self.tamper = lambda review: review.update({key: value})
+                report = self.run_case()
+                self.assertNotEqual(report["status"], "passed", report)
+                self.assertFalse((self.out / "change.patch").exists())
+
+    def test_android_applies_machine_rules_to_developer_and_tester(self):
+        self.fixture("android")
+        for role, path in [("developer", JAVA), ("tester", JTEST)]:
+            with self.subTest(role=role):
+                self.out = self.root / ("blocked-" + role)
+                self.config["policy_file"] = str(self.root / "policy.json")
+                self.write(self.root, "policy.json", json.dumps({"protected_paths": [path]}))
+                report = self.run_case()
+                self.assertEqual(report["status"], "blocked")
+                self.assertEqual(report["failed_stage"], role)
+                self.assertIn("保护的路径", report["reason"])
+                self.assertEqual(read(self.out / "android/report.json")["failed_stage"], role)
+                self.assertNotIn("reviewer", [c["role"] for c in report["model_calls"]])
+                self.assertFalse((self.out / "change.patch").exists())
+
+    def test_android_positive_verdict_does_not_override_failed_item(self):
+        self.fixture("android")
+        self.review_checks_pass = False
+        report = self.run_case()
+        self.assertEqual(report["status"], "needs_changes", report)
+        self.assertFalse(read(self.out / "review.json")["checks"][0]["passed"])
+        self.assertFalse((self.out / "change.patch").exists())
+
+    def test_android_rechecks_promoted_artifact_if_it_changes_after_inner_gate(self):
+        self.fixture("android")
+        with stub_gradle(self.gradle):
+            import android_engine
+            real_dispatch = android_engine.run_android
+            for artifact in ("change.patch", "gradle-evidence.json"):
+                with self.subTest(artifact=artifact):
+                    self.out = self.root / ("job-" + artifact)
+
+                    def alter_after_review(*args, **kwargs):
+                        result = real_dispatch(*args, **kwargs)
+                        self.assertEqual(result["status"], "passed", result)
+                        path = self.out / "android" / artifact
+                        if artifact == "change.patch":
+                            path.write_bytes(path.read_bytes().replace(b"Math.max(0, n)", b"Math.max(1, n)"))
+                        else:
+                            data = read(path)
+                            data["checks"]["passed"] = False
+                            path.write_text(json.dumps(data))
+                        return result
+
+                    with patch.object(android_engine, "run_android", side_effect=alter_after_review):
+                        report = self.run_case()
+                    self.assertEqual(report["status"], "blocked", report)
+                    self.assertIn("版本不符", report["reason"])
+                    self.assertFalse((self.out / "change.patch").exists())
+
+    def test_node_workflow_honors_same_rules_and_observes_actual_new_test(self):
+        if sys.platform != "darwin" or not shutil.which("node"):
+            self.skipTest("Real isolated node:test runner requires macOS and Node")
+        self.fixture("node")
+        report = self.run_case()
+        self.assertEqual(report["status"], "passed", report)
+        self.assertEqual(report["profile"], "node-test")
+        self.assertEqual(list(self.observed), list(ROLES))
+        self.assertEqual(report["changed_sources"], [SOURCE])
+        self.assertEqual(report["changed_tests"], [NTEST])
+        evidence = read(self.out / "evidence.json")
+        self.assertEqual(evidence["candidate"]["status"], "passed")
+        self.assertEqual(evidence["baseline"]["status"], "tests_failed")
+        self.assertTrue(evidence["tests"][0]["failed_before"])
+        self.assertEqual(self.observed["reviewer"]["test_evidence"], evidence)
+        self.assertFalse((self.repo / NTEST).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

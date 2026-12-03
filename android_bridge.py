@@ -1,0 +1,91 @@
+"""Run the previously verified Android adapter through the same four role selections."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+from common import HERE, REVIEW, WorkflowError, canonical, git, read, safe_path, save, sha
+from workflow import check_review, review_schema, REVIEW_GUIDE
+from policy import enforce
+
+ANDROID_MODULES = HERE/"adapters/android"
+INSTRUCTIONS = {
+    "developer":"在分配模块内只编辑生产 Java/Kotlin 或 Android layout 资源。files 返回完整文件。",
+    "tester":("逐一为 gradle_tasks 中每个直接模块新增独立 JUnit 测试。gradle_tasks 回复完整任务路径字符串列表，"
+              "expected_tests 每项填写 task、class_name（JVM 全名）、method_name。按原合同与公开资源测试。"),
+    "reviewer":REVIEW_GUIDE
+}
+
+
+def run_android_job(repo,base,rooms,contract,standards,out,config):
+    sys.path.insert(0,str(ANDROID_MODULES))
+    try:
+        from android_engine import WorkflowError as AndroidError, run_android
+        public_review={}
+        changed=set()
+        def deliver(*,role,model,docs,schema,mode):
+            delivered={k:v for k,v in docs.items() if k!="private_note"}
+            delivered.update(contract=contract,standards=standards,role_contract=INSTRUCTIONS[role])
+            if role=="reviewer": delivered["requirement_sources"]=read(out/"sources.json")
+            answer=rooms.call(role,delivered,review_schema(contract,docs["change_id"],docs["evidence_id"]) if role=="reviewer" else schema)
+            if role in ("developer","tester"):
+                changed.update(f["path"] for f in answer["files"])
+                enforce(standards["machine_rules"],changed)
+            if role=="reviewer":
+                accepted=check_review(answer,contract,docs["change_id"],docs["evidence_id"])
+                public_review.update(answer)
+                answer={k:answer[k] for k in schema["required"]}
+                answer["approved"]=accepted
+            return answer,rooms.calls[-1]["receipt"]
+
+        def dispatch(**arguments):
+            try:
+                return deliver(**arguments)
+            except WorkflowError as error:
+                # The Android engine only publishes diagnostics from its own error type.
+                rooms.check(str(error))
+                raise AndroidError(str(error)) from None
+        settings={key:config[key] for key in ("gradle_version","java_home","sdk_root","gradle_bin","readonly_modules_cache","require_red") if key in config}
+        settings.update(repository=str(repo),models={r:v["model"] for r,v in rooms.role_map.items() if r!="coordinator"},private_documents={})
+        with tempfile.TemporaryDirectory(prefix="workflow-android-config-") as tmp:
+            path=Path(tmp)/"config.json";save(path,settings)
+            result=run_android(contract["summary"],[v["check"] for v in contract["acceptance"]],path,out/"android",dispatch=dispatch)
+    finally:
+        sys.path.remove(str(ANDROID_MODULES))
+    if result.get("status")!="passed":
+        if public_review:
+            save(out / "review.json", public_review)
+        failure = {key: result[key] for key in ("status", "failed_stage", "failure_kind", "candidates") if key in result}
+        failure.update(reason=result.get("reason", "请查阅 Android 适配器报告。"), android_report="android/report.json")
+        rooms.check(failure)
+        return failure
+    if result["base_commit"] != base or not public_review:
+        raise WorkflowError("Android 交付的基线或评审缺失。")
+    # Bind the exact bytes crossing this adapter boundary to the accepted review.
+    # Verify and apply the same buffer even if an artifact is replaced on disk later.
+    patch = (out / "android/change.patch").read_bytes()
+    evidence_bytes = (out / "android/gradle-evidence.json").read_bytes()
+    evidence = json.loads(evidence_bytes)
+    patch_hash = sha(patch)
+    change_id = sha(canonical({"base_commit": base, "patch_sha256": patch_hash}))
+    evidence_id = sha(canonical(evidence))
+    if (result["patch_sha256"] != patch_hash or result["change_id"] != change_id
+            or result["evidence_id"] != evidence_id or evidence.get("base_commit") != base
+            or evidence.get("change_id") != change_id or evidence.get("checks", {}).get("passed") is not True
+            or not check_review(public_review, contract, change_id, evidence_id)):
+        raise WorkflowError("Android 补丁、Gradle 证据或逐项评审与已通过的版本不符。")
+    names = {safe_path(name) for name in result["changed_production"] + result["changed_tests"]}
+    with tempfile.TemporaryDirectory(prefix="workflow-android-apply-") as tmp:
+        git(repo, "clone", "--local", "--no-checkout", "-q", "--", str(repo), tmp)
+        git(tmp, "checkout", "--detach", "-q", base)
+        stats = git(tmp, "apply", "--numstat", "-z", "-", data=patch).stdout
+        actual = {safe_path(row.split(b"\t", 2)[2].decode()) for row in stats.rstrip(b"\0").split(b"\0") if row}
+        if names != actual:
+            raise WorkflowError("Android 补丁的实际文件与交付清单不同。")
+        git(tmp, "apply", "--whitespace=nowarn", "-", data=patch)
+        post = {name: sha((Path(tmp) / name).read_bytes()) for name in names}
+    (out / "change.patch").write_bytes(patch)
+    (out / "evidence.json").write_bytes(evidence_bytes)
+    save(out / "review.json", public_review)
+    return dict(status="passed",change_id=result["change_id"],evidence_id=result["evidence_id"],patch_sha256=result["patch_sha256"],
+                evidence_passed=True,review_passed=True,changed_sources=result["changed_production"],changed_tests=result["changed_tests"],
+                postimages=post,android_report="android/report.json")

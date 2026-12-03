@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+.venv/
+/dist/
+/local-state/
+/go-state/
+/demo-state/
+.env
+.env.*
+/role-docs/
+/.codex/
+/.claude/

@@ -1,0 +1,82 @@
+"""A per-job, deny-by-default private document broker."""
+from copy import deepcopy
+from pathlib import Path
+import secrets
+from common import HERE, ROLES, WorkflowError, canonical
+
+
+def private_locations(config):
+    locations = {(HERE / "private-roles").resolve()}
+    if config.get("private_root"):
+        locations.add(Path(config["private_root"]).expanduser().resolve(strict=True))
+    return locations
+
+
+def beneath_directory(path, directory):
+    if path.is_relative_to(directory):
+        return True
+    return directory.exists() and any(directory.samefile(p) for p in (path, *path.parents))
+
+
+def require_shared_path(path, private):
+    """Require a public location, including when a case-insensitive alias names a private directory."""
+    real = path.resolve(strict=True)
+    reserved = {"private-roles", "role-docs", ".git", ".codex", ".claude"}
+    if any(part.casefold() in reserved for part in (*path.parts, *real.parts)):
+        raise WorkflowError("共享输入不得指向角色私有目录或工具配置目录。")
+    for directory in private:
+        if beneath_directory(real, directory):
+            raise WorkflowError("共享输入不得指向角色私有目录或其中的文件。")
+
+
+class Rooms:
+    def __init__(self, repo, role_map, private_root=None):
+        self.role_map=role_map
+        self.calls=[]
+        self.notes={}
+        repo = Path(repo).resolve(strict=True)
+        folder=Path(private_root or HERE/"private-roles").expanduser().resolve(strict=True)
+        if beneath_directory(folder, repo) or beneath_directory(repo, folder):
+            raise WorkflowError("业务仓库与角色私有目录必须独立。")
+        for role in ROLES:
+            path=folder/(role+".md")
+            if path.resolve(strict=True)!=path or path.stat().st_nlink!=1 or path.stat().st_size>32768:
+                raise WorkflowError("角色笔记必须是独立的普通小文件。")
+            body=path.read_text(encoding="utf-8").strip()
+            if len(body)<12 or any(n["text"]==body for n in self.notes.values()):
+                raise WorkflowError("角色笔记为空、过短或与其他角色重复。")
+            self.notes[role]={"text":body,"marker":secrets.token_hex(24)}
+        self.audit=[]
+        for reader in ROLES:
+            for owner in ROLES:
+                try:
+                    self.read_note(reader,owner); allowed=True
+                except PermissionError:
+                    allowed=False
+                if allowed!=(reader==owner): raise WorkflowError("私有笔记隔离自检未通过。")
+                self.audit.append({"reader":reader,"owner":owner,"allowed":allowed})
+
+    def read_note(self,reader,owner):
+        if reader!=owner or reader not in self.notes: raise PermissionError("跨角色读取被拒绝。")
+        return deepcopy(self.notes[owner])
+
+    def check(self, obj, allow=None):
+        serialized=canonical(obj)
+        for role,n in self.notes.items():
+            if role!=allow and any(canonical(s)[1:-1] in serialized for s in n.values()):
+                raise WorkflowError("拦截了包含其他角色私有标记或整段笔记的投递或交付物。")
+
+    def call(self,role,docs,schema):
+        from providers import call_role
+        self.check(docs)
+        payload={**docs,"private_note":self.read_note(role,role)}
+        self.check(payload,allow=role)
+        backend=self.role_map[role]["backend"]; model=self.role_map[role]["model"]
+        attempt={"role":role,"backend":backend,"requested_model":model,"inputs":sorted(payload),"foreign_markers":0}
+        self.calls.append(attempt)
+        result,receipt=call_role(backend,model,role,payload,schema)
+        self.check([result,receipt])
+        if not isinstance(result,dict) or set(result)!=set(schema["required"]):
+            raise WorkflowError("角色交付字段与约定不一致。")
+        attempt["receipt"]=receipt
+        return result

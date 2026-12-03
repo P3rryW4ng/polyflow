@@ -1,0 +1,67 @@
+# Polyflow
+
+在一个 Codex 聊天窗口里提出需求，由协调者、开发者、测试者、评审者分工交付。你可以先看代码差异、测试结果和评审意见，再决定是否将同一个版本写回项目。
+
+Polyflow 是一套本地 Python 调度程序。它通过 MCP 接入 Codex，按岗位选择 Codex 或 Claude Code 后端，并控制每个岗位收到的资料。需求可以来自聊天、Markdown、文本、带文字层的 PDF 和 XLSX。
+
+[下载源码 ZIP](https://github.com/P3rryW4ng/polyflow/archive/refs/heads/main.zip) · [架构与资料边界](docs/architecture.md) · [近期目标和最小迭代流程](docs/roadmap.md) · [构建 macOS 图形启动器](macos/README.md)
+
+![从主窗口派发配送提示需求，到临时副本验证和确认写回的流程](docs/assets/workflow.png)
+
+## 在 macOS 上跑第一个需求
+
+准备 Python 3.11 或更新版本、Git、Codex 桌面应用及已登录的 Codex CLI。示例 PDF 需要 Poppler 的 `pdfinfo` 和 `pdftotext`，Homebrew 用户可用 `brew install poppler` 安装。示例的 Python 测试使用标准库和 macOS 的 `sandbox-exec`。真实模型调用使用你本机已登录的提供方账号。
+
+**1. 获取源码。** 下载上方 ZIP 并解压，或在终端运行下面两行。
+
+```sh
+git clone https://github.com/P3rryW4ng/polyflow.git
+cd polyflow
+```
+
+**2. 建立独立的演示工作区。** 在工具根目录运行一次。下面的命令将示例复制到相邻的全新目录，便于试写补丁和重复查看结果。
+
+```sh
+mkdir ../polyflow-demo && cp -R sample-project ../polyflow-demo/project
+python3 manage.py init \
+  --workspace ../polyflow-demo/project \
+  --input-root ./sample-inputs \
+  --standards ./standards.md \
+  --policy ./sample-policy.json \
+  --require-red \
+  --state ../polyflow-demo/state
+```
+
+**3. 派单。** 在 Codex 中打开并信任初始化结果里的 `console` 目录，在这个窗口发送：
+
+> 请按《01-配送提示.md》《02-边界验收.xlsx》《03-界面显示.pdf》实现物流发货倒计时。完成后给我看源码 diff、实际测试结果和评审意见。
+
+三份示例资料约定整数工作日的显示方式。负数显示“已过期”，0 显示“今天”，1 显示“明天”，2 或更多显示实际天数和“ 天后”。初始源码保留旧的非负天数显示方式，便于观察本次需求应产生的改动。启用 `--require-red` 后，至少一条新增测试要在旧版上真实失败，候选版须通过验证。
+
+**4. 查看和写回。** 在同一个窗口说“列出修改了哪些文件，以及哪条测试在旧版失败、在候选版通过”。你明确说“确认把这次通过验收的补丁写回”后，Polyflow 再核对项目基线与补丁版本，写入演示工作区。已生成的作业在 `../polyflow-demo/state/jobs/<run_id>/artifacts/` 下保存 `change.patch`、`evidence.json`、`review.json` 和 `report.json`。你可以自行决定何时把业务改动提交到 Git。
+
+## 换成自己的项目
+
+```sh
+python3 manage.py init --workspace "/绝对路径/你的项目" --state "/绝对路径/独立状态目录"
+```
+
+初始化一次，日常在它生成的控制台派单。需要时用 `--input-root` 登记需求资料目录、用 `--standards` 指定团队标准。将项目源码、角色私有资料和运行状态放在独立的位置。Git 工程使用干净的已提交基线，普通文件夹使用临时 Git 快照。
+
+- **岗位和模型。** 在窗口说“列出可用的模型和当前四个岗位的配置”，再指定要换的岗位、后端和具体模型。目录反映可选模型，每次作业的回执记录实际使用的模型。
+- **岗位说明。** 仓库中 `private-roles/` 保存四份可公开分发的默认模板。团队内部文档保存在工具及业务仓库之外，用 `--private-root` 绑定包含 `coordinator.md`、`developer.md`、`tester.md`、`reviewer.md` 的独立目录。各角色收到自己的说明和公共标准。
+- **技术栈。** 支持已有测试的无外部依赖 Python `unittest` 与 Node.js `node:test` 项目。Android 适配器处理可静态识别的 Kotlin、Java、布局 XML 与 Gradle 单元测试，需要本机 JDK、Android SDK、匹配的 Gradle 和离线依赖。标准 Go 单模块通过 `--adapter "$PWD/adapters/go_standard.py"` 登记。工具会说明无法执行的项目类型或阶段。
+
+## 维护与验证
+
+![Codex 主窗口、调度器、四个岗位和项目工作区的关系](docs/assets/architecture.png)
+
+每次迭代先选定一个可观察的结果。用真实入口或能说明边界的测试验证它，再同步架构图、使用说明和近期目标。近期优先验证**协调者实现可替换**。当前已有按岗位切换说明、模型和后端的能力，按配置替换整套分析逻辑仍在规划中。[当前架构](docs/architecture.md) · [下一步和完成条件](docs/roadmap.md)
+
+在仓库根目录运行回归：
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+完整回归在 macOS 上运行，部分用例需要支持 JUnit 用例位置的 Node.js、Go 和 Poppler。测试覆盖需求解析、岗位资料投递、工程检测、真实命令执行、评审与写回校验。部分测试用固定的模型回复和 Gradle 结果验证程序的交接逻辑。真实模型端到端体验请按上面的配送示例操作。

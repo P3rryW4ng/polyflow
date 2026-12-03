@@ -1,0 +1,169 @@
+"""Register a project-local Codex console or drive the same workflow from a terminal."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+import server
+
+HERE=Path(__file__).resolve().parent
+
+
+def _existing(path, *, directory):
+    path=Path(path).expanduser().resolve(strict=True)
+    if path.is_dir()!=directory or not (path.is_dir() or path.is_file()):
+        raise ValueError("需要"+("文件夹" if directory else "普通文件")+"："+str(path))
+    return path
+
+
+def init(workspace=None,input_root=None,standards=None,policy=None,require_red=False,adapters=None,private_root=None):
+    state=server.state_dir()
+    repo=_existing(workspace or HERE/"sample-project",directory=True)
+    inputs=_existing(input_root or (repo if workspace is not None else HERE/"sample-inputs"),directory=True)
+    conf={"workspace":str(repo),"input_root":str(inputs),"require_red":require_red}
+    private_dirs = {(HERE / "private-roles").resolve()}
+    if private_root is not None:
+        private = _existing(private_root, directory=True)
+        conf["private_root"] = str(private)
+        private_dirs.add(private)
+    for arg,key in ((standards,"standards"),(policy,"policy_file")):
+        if arg:
+            conf[key]=str(_existing(arg,directory=False))
+    # This standalone setup command runs before any provider or project code is loaded.
+    # An ancestor may be a shared input root; individual attachments are checked at delivery.
+    shared = [repo, inputs, *(Path(conf[key]) for key in ("standards", "policy_file") if key in conf)]
+    for path in shared:
+        if (any(part.casefold() in {"private-roles", "role-docs", ".git", ".codex", ".claude"} for part in path.parts)
+                or any(path.is_relative_to(private) or (private.exists() and any(private.samefile(p)
+                       for p in (path, *path.parents))) for private in private_dirs)):
+            raise ValueError("源码、需求与规则的共享路径不能指向角色私有目录或工具配置目录。")
+    if any(private.is_relative_to(repo) or (private.exists() and any(repo.samefile(p)
+           for p in (private, *private.parents))) for private in private_dirs):
+        raise ValueError("业务仓库与角色私有目录必须独立。")
+    if private_root is not None:
+        for name in server.ROLES:
+            note = Path(conf["private_root"]) / (name + ".md")
+            if not note.is_file() or note.is_symlink() or note.stat().st_nlink != 1:
+                raise ValueError("独立角色目录需要四份独立的 Markdown 笔记，未能验证 " + note.name)
+    if adapters:
+        from extensions import register
+        conf["adapters"]=register(adapters,conf)
+    if state.is_relative_to(repo) or state.is_relative_to(inputs):
+        raise ValueError("状态目录包含配置和每次交付的材料，请将它放在源码目录和共享资料目录以外。")
+    if state in (Path.home(),Path.home()/".codex",Path.home()/".claude") or any(
+            name in {".codex",".claude",".ssh",".aws"} for name in state.parts):
+        raise ValueError("状态目录应是本项目独立目录。")
+    project=state/"console"
+    if any(repo.is_relative_to(p) or inputs.is_relative_to(p) for p in (project,state/"jobs")):
+        raise ValueError("业务源码、需求资料和控制台/作业目录须独立。")
+    config=state/"config.json"
+    with server.assignment_lock():
+        if config.exists():
+            current=server.load_config()
+            if server.binding(current)!=conf:
+                raise ValueError("该状态目录已绑定另一份配置，请为不同项目使用独立的 --state 目录。")
+        else:
+            conf["roles"]=server.default_roles(server.list_models())
+            server.save_json(config,conf)
+        project.mkdir(mode=0o700,parents=True,exist_ok=True)
+        if not (project/".git").exists():
+            env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull,GIT_CONFIG_NOSYSTEM="1")
+            subprocess.run(["git","-C",str(project),"init","-q","--template="],check=True,env=env)
+        instructions=project/"AGENTS.md"
+        expected=(HERE/"AGENTS.md").read_bytes()
+        if instructions.exists() and (instructions.resolve()!=instructions or instructions.read_bytes()!=expected):
+            raise ValueError("console/AGENTS.md 已存在其他指令，请选择独立的状态目录。")
+        if not instructions.exists():
+            instructions.write_bytes(expected)
+        dest=project/".codex"/"config.toml"
+        dest.parent.mkdir(exist_ok=True)
+        if dest.resolve()!=dest:
+            raise ValueError("控制台配置路径包含符号链接。")
+        old=dest.read_text(encoding="utf-8") if dest.exists() else ""
+        env={"POLYFLOW_STATE":str(state)}
+        # GUI sessions may have a shorter PATH than the terminal used to register the console.
+        for flag,cli in (("ROLE_CODEX_BIN","codex"),("ROLE_CLAUDE_BIN","claude")):
+            executable=shutil.which(cli)
+            if executable:
+                env[flag]=str(Path(executable).absolute())
+        desired={"command":sys.executable,"args":["-I",str(HERE/"server.py")],
+                 "startup_timeout_sec":20,"tool_timeout_sec":180,"env":env}
+        previous=tomllib.loads(old).get("mcp_servers",{}).get("polyflow")
+        if previous is not None and previous!=desired:
+            raise ValueError("控制台已有指向其他服务或运行时的 polyflow 配置。")
+        if previous is None:
+            q=lambda x:json.dumps(x,ensure_ascii=False)
+            body=f"[mcp_servers.polyflow]\ncommand = {q(desired['command'])}\nargs = {q(desired['args'])}\n"
+            body+="startup_timeout_sec = 20\ntool_timeout_sec = 180\n[mcp_servers.polyflow.env]\n"
+            body+="".join(f"{key} = {q(value)}\n" for key,value in env.items())
+            content=old+("\n\n" if old else "")+body
+            tomllib.loads(content)
+            with dest.open("a",encoding="utf-8") as stream:
+                stream.write(content[len(old):])
+    return {"console":str(project),"config":str(config),"roles":server.load_config()["roles"],
+            "next":"在 Codex 中打开并信任 console 目录，通过同一聊天发送需求和附件路径。"}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state",type=Path,help="本项目的独立状态目录")
+    subs=parser.add_subparsers(dest="action",required=True)
+    def cmd(name,aliases=()):
+        p=subs.add_parser(name,aliases=aliases)
+        p.add_argument("--state",type=Path,default=argparse.SUPPRESS)
+        return p
+    p=cmd("init")
+    for k in ("workspace","input-root","standards","policy","private-root"):
+        p.add_argument("--"+k,type=Path)
+    p.add_argument("--require-red",action="store_true")
+    p.add_argument("--adapter",type=Path,action="append",default=[],
+                   help="登记操作者审核过的 Python 适配器绝对路径，可多次提供")
+    cmd("models")
+    cmd("roles")
+    cmd("inspect")
+    p=cmd("set",["set-roles"])
+    p.add_argument("role",choices=server.ROLES)
+    p.add_argument("backend")
+    p.add_argument("model")
+    p=cmd("run")
+    p.add_argument("--title",default="")
+    p.add_argument("--file",action="append",default=[])
+    p.add_argument("--request-id")
+    p=cmd("status")
+    p.add_argument("run_id")
+    p.add_argument("--wait",type=int,default=0)
+    p=cmd("apply")
+    p.add_argument("run_id")
+    p.add_argument("--confirmed",action="store_true")
+    args=parser.parse_args()
+    if args.state is not None:
+        os.environ["POLYFLOW_STATE"]=str(args.state.expanduser().resolve())
+    try:
+        if args.action=="init":
+            result=init(args.workspace,args.input_root,args.standards,args.policy,args.require_red,args.adapter,args.private_root)
+        elif args.action=="models":
+            result=server.list_models()
+        elif args.action=="roles":
+            result=server.get_roles()
+        elif args.action=="inspect":
+            result=server.inspect_project()
+        elif args.action in {"set","set-roles"}:
+            result=server.set_roles({args.role:{"backend":args.backend,"model":args.model}})
+        elif args.action=="run":
+            result=server.start_job(args.title,args.file,args.request_id)
+        elif args.action=="status":
+            result=server.status(args.run_id,args.wait)
+        else:
+            result=server.apply_change(args.run_id,args.confirmed)
+    except (ValueError,OSError,subprocess.SubprocessError,RuntimeError) as exc:
+        parser.exit(1,str(exc)+"\n")
+    print(json.dumps(result,ensure_ascii=False,indent=2))
+
+
+if __name__=="__main__":
+    main()

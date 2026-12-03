@@ -1,0 +1,117 @@
+"""Exercise the project console over real stdio and detached worker processes."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+
+
+HERE=Path(__file__).resolve().parents[1]
+MODELS={"codex":{"installed":True,"catalog_status":"ok","isolation_status":"checked_on_call",
+        "isolated_auth_status":"signed_in","models":[{"id":"real-sol","kind":"model","default":True,
+        "availability":"unverified"},{"id":"real-astra","kind":"model","default":False,"availability":"unverified"},
+        {"id":"moving","kind":"alias"}]},"claude":{"installed":True,"catalog_status":"ok",
+        "isolation_status":"checked","auth_status":"signed_in","isolated_auth_status":"signed_out",
+        "models":[{"id":"other","kind":"model"}]}}
+
+
+class TestConsole(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name).resolve()
+        self.package=self.root/"package"
+        self.package.mkdir()
+        self.state=self.root/"state"
+        self.workspace=self.root/"workspace"
+        self.workspace.mkdir()
+        self.inputs=self.root/"inputs"
+        self.inputs.mkdir()
+        for f in ("server.py","manage.py","AGENTS.md"):
+            shutil.copy(HERE/f,self.package/f)
+        (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
+        (self.package/"workflow.py").write_text(
+            "import time\ndef run_job(config,title,files,out):\n    time.sleep(.05)\n"
+            "    out.mkdir();(out/'received').write_text(title)\n"
+            "    return {'status':'passed','roles':config['roles'],'files':files}")
+        (self.package/"apply_change.py").write_text(
+            "def apply_job(config,out):\n    return {'applied':(out/'received').is_file()}")
+        self.env=dict(os.environ,POLYFLOW_STATE=str(self.state))
+        self.cli("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
+
+    def cli(self,*argv):
+        out=subprocess.check_output([sys.executable,str(self.package/"manage.py"),*argv],env=self.env,text=True)
+        return json.loads(out)
+
+    def rpc(self,method,params):
+        req=dict(jsonrpc="2.0",id=1,method=method,params=params)
+        r=subprocess.run([sys.executable,"-I",str(self.package/"server.py")],env=self.env,text=True,
+                         input=json.dumps(req)+"\n",capture_output=True,check=True,timeout=10)
+        return json.loads(r.stdout)["result"]
+
+    def tool(self,name,args=None,error=False):
+        r=self.rpc("tools/call",{"name":name,"arguments":args or {}})
+        self.assertEqual(bool(r.get("isError")),error,r)
+        text=r["content"][0]["text"]
+        return text if error else json.loads(text)
+
+    def test_registered_project_config_roundtrip_and_real_catalogue_gate(self):
+        dest=self.state/"console/.codex/config.toml"
+        self.assertTrue((self.state/"console/.git").is_dir())
+        self.assertTrue((self.state/"console/AGENTS.md").is_file())
+        config=tomllib.loads(dest.read_text())["mcp_servers"]["polyflow"]
+        self.assertEqual(config["env"]["POLYFLOW_STATE"],str(self.state))
+        self.assertEqual(self.tool("list_models"),MODELS)
+        self.assertEqual(len(self.rpc("tools/list",{})["tools"]),7)
+        self.assertFalse((self.workspace/".git").exists())
+        self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
+        before=self.tool("get_roles")["roles"]
+        self.assertNotEqual(before["coordinator"],before["developer"])
+        for spec in ({"backend":"codex","model":"moving"},{"backend":"claude","model":"other"},
+                     {"backend":"codex","model":"not-a-model"}):
+            self.tool("set_roles",{"roles":{"tester":spec}},error=True)
+        self.assertEqual(self.tool("get_roles")["roles"],before)
+        spec={"backend":"codex","model":"real-astra"}
+        after=self.tool("set_roles",{"roles":{"developer":spec}})["roles"]
+        self.assertEqual(after,{**before,"developer":spec})
+        self.assertEqual(self.cli("roles")["roles"],after)
+
+    def test_dedup_and_freeze_roles_across_reconnect(self):
+        req={"title":"修正倒计时","files":["doc.md"],"request_id":"one"}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            runs=list(pool.map(lambda _:self.tool("start_job",req),range(2)))
+        run=runs[0]["run_id"]
+        self.assertEqual(run,runs[1]["run_id"])
+        self.tool("set_roles",{"roles":{"developer":{"backend":"codex","model":"real-astra"}}})
+        done=self.tool("status",{"run_id":run,"wait_seconds":4})
+        self.assertEqual(done["result"]["roles"]["developer"]["model"],"real-sol")
+        self.assertEqual(Path(done["artifacts_dir"],"received").read_text(),req["title"])
+        self.assertEqual(self.tool("start_job",req)["run_id"],run)
+        self.tool("start_job",dict(req,title="another"),error=True)
+        self.tool("apply_change",{"run_id":run,"confirmed":False},error=True)
+        self.assertTrue(self.tool("apply_change",{"run_id":run,"confirmed":True})["applied"])
+        conf=self.state/"config.json"
+        d=json.loads(conf.read_text())
+        d["workspace"]="/other/workspace"
+        conf.write_text(json.dumps(d))
+        self.tool("apply_change",{"run_id":run,"confirmed":True},error=True)
+
+    def test_refuses_invalid_tool_params_and_state_rebinding(self):
+        self.tool("start_job",{},error=True)
+        self.tool("start_job",{"title":"x","workspace":"/elsewhere"},error=True)
+        self.tool("status",{"run_id":"../other"},error=True)
+        other=self.root/"other"
+        other.mkdir()
+        r=subprocess.run([sys.executable,str(self.package/"manage.py"),"init","--workspace",str(other),
+                          "--input-root",str(self.inputs)],env=self.env,capture_output=True)
+        self.assertNotEqual(r.returncode,0)
+        self.assertEqual(json.loads((self.state/"config.json").read_text())["workspace"],str(self.workspace))
+
+
+if __name__=="__main__":
+    unittest.main()
