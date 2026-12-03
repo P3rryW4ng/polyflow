@@ -1,16 +1,20 @@
 """Register a project-local Codex console or drive the same workflow from a terminal."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 import server
 
 HERE=Path(__file__).resolve().parent
+# Factory console instructions shipped before release archives were introduced.
+PRE_ARCHIVE_INSTRUCTIONS_SHA256="8e35ce699d563c69e2e2e66be9bc2c77aa8ae00e31bdb57ffb2e302365801ee1"
 
 
 def _existing(path, *, directory):
@@ -76,10 +80,11 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
             subprocess.run(["git","-C",str(project),"init","-q","--template="],check=True,env=env)
         instructions=project/"AGENTS.md"
         expected=(HERE/"AGENTS.md").read_bytes()
-        if instructions.exists() and (instructions.resolve()!=instructions or instructions.read_bytes()!=expected):
+        if instructions.is_symlink() or instructions.resolve()!=instructions:
             raise ValueError("console/AGENTS.md 已存在其他指令，请选择独立的状态目录。")
-        if not instructions.exists():
-            instructions.write_bytes(expected)
+        installed = instructions.read_bytes() if instructions.exists() else None
+        if installed is not None and installed!=expected and hashlib.sha256(installed).hexdigest()!=PRE_ARCHIVE_INSTRUCTIONS_SHA256:
+            raise ValueError("console/AGENTS.md 已存在其他指令，请选择独立的状态目录。")
         dest=project/".codex"/"config.toml"
         dest.parent.mkdir(exist_ok=True)
         if dest.resolve()!=dest:
@@ -105,6 +110,10 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
             tomllib.loads(content)
             with dest.open("a",encoding="utf-8") as stream:
                 stream.write(content[len(old):])
+        if installed!=expected:
+            with tempfile.NamedTemporaryFile(dir=project,delete=False) as draft:
+                draft.write(expected)
+            os.replace(draft.name,instructions)
     return {"console":str(project),"config":str(config),"roles":server.load_config()["roles"],
             "next":"在 Codex 中打开并信任 console 目录，通过同一聊天发送需求和附件路径。"}
 
@@ -140,6 +149,10 @@ def main():
     p=cmd("apply")
     p.add_argument("run_id")
     p.add_argument("--confirmed",action="store_true")
+    p=cmd("archive")
+    p.add_argument("run_id")
+    p.add_argument("--revision",required=True,help="包含本次交付的 Git 提交号或发布标签")
+    p.add_argument("--confirmed",action="store_true",help="确认发布并清理预览中的任务材料")
     args=parser.parse_args()
     if args.state is not None:
         os.environ["POLYFLOW_STATE"]=str(args.state.expanduser().resolve())
@@ -158,8 +171,10 @@ def main():
             result=server.start_job(args.title,args.file,args.request_id)
         elif args.action=="status":
             result=server.status(args.run_id,args.wait)
-        else:
+        elif args.action=="apply":
             result=server.apply_change(args.run_id,args.confirmed)
+        elif args.action=="archive":
+            result=server.archive_job(args.run_id,args.revision,args.confirmed)
     except (ValueError,OSError,subprocess.SubprocessError,RuntimeError) as exc:
         parser.exit(1,str(exc)+"\n")
     print(json.dumps(result,ensure_ascii=False,indent=2))

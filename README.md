@@ -40,6 +40,27 @@ python3 manage.py init \
 
 **4. 查看和写回。** 在同一个窗口说“列出修改了哪些文件，以及哪条测试在旧版失败、在候选版通过”。你明确说“确认把这次通过验收的补丁写回”后，Polyflow 再核对项目基线与补丁版本，写入演示工作区。已生成的作业在 `../polyflow-demo/state/jobs/<run_id>/artifacts/` 下保存 `change.patch`、`evidence.json`、`review.json` 和 `report.json`。你可以自行决定何时把业务改动提交到 Git。
 
+## 发布后归档一单
+
+写回后可继续保留验收材料，直到你确认已发布。届时可在主窗口说“预览归档这单，发布标签是 v1.4.0”。Polyflow 会逐个核对本次改动的文件，要求指定 Git 提交中的源码和测试与已验收的内容完全一致。如果发布前又改过同一个文件，程序会保留这单的材料。发布情况由你确认。使用普通文件夹体验示例时，需要先把交付内容纳入 Git 版本才能归档。
+
+也可在终端操作。将任务编号和版本换成实际值，先预览。
+
+```sh
+run_id='替换为本次任务编号'
+python3 manage.py --state ../polyflow-demo/state archive "$run_id" --revision v1.4.0
+```
+
+核对后，使用预览中的完整提交号确认归档。
+
+```sh
+release_commit='替换为预览返回的完整提交号'
+python3 manage.py --state ../polyflow-demo/state archive "$run_id" --revision "$release_commit" --confirmed
+python3 manage.py --state ../polyflow-demo/state status "$run_id"
+```
+
+确认后，程序清除这单的需求副本、补丁、测试报告、评审意见等过程文件。用原任务编号查询，即可从精简索引中找到发布提交。清理范围仅限该任务的受管文件。原始需求附件、业务仓库及其中的 worktree 由你管理。如果清理中断，使用同一个完整提交号再次运行确认命令即可继续。[归档流程](docs/architecture.md#发布后如何归档)
+
 ## 换成自己的项目
 
 ```sh

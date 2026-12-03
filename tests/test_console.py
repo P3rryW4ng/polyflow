@@ -32,7 +32,7 @@ class TestConsole(unittest.TestCase):
         self.workspace.mkdir()
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
-        for f in ("server.py","manage.py","AGENTS.md"):
+        for f in ("server.py","manage.py","archive_job.py","common.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
         (self.package/"workflow.py").write_text(
@@ -67,7 +67,9 @@ class TestConsole(unittest.TestCase):
         config=tomllib.loads(dest.read_text())["mcp_servers"]["polyflow"]
         self.assertEqual(config["env"]["POLYFLOW_STATE"],str(self.state))
         self.assertEqual(self.tool("list_models"),MODELS)
-        self.assertEqual(len(self.rpc("tools/list",{})["tools"]),7)
+        self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
+                         {"list_models","get_roles","set_roles","inspect_project","start_job","status",
+                          "apply_change","archive_job"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
         before=self.tool("get_roles")["roles"]
@@ -111,6 +113,21 @@ class TestConsole(unittest.TestCase):
                           "--input-root",str(self.inputs)],env=self.env,capture_output=True)
         self.assertNotEqual(r.returncode,0)
         self.assertEqual(json.loads((self.state/"config.json").read_text())["workspace"],str(self.workspace))
+
+    def test_reinit_updates_factory_console_instructions_and_protects_custom_edits(self):
+        template=(HERE/"AGENTS.md").read_text()
+        old,marker,_=template.partition("- 发布后，")
+        self.assertTrue(marker)
+        path=self.state/"console/AGENTS.md"
+        path.write_text(old)
+        args=("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
+        self.cli(*args)
+        self.assertEqual(path.read_text(),template)
+        custom=old+"项目自定义的工作说明\n"
+        path.write_text(custom)
+        result=subprocess.run([sys.executable,str(self.package/"manage.py"),*args],env=self.env,capture_output=True)
+        self.assertNotEqual(result.returncode,0)
+        self.assertEqual(path.read_text(),custom)
 
 
 if __name__=="__main__":

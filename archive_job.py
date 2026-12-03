@@ -1,0 +1,416 @@
+"""Release verification and explicit cleanup of one completed job's owned files."""
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+
+from common import WorkflowError, canonical, git, safe_path, sha
+
+
+PUBLIC = {"contract.json", "project.json", "sources.json", "standards.json", "evidence.json",
+          "review.json", "change.patch"}
+OPTIONAL = {"public-symbols.json", "developer.patch", "tester.patch"}
+ANDROID = {"task.json", "discovery.json", "change.patch", "production.patch", "tests.patch",
+           "gradle-evidence.json", "review.json", "report.json"}
+PHASES = ("baseline", "candidate")
+INDEX = "archive.json"
+# One reserved staging name. A crash before rename can leave a prefix of the
+# deterministic next record here. Only that exact write can be resumed.
+STAGE = ".archive.json.next"
+SHA256 = re.compile(r"[a-f0-9]{64}")
+COMMIT = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+
+
+def _reject(message):
+    raise WorkflowError(message)
+
+
+def _binding(config):
+    return {key: value for key, value in config.items() if key != "roles"}
+
+
+def request_fingerprint(title, files, config):
+    return sha(canonical([title, files, _binding(config)]))
+
+
+@contextmanager
+def job_lock(job):
+    """The directory inode persists across cleanup. All foreground callers share it."""
+    job = Path(job)
+    if job.resolve() != job or not job.is_dir():
+        _reject("找不到任务目录，或路径含有符号链接。")
+    fd = os.open(job, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _parent_fd(path):
+    """Pin the parent inode, refusing symlinks at every component."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor, flags)
+    try:
+        for component in path.parts[1:-1]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _regular(path):
+    if path.parent.resolve() != path.parent:
+        _reject("作业材料路径含有符号链接。")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        _reject("作业材料含有链接或特殊文件：" + path.name)
+    return info
+
+
+def _data(path):
+    expected = _regular(path)
+    with _parent_fd(path) as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            if not os.path.samestat(os.fstat(fd), expected):
+                _reject("读取期间作业材料已被替换。")
+            return stream.read()
+
+
+def _json(path):
+    return json.loads(_data(path))
+
+
+def _record(job, config):
+    path = job / INDEX
+    if not os.path.lexists(path):
+        return None
+    record = _json(path)
+    if (not isinstance(record, dict) or record.get("run_id") != job.name
+            or record.get("phase") not in {"archiving", "archived"}
+            or record.get("binding_sha256") != sha(canonical(_binding(config)))
+            or record.get("workspace_id") != sha(str(Path(config["workspace"]).resolve()).encode())
+            or not COMMIT.fullmatch(str(record.get("release_commit")))
+            or not SHA256.fullmatch(str(record.get("request_sha256")))
+            or any(type(record.get(key)) is not int or record[key] < 0 for key in ("file_count", "byte_count"))):
+        _reject("归档索引无效，或作业属于其他项目。")
+    return record
+
+
+def _summary(record):
+    return {**{key: record[key] for key in ("run_id", "workspace_id", "release_commit", "file_count", "byte_count")},
+            "state": record["phase"]}
+
+
+def archive_index(job, config):
+    record = _record(job, config)
+    return _summary(record) if record is not None else None
+
+
+def matches_request(job, title, files, config):
+    record = _record(job, config)
+    return record is not None and record["request_sha256"] == request_fingerprint(title, files, config)
+
+
+def _git(folder, *args, **options):
+    # A local refs/replace entry may override a commit, tree, or blob without
+    # changing its printed object ID. Read the actual released objects.
+    return git(folder, "--no-replace-objects", *args, **options)
+
+
+def _tag_commit(folder, name):
+    ref = name if name.startswith("refs/tags/") else "refs/tags/" + name
+    if _git(folder, "check-ref-format", ref, check=False).returncode:
+        _reject("发布标签名称无效。")
+    tag = _git(folder, "show-ref", "--verify", "--hash", ref, check=False)
+    if tag.returncode:
+        return None
+    oid = tag.stdout.decode().strip()
+    target = _git(folder, "rev-parse", "--verify", "--end-of-options", oid + "^{commit}", check=False)
+    if target.returncode:
+        _reject("发布标签没有指向提交。")
+    return target.stdout.decode().strip()
+
+
+def _commit(folder, release):
+    if not isinstance(release, str) or not release or len(release) > 256 or release.startswith("-"):
+        _reject("请指定已发布的 Git 提交号或标签。")
+    matches = []
+    if re.fullmatch("[0-9a-fA-F]{7,64}", release):
+        matches = _git(folder, "rev-parse", "--disambiguate=" + release.lower()).stdout.decode().splitlines()
+    exact = matches == [release.lower()]
+    tag = None if exact else _tag_commit(folder, release)
+    if tag and matches and matches != [tag]:
+        _reject("此名称同时匹配标签与不同的 Git 对象。请指定完整 refs/tags/ 标签名或完整提交号。")
+    if tag:
+        commit = tag
+    elif len(matches) == 1 and _git(folder, "cat-file", "-t", matches[0]).stdout.strip() == b"commit":
+        commit = matches[0]
+    else:
+        _reject("找不到唯一的发布提交或标签。")
+    if (_git(folder, "merge-base", "--is-ancestor", commit, "HEAD", check=False).returncode
+            and not _git(folder, "for-each-ref", "--count=1", "--contains=" + commit, "--format=%(refname)",
+                         "refs/heads", "refs/remotes", "refs/tags").stdout.strip()):
+        _reject("发布提交已不在本地分支或标签可达的历史中。")
+    return commit
+
+
+def _verify_files(folder, commit, post):
+    # ls-tree reports paths relative to folder even when this project is a
+    # subdirectory of the release repository. Fetch only the delivered paths.
+    rows = _git(folder, "ls-tree", "-z", "-l", commit, "--", *post).stdout.split(b"\0")
+    verified = set()
+    for row in filter(None, rows):
+        header, raw = row.split(b"\t", 1)
+        mode, kind, oid, size = header.split()
+        path = raw.decode()
+        if (path not in post or kind != b"blob" or mode not in {b"100644", b"100755"}
+                or int(size) > 8_000_000):
+            _reject("发布提交包含不支持的交付文件。")
+        contents = _git(folder, "cat-file", "blob", oid.decode()).stdout
+        if sha(contents) != post[path]:
+            _reject("发布提交中的源码或测试与已验收版本不一致。")
+        verified.add(path)
+    if verified != set(post):
+        _reject("发布提交缺少已验收的源码或测试。")
+
+
+def _delivery(job, config, folder, commit):
+    request = _json(job / "request.json")
+    status = _json(job / "status.json")
+    out = job / "artifacts"
+    if _binding(request["config"]) != _binding(config):
+        _reject("作业所属工作区配置已改变。")
+    if status.get("state") != "finished" or status.get("run_id") != job.name:
+        _reject("只可归档已结束、通过验收且已写回的作业。")
+    report = _json(out / "report.json")
+    if (status.get("result") != report or report.get("status") != "passed"
+            or report.get("review_passed") is not True or report.get("evidence_passed") is not True
+            or report.get("workspace_id") != sha(str(folder).encode())):
+        _reject("公开交付、验收结果或工作区标识不符。")
+    hashes = report.get("artifact_sha256", {})
+    if not PUBLIC <= hashes.keys() <= PUBLIC | OPTIONAL:
+        _reject("验收产物清单不完整。")
+    for name, digest in hashes.items():
+        if sha(_data(out / name)) != digest:
+            _reject("验收产物已改变：" + name)
+    review = _json(out / "review.json")
+    if (not os.path.lexists(out / "applied.json")
+            or _json(out / "applied.json").get("patch_sha256") != hashes["change.patch"]
+            or report.get("patch_sha256") != hashes["change.patch"]
+            or review.get("approved") is not True or review.get("standards_met") is not True
+            or review.get("change_id") != report.get("change_id")
+            or review.get("evidence_id") != report.get("evidence_id")):
+        _reject("找不到与验收版本一致的写回记录。")
+    paths = [safe_path(name) for name in report["changed_sources"] + report["changed_tests"]]
+    post = report["postimages"]
+    if not paths or len(set(paths)) != len(paths) or set(paths) != set(post) or "." in paths:
+        _reject("交付的源码与测试文件清单不符。")
+    _verify_files(folder, commit, post)
+    return request, report
+
+
+def _check_outputs(job, prefix, evidence):
+    allowed = set()
+    for phase in PHASES:
+        result = evidence[phase]
+        phase_dir = prefix / phase
+        allowed.add(phase_dir / "checks.json")
+        if result.get("log") == "check.log":
+            allowed.add(phase_dir / "check.log")
+        case_file = result.get("case_artifact")
+        if case_file:
+            if Path(safe_path(case_file)).name != case_file:
+                _reject("测试适配器声明的产物路径无效。")
+            case = phase_dir / case_file
+            if sha(_data(job / case)) != result.get("case_artifact_sha256"):
+                _reject("用例产物与测试适配器所登记的内容不符。")
+            allowed.add(case)
+    return allowed
+
+
+def _allowed(job, report):
+    out = Path("artifacts")
+    files = {Path("request.json"), Path("status.json"), Path("active.lock")}
+    files.update(out / name for name in set(report["artifact_sha256"]) | {"applied.json", "applying.json", "report.json"})
+    evidence = _json(job / out / "evidence.json")
+    if report.get("profile") == "android":
+        android = out / "android"
+        files.update(android / name for name in ANDROID)
+        for index, task in enumerate(evidence["tasks"], 1):
+            for phase in PHASES:
+                result = task.get(phase)
+                if not result:
+                    continue
+                relative = f"gradle/{index:02d}/{phase}"
+                if relative != result["artifact_dir"]:
+                    _reject("Gradle 归档目录与验收证据不符。")
+                phase_dir = android / relative
+                files.add(phase_dir / "gradle.json")
+                if result.get("log") == "gradle.log":
+                    files.add(phase_dir / "gradle.log")
+                for name in result["xml_sha256"]:
+                    if not re.fullmatch(r"junit-[1-9]\d*\.xml", name):
+                        _reject("Gradle XML 产物名称无效。")
+                    case = phase_dir / name
+                    if sha(_data(job / case)) != result["xml_sha256"][name]:
+                        _reject("Gradle XML 已偏离验收版本。")
+                    files.add(case)
+    else:
+        files.update(_check_outputs(job, out, evidence))
+        if report.get("prior_attempt"):
+            first = out / "attempts" / "01"
+            files.update(first / name for name in ("developer.patch", "tester.patch", "change.patch",
+                                                   "evidence.json", "review.json", "decision.json"))
+            files.update(_check_outputs(job, first, _json(job / first / "evidence.json")))
+    return files
+
+
+def _identity(info, device, name):
+    if info.st_dev == device:
+        if stat.S_ISDIR(info.st_mode):
+            return ["dir", info.st_dev, info.st_ino]
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            return ["file", info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    _reject("归档范围含有链接、挂载点或特殊文件：" + name)
+
+
+def _inventory(job, allows, directories=None):
+    resuming = directories is not None
+    if directories is None:
+        directories = {parent for name in allows for parent in name.parents}
+    device = job.stat().st_dev
+    found = {}
+
+    def scan(relative):
+        for path in (job / relative).iterdir():
+            name = relative / path.name
+            if name == Path(STAGE) or (name == Path(INDEX) and resuming):
+                continue
+            entry = _identity(path.lstat(), device, str(name))
+            if entry[0] == "dir" and name in directories:
+                found[str(name)] = entry
+                scan(name)
+            elif entry[0] == "file" and name in allows:
+                found[str(name)] = entry
+            else:
+                _reject("任务目录中存在未登记的资源，已停止归档：" + str(name))
+    scan(Path("."))
+    return found
+
+
+def _check_stage(job, payload):
+    path = job / STAGE
+    if os.path.lexists(path) and (_regular(path).st_size > len(payload) or not payload.startswith(_data(path))):
+        _reject("检测到无法识别的归档暂存文件。")
+
+
+def _store(job, record):
+    payload = canonical(record) + b"\n"
+    _check_stage(job, payload)
+    staging = job / STAGE
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    if not staging.exists():
+        flags |= os.O_CREAT | os.O_EXCL
+    with _parent_fd(staging) as parent:
+        fd = os.open(STAGE, flags, 0o600, dir_fd=parent)
+        with os.fdopen(fd, "r+b") as stream:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > len(payload)
+                    or not payload.startswith(stream.read())):
+                _reject("无法确认归档暂存文件的归属。")
+            stream.seek(0)
+            stream.write(payload)
+            stream.flush()
+            os.fsync(fd)
+        os.replace(STAGE, INDEX, src_dir_fd=parent, dst_dir_fd=parent)
+        os.fsync(parent)
+
+
+def _remove_entry(path, entry):
+    with _parent_fd(path) as parent:
+        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if _identity(info, entry[1], path.name) != entry:
+            _reject("资源在归档期间改变，已停止清理：" + path.name)
+        if entry[0] == "dir":
+            os.rmdir(path.name, dir_fd=parent)
+        else:
+            os.unlink(path.name, dir_fd=parent)
+
+
+def _finish(job, record, confirmed):
+    manifest = record["pending"]
+    if not isinstance(manifest, dict) or sha(canonical(manifest)) != record["pending_sha256"]:
+        _reject("归档中的资源清单已损坏。")
+    for name in manifest:
+        if name == "." or safe_path(name) != name:
+            _reject("归档清单包含无效路径。")
+    files = {Path(name) for name, entry in manifest.items() if entry[0] == "file"}
+    directories = {Path(name) for name, entry in manifest.items() if entry[0] == "dir"}
+    remaining = _inventory(job, files, directories)
+    if any(manifest.get(name) != entry for name, entry in remaining.items()):
+        _reject("待清理材料在归档中断后发生变化。")
+    final = {key: value for key, value in record.items() if key not in {"pending", "pending_sha256"}}
+    final["phase"] = "archived"
+    _check_stage(job, canonical(final) + b"\n")
+    if not confirmed:
+        return {**_summary(record), "files": sorted(name for name, entry in remaining.items() if entry[0] == "file")}
+    for name in sorted(remaining, key=lambda value: (-len(Path(value).parts), value)):
+        _remove_entry(job / name, remaining[name])
+    if _inventory(job, files, directories):
+        _reject("清理期间出现新的资源，已停止归档。")
+    _store(job, final)
+    return _summary(final)
+
+
+def archive(job, config, release, confirmed=False):
+    """Caller holds job_lock(job); preview is read-only even for interrupted jobs."""
+    if type(confirmed) is not bool:
+        _reject("confirmed 需要布尔值。")
+    if confirmed and (not isinstance(release, str) or not COMMIT.fullmatch(release)):
+        _reject("确认归档须使用预览所列的完整发布提交号。")
+    folder = Path(config["workspace"]).expanduser().resolve(strict=True)
+    record = _record(job, config)
+    for key in ("workspace", "input_root", "private_root", "standards", "policy_file"):
+        if key in config:
+            protected = Path(config[key]).resolve()
+            if job.is_relative_to(protected) or protected.is_relative_to(job):
+                _reject("作业与登记的源码、资料或规则路径重叠。")
+    if record and record["phase"] == "archived" and release == record["release_commit"]:
+        return _summary(record)
+    commit = _commit(folder, release)
+    if confirmed and commit != release:
+        _reject("确认归档须使用预览所列的完整发布提交号。")
+    if record:
+        if commit != record["release_commit"]:
+            _reject("该任务已绑定另一发布提交。")
+        if record["phase"] == "archived":
+            return _summary(record)
+        return _finish(job, record, confirmed)
+    active = job / "active.lock"
+    _regular(active)
+    with os.fdopen(os.open(active, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            _reject("后台任务仍在运行。")
+        request, report = _delivery(job, config, folder, commit)
+        manifest = _inventory(job, _allowed(job, report))
+        files = sorted(name for name, entry in manifest.items() if entry[0] == "file")
+        record = {"run_id": job.name, "phase": "archiving", "release_commit": commit,
+                  "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(_binding(config))),
+                  "request_sha256": request_fingerprint(request["title"], request["files"], config),
+                  "file_count": len(files), "byte_count": sum(manifest[name][3] for name in files),
+                  "pending": manifest, "pending_sha256": sha(canonical(manifest))}
+        _check_stage(job, canonical(record) + b"\n")
+        if not confirmed:
+            return {**_summary(record), "state": "archive_preview", "files": files}
+        _store(job, record)
+        return _finish(job, record, True)

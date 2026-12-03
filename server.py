@@ -41,6 +41,8 @@ TOOLS = [
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("apply_change","用户明确确认写回指定作业后调用；只接受已验收通过的版本。",
          dict(RID,confirmed={"type":"boolean","const":True}),["run_id","confirmed"]),
+    tool("archive_job","发布后按指定 Git 提交或标签预览清理清单。用户明确确认归档后，传入预览返回的提交号和 confirmed=true；status 仍可查发布索引。",
+         dict(RID,revision=STR,confirmed={"type":"boolean"}),["run_id","revision"]),
 ]
 
 
@@ -160,6 +162,7 @@ def binding(config):
 
 
 def start_job(title="",files=None,request_id=None):
+    from archive_job import archive_index, job_lock, matches_request
     files=[] if files is None else files
     if (not isinstance(title,str) or len(title)>12000 or not isinstance(files,list) or len(files)>12 or
             any(not isinstance(p,str) or not p.strip() or len(p)>2000 for p in files) or not (title.strip() or files)):
@@ -173,6 +176,8 @@ def start_job(title="",files=None,request_id=None):
     job = job_dir(run_id)
     submitted = {"title":title, "files":files}
     initial = {"state":"running","run_id":run_id}
+    if job.parent.resolve()!=job.parent:
+        raise ValueError("作业目录路径含有符号链接。")
     job.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     # Publish the locked, fully written job directory once across connection or process retries.
     with tempfile.TemporaryDirectory(prefix=".new-",dir=job.parent) as temp:
@@ -186,10 +191,16 @@ def start_job(title="",files=None,request_id=None):
             except OSError as exc:
                 if exc.errno not in {errno.EEXIST,errno.ENOTEMPTY}:
                     raise
-                old=read_json(job/"request.json")
-                if any(old[k]!=v for k,v in submitted.items()) or binding(old["config"])!=binding(config):
+                with job_lock(job):
+                    index = archive_index(job,config)
+                    if index is not None:
+                        if matches_request(job,title,files,config):
+                            return index
+                    else:
+                        old=read_json(job/"request.json")
+                        if all(old[k]==v for k,v in submitted.items()) and binding(old["config"])==binding(config):
+                            return _live_status(job,config,old)
                     raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
-                return status(run_id)
             try:
                 env={**os.environ,"POLYFLOW_STATE":str(state)}
                 subprocess.Popen([sys.executable,"-I",str(Path(__file__).resolve()),"--worker",run_id],
@@ -230,33 +241,44 @@ def delivery_summary(folder,report):
             "actual_tests":checks,"review":review,"material_files":sorted(report["artifact_sha256"])}
 
 
+def _live_status(job, config, request=None):
+    if request is None:
+        if not (job/"request.json").is_file():
+            raise ValueError("当前状态目录中没有这个任务。")
+        request=read_json(job/"request.json")
+    if binding(request["config"])!=binding(config):
+        raise ValueError("作业所属工作区配置已改变。")
+    res=read_json(job/"status.json")
+    if res["state"]=="running":
+        with (job/"active.lock").open("r") as active:
+            try:
+                fcntl.flock(active,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                res=read_json(job/"status.json")
+                if res["state"]=="running":
+                    res={**res,"state":"failed","error":"后台进程在交付结果前终止。"}
+                    save_json(job/"status.json",res)
+    response={**res, "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
+    report=res.get("result",{})
+    if report.get("status")=="passed" and report.get("artifact_sha256"):
+        response["delivery"]=delivery_summary(job/"artifacts",report)
+    return response
+
+
 def status(run_id,wait_seconds=0):
+    from archive_job import archive_index, job_lock
     job=job_dir(run_id)
     if type(wait_seconds) is not int or not 0<=wait_seconds<=15:
         raise ValueError("wait_seconds 应为 0–15 的整数。")
-    if not (job/"request.json").is_file():
-        raise ValueError("当前状态目录中没有这个任务。")
-    if binding(read_json(job/"request.json")["config"])!=binding(load_config()):
-        raise ValueError("作业所属工作区配置已改变。")
+    config=load_config()
     limit=time.monotonic()+wait_seconds
     while True:
-        res=read_json(job/"status.json")
-        if res["state"]=="running":
-            with (job/"active.lock").open("r") as active:
-                try:
-                    fcntl.flock(active,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                except BlockingIOError:
-                    pass
-                else:
-                    res=read_json(job/"status.json")
-                    if res["state"]=="running":
-                        res={**res,"state":"failed","error":"后台进程在交付结果前终止。"}
-                        save_json(job/"status.json",res)
-        if res["state"]!="running" or time.monotonic()>=limit:
-            response={**res, "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
-            report=res.get("result",{})
-            if report.get("status")=="passed" and report.get("artifact_sha256"):
-                response["delivery"]=delivery_summary(job/"artifacts",report)
+        with job_lock(job):
+            index=archive_index(job,config)
+            response=index if index is not None else _live_status(job,config)
+        if response["state"]!="running" or time.monotonic()>=limit:
             return response
         time.sleep(min(0.2,max(0,limit-time.monotonic())))
 
@@ -278,15 +300,27 @@ def work(run_id):
 def apply_change(run_id,confirmed):
     if confirmed is not True:
         raise ValueError("此工具需要用户明确确认写回该版本。")
-    record=status(run_id)
-    if record["state"]!="finished" or record.get("result",{}).get("status")!="passed":
-        raise ValueError("只有已通过验收的任务可以写回。")
+    from archive_job import archive_index, job_lock
     from apply_change import apply_job
     job=job_dir(run_id)
-    return apply_job(read_json(job/"request.json")["config"],job/"artifacts")
+    config=load_config()
+    with job_lock(job):
+        if archive_index(job,config) is not None:
+            raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
+        record=_live_status(job,config)
+        if record["state"]!="finished" or record.get("result",{}).get("status")!="passed":
+            raise ValueError("只有已通过验收的任务可以写回。")
+        return apply_job(read_json(job/"request.json")["config"],job/"artifacts")
 
 
-HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,start_job,status,apply_change)}
+def archive_job(run_id,revision,confirmed=False):
+    from archive_job import archive, job_lock
+    job=job_dir(run_id)
+    with job_lock(job):
+        return archive(job,load_config(),revision,confirmed)
+
+
+HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,start_job,status,apply_change,archive_job)}
 
 
 def dispatch(message):
