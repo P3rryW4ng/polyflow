@@ -33,8 +33,11 @@ def _binding(config):
     return {key: value for key, value in config.items() if key != "roles"}
 
 
-def request_fingerprint(title, files, config):
-    return sha(canonical([title, files, _binding(config)]))
+def request_fingerprint(title, files, config, subtasks=None):
+    fields = [title, files, _binding(config)]
+    if subtasks is not None:
+        fields.append(subtasks)
+    return sha(canonical(fields))
 
 
 @contextmanager
@@ -115,9 +118,9 @@ def archive_index(job, config):
     return _summary(record) if record is not None else None
 
 
-def matches_request(job, title, files, config):
+def matches_request(job, title, files, config, subtasks=None):
     record = _record(job, config)
-    return record is not None and record["request_sha256"] == request_fingerprint(title, files, config)
+    return record is not None and record["request_sha256"] == request_fingerprint(title, files, config, subtasks)
 
 
 def _git(folder, *args, **options):
@@ -191,17 +194,18 @@ def _delivery(job, config, folder, commit):
         _reject("作业所属工作区配置已改变。")
     if status.get("state") != "finished" or status.get("run_id") != job.name:
         _reject("只可归档已结束、通过验收且已写回的作业。")
+    if "subtasks" in request:
+        report = _json(out / "subtasks.json")
+        if status.get("result") != report or report.get("workspace_id") != sha(str(folder).encode()):
+            _reject("子任务报告与已完成的作业或工作区不符。")
+        files = _batch_files(job, folder, commit, request["subtasks"], report)
+        return request, report, files
     report = _json(out / "report.json")
     if (status.get("result") != report or report.get("status") != "passed"
             or report.get("review_passed") is not True or report.get("evidence_passed") is not True
             or report.get("workspace_id") != sha(str(folder).encode())):
         _reject("公开交付、验收结果或工作区标识不符。")
-    hashes = report.get("artifact_sha256", {})
-    if not PUBLIC <= hashes.keys() <= PUBLIC | OPTIONAL:
-        _reject("验收产物清单不完整。")
-    for name, digest in hashes.items():
-        if sha(_data(out / name)) != digest:
-            _reject("验收产物已改变：" + name)
+    hashes = _approved_artifacts(out, report)
     review = _json(out / "review.json")
     if (not os.path.lexists(out / "applied.json")
             or _json(out / "applied.json").get("patch_sha256") != hashes["change.patch"]
@@ -215,7 +219,76 @@ def _delivery(job, config, folder, commit):
     if not paths or len(set(paths)) != len(paths) or set(paths) != set(post) or "." in paths:
         _reject("交付的源码与测试文件清单不符。")
     _verify_files(folder, commit, post)
-    return request, report
+    files = _allowed(job, report, Path("artifacts"))
+    files.update(Path("artifacts") / name for name in ("applied.json","applying.json"))
+    return request, report, files
+
+
+def _approved_artifacts(out, report):
+    hashes = report.get("artifact_sha256", {})
+    if not PUBLIC <= hashes.keys() <= PUBLIC | OPTIONAL:
+        _reject("验收产物清单不完整。")
+    for name, digest in hashes.items():
+        if sha(_data(out / name)) != digest:
+            _reject("验收产物已改变：" + name)
+    return hashes
+
+
+def _batch_files(job, repo, release, titles, batch):
+    out = Path("artifacts")
+    files = {out / "subtasks.json"}
+    steps = batch["steps"]
+    tip = batch.get("final_commit", "")
+    if (batch.get("status") != "subtasks_passed" or not COMMIT.fullmatch(tip)
+            or not steps or [s["title"] for s in steps] != titles
+            or _git(repo, "merge-base", "--is-ancestor", tip, release, check=False).returncode):
+        _reject("发布提交还没有集成整条通过回归的子任务提交链。")
+    parent = batch["base_commit"]
+    postimages = {}
+    for index, step in enumerate(steps, 1):
+        relative = f"steps/{index:02d}"
+        child = out / relative
+        if step["artifact_dir"] != relative or sha(_data(job / child / "report.json")) != step["report_sha256"]:
+            _reject("子任务报告路径或内容与交付记录不符。")
+        report = _json(job / child / "report.json")
+        oid = step["commit"]
+        if (not COMMIT.fullmatch(oid) or step["parent_commit"] != parent or report.get("status") != "passed"
+                or report.get("base_commit") != parent or report.get("commit") != oid
+                or report.get("parent_commit") != parent or report.get("evidence_passed") is not True
+                or report.get("review_passed") is not True
+                or _git(repo, "rev-list", "--parents", "-n", "1", oid).stdout.decode().split() != [oid, parent]):
+            _reject("子任务提交与已测试、评审的顺序不符。")
+        hashes = _approved_artifacts(job / child, report)
+        review = _json(job / child / "review.json")
+        if (review.get("commit") != oid or review.get("approved") is not True or review.get("standards_met") is not True
+                or review.get("evidence_id") != report["evidence_id"] or review.get("change_id") != report["change_id"]
+                or hashes["change.patch"] != report["patch_sha256"]
+                or set(report["postimages"]) != set(report["changed_sources"] + report["changed_tests"])):
+            _reject("子任务评审意见与提交或测试版本不符。")
+        files.update(_allowed(job, report, child))
+        postimages.update(report["postimages"])
+        parent = oid
+    if parent != tip or not postimages:
+        _reject("子任务末次提交与集成版本不符。")
+    _verify_files(repo, release, postimages)
+    summary_file = out / "regression/summary.json"
+    summary = _json(job / summary_file)
+    if (sha(_data(job / summary_file)) != batch["final_regression_sha256"] or summary != batch["final_regression"]
+            or summary.get("status") != "passed" or summary.get("commit") != tip or not summary.get("runs")):
+        _reject("整体回归记录与集成提交不符。")
+    files.add(summary_file)
+    for i, run in enumerate(summary["runs"], 1):
+        dirname = f"gradle/{i:02d}" if summary["profile"] == "android" else "suite"
+        if run["dir"] != dirname or run["status"] != "passed":
+            _reject("整体回归结果与受管目录不符。")
+        for name, digest in run["artifacts"].items():
+            if Path(safe_path(name)).name != name or name == ".":
+                _reject("整体回归产物名无效。")
+            path = out / "regression" / dirname / name
+            if sha(_data(job / path)) != digest:
+                _reject("整体回归产物内容有变化。")
+            files.add(path)
+    return files
 
 
 def _check_outputs(job, prefix, evidence):
@@ -237,10 +310,8 @@ def _check_outputs(job, prefix, evidence):
     return allowed
 
 
-def _allowed(job, report):
-    out = Path("artifacts")
-    files = {Path("request.json"), Path("status.json"), Path("active.lock")}
-    files.update(out / name for name in set(report["artifact_sha256"]) | {"applied.json", "applying.json", "report.json"})
+def _allowed(job, report, out):
+    files = {out / name for name in set(report["artifact_sha256"]) | {"report.json"}}
     evidence = _json(job / out / "evidence.json")
     if report.get("profile") == "android":
         android = out / "android"
@@ -429,8 +500,8 @@ def archive(job, config, release, confirmed=False):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             _reject("后台任务仍在运行。")
-        request, report = _delivery(job, config, folder, commit)
-        allowed = _allowed(job, report)
+        request, report, allowed = _delivery(job, config, folder, commit)
+        allowed.update(Path(name) for name in ("request.json","status.json","active.lock"))
         ledger = job / managed_worktrees.LEDGER
         resource_fields = {}
         preview = {}
@@ -446,7 +517,7 @@ def archive(job, config, release, confirmed=False):
         files = sorted(name for name, entry in manifest.items() if entry[0] == "file")
         record = {"run_id": job.name, "phase": "archiving", "release_commit": commit,
                   "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(_binding(config))),
-                  "request_sha256": request_fingerprint(request["title"], request["files"], config),
+                  "request_sha256": request_fingerprint(request["title"], request["files"], config, request.get("subtasks")),
                   "file_count": len(files), "byte_count": sum(manifest[name][3] for name in files),
                   "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields}
         _check_stage(job, canonical(record) + b"\n")

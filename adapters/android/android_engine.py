@@ -259,7 +259,10 @@ class Broker:
     def call(self, role, extra, schema, model, mode, report):
         call_role = self.dispatch
         docs = deepcopy({**self.shared, **extra, "private_note": self.read_note(role, role)})
-        if set(docs) != SCOPES[role]:
+        scope = SCOPES[role]
+        if role == "reviewer" and "commit" in extra:
+            scope = scope | {"commit", "parent_commit"}
+        if set(docs) != scope:
             raise WorkflowError("角色文档投递清单与约定不符。")
         data = canonical(docs)
         limit = 780_000 if role == "reviewer" else 420_000
@@ -461,7 +464,7 @@ def create_patch(scratch, baseline, changes):
                "--src-prefix=a/", "--dst-prefix=b/", "--", *changes, raw=True)
 
 
-def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_id=None, *, dispatch):
+def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_id=None, *, dispatch, before_review=None):
     from android_discovery import discover
 
     run_dir = Path(run_dir).resolve()
@@ -574,23 +577,29 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["artifacts"]["evidence"] = "gradle-evidence.json"
         report["stages"][stage] = "passed" if gate else "needs_investigation"
 
-        stage = "reviewer"
-        review_schema = obj({"approved":{"type":"boolean"}, "reason":STRING,
-                             "change_id":{"type":"string","enum":[change]},
-                             "evidence_id":{"type":"string","enum":[evidence_id]}})
-        review = broker.call(stage, {"diff":patch.decode(), "gradle_evidence":evidence,
-                                     "change_id":change, "evidence_id":evidence_id},
-                             review_schema, models[stage], mode, report)
-        if type(review["approved"]) is not bool or review["change_id"] != change or review["evidence_id"] != evidence_id:
-            raise WorkflowError("评审结论与候选改动或执行证据版本不符。")
-        if not isinstance(review["reason"], str) or not 0 < len(review["reason"].strip()) <= 8000:
-            raise WorkflowError("评审结论缺少有效依据。")
-        save(run_dir / "review.json", review)
-        report["artifacts"]["review"] = "review.json"
-        report["review"] = review
-        report["stages"][stage] = "approved" if review["approved"] else "changes_requested"
+        if gate or before_review is None:
+            stage = "checkpoint"
+            review_diff = before_review(patch, combined) if before_review is not None else {"diff": patch.decode()}
+            fields = {"approved":{"type":"boolean"}, "reason":STRING,
+                      "change_id":{"type":"string","enum":[change]}, "evidence_id":{"type":"string","enum":[evidence_id]}}
+            if before_review is not None:
+                report.update(commit=review_diff["commit"], parent_commit=review_diff["parent_commit"])
+                fields["commit"] = {"type":"string", "enum":[review_diff["commit"]]}
+            stage = "reviewer"
+            review = broker.call(stage, {**review_diff, "gradle_evidence":evidence,
+                                         "change_id":change, "evidence_id":evidence_id},
+                                 obj(fields), models[stage], mode, report)
+            if (type(review["approved"]) is not bool or review["change_id"] != change
+                    or review["evidence_id"] != evidence_id or review.get("commit") != review_diff.get("commit")):
+                raise WorkflowError("评审结论与候选提交或执行证据版本不符。")
+            if not isinstance(review["reason"], str) or not 0 < len(review["reason"].strip()) <= 8000:
+                raise WorkflowError("评审结论缺少有效依据。")
+            save(run_dir / "review.json", review)
+            report["artifacts"]["review"] = "review.json"
+            report["review"] = review
+            report["stages"][stage] = "approved" if review["approved"] else "changes_requested"
         stage = "verify_version"
-        if baseline_commit(trusted_repo) != base:
+        if baseline_commit(trusted_repo) != report.get("commit", base):
             raise WorkflowError("开发期间目标仓库基线已变化。请重新派单后再申请写回。")
         if (sha((run_dir / "change.patch").read_bytes()) != patch_sha
                 or sha(canonical(json.loads((run_dir / "gradle-evidence.json").read_text()))) != evidence_id):

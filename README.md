@@ -40,6 +40,30 @@ python3 manage.py init \
 
 **4. 查看和写回。** 在同一个窗口说“列出修改了哪些文件，以及哪条测试在旧版失败、在候选版通过”。你明确说“确认把这次通过验收的补丁写回”后，Polyflow 再核对项目基线与补丁版本，写入演示工作区。已生成的作业在 `../polyflow-demo/state/jobs/<run_id>/artifacts/` 下保存 `change.patch`、`evidence.json`、`review.json` 和 `report.json`。你可以自行决定何时把业务改动提交到 Git。
 
+## 一个需求按子任务提交
+
+把控制台绑定到一个有干净基线的 Git 项目后，可以直接在同一个 Codex 窗口说：
+
+> 新增收藏 Tab，请分两次提交。第一步按数据源顺序展示我的收藏标题，无收藏时显示空列表。第二步在首页原有 Tab 后追加「收藏」，点击进入上一步的列表。每步测试通过再提交，逐笔评审，最后跑整体回归。
+
+主窗口用一次 `start_job` 派单，`subtasks` 数组的顺序就是交付顺序。也可以从终端派同一单。将下方的 `../android-state` 换成绑定该 Git 项目时使用的状态目录。
+
+```sh
+python3 manage.py --state ../android-state run --title '新增收藏 Tab' \
+  --subtask '按数据源顺序展示我的收藏标题，无收藏时显示空列表' \
+  --subtask '保留原首页，在原有 Tab 后追加收藏，点击打开收藏列表'
+```
+
+每步的源码和测试放进同一笔提交。评审通过后下一步从这笔提交开始。最后，Polyflow 对完整版本重新运行项目适配器支持的测试，并检查各步声明的新增用例都实际通过。在窗口说“列出每笔提交的测试、改动和评审意见”，或用 `manage.py status` 查看 `result.steps` 和 `result.final_regression`。在同一个窗口说“打开第 2 笔提交的实际改动”，主窗口会调用 `status(run_id, step=2)`。终端等价命令是 `python3 manage.py --state ../android-state status <任务编号> --step 2`。完整差异也可在业务仓库用 `git show <提交号>` 查看。
+
+交付在业务仓库的本地 `polyflow/<任务编号>` 分支上，由你决定何时合并。子任务测试失败会在提交前停止；评审退回会保留对应提交和原因；最终回归失败时，整单仍待处理。发布后可用包含完整提交链和交付内容的发布版本预览归档。整单补丁模式仍按上面的“查看和写回”操作。
+
+**用自带 Android 项目复现。** 准备示例所需的 Android SDK、JDK 和离线 Gradle 环境后运行下列命令。输出目录须为全新目录。示例固定前三个岗位的交付，以便重复比较；Git 提交和 Gradle 测试均在本机执行。添加 `--live-reviewer 你的Codex模型名` 可以让已登录的评审模型按真实提交评审。[复现环境和命令](examples/favorites/README.md) · [示例入口](examples/favorites/run.py)
+
+```sh
+python3 examples/favorites/run.py --output ../favorites-run
+```
+
 ## 发布后归档一单
 
 写回后可继续保留验收材料，直到你确认已发布。届时可在主窗口说“预览归档这单，发布标签是 v1.4.0”。Polyflow 会逐个核对本次改动的文件，要求指定 Git 提交中的源码和测试与已验收的内容完全一致。如果发布前又改过同一个文件，程序会保留这单的材料。发布情况由你确认。使用普通文件夹体验示例时，需要先把交付内容纳入 Git 版本才能归档。

@@ -16,7 +16,7 @@ INSTRUCTIONS = {
 }
 
 
-def run_android_job(repo,base,rooms,contract,standards,out,config):
+def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_review=None):
     sys.path.insert(0,str(ANDROID_MODULES))
     try:
         from android_engine import WorkflowError as AndroidError, run_android
@@ -26,12 +26,12 @@ def run_android_job(repo,base,rooms,contract,standards,out,config):
             delivered={k:v for k,v in docs.items() if k!="private_note"}
             delivered.update(contract=contract,standards=standards,role_contract=INSTRUCTIONS[role])
             if role=="reviewer": delivered["requirement_sources"]=read(out/"sources.json")
-            answer=rooms.call(role,delivered,review_schema(contract,docs["change_id"],docs["evidence_id"]) if role=="reviewer" else schema)
+            answer=rooms.call(role,delivered,review_schema(contract,docs["change_id"],docs["evidence_id"],docs.get("commit")) if role=="reviewer" else schema)
             if role in ("developer","tester"):
                 changed.update(f["path"] for f in answer["files"])
                 enforce(standards["machine_rules"],changed)
             if role=="reviewer":
-                accepted=check_review(answer,contract,docs["change_id"],docs["evidence_id"])
+                accepted=check_review(answer,contract,docs["change_id"],docs["evidence_id"],docs.get("commit"))
                 public_review.update(answer)
                 answer={k:answer[k] for k in schema["required"]}
                 answer["approved"]=accepted
@@ -48,13 +48,15 @@ def run_android_job(repo,base,rooms,contract,standards,out,config):
         settings.update(repository=str(repo),models={r:v["model"] for r,v in rooms.role_map.items() if r!="coordinator"},private_documents={})
         with tempfile.TemporaryDirectory(prefix="workflow-android-config-") as tmp:
             path=Path(tmp)/"config.json";save(path,settings)
-            result=run_android(contract["summary"],[v["check"] for v in contract["acceptance"]],path,out/"android",dispatch=dispatch)
+            result=run_android(contract["summary"],[v["check"] for v in contract["acceptance"]],path,out/"android",
+                               dispatch=dispatch,before_review=before_review)
     finally:
         sys.path.remove(str(ANDROID_MODULES))
     if result.get("status")!="passed":
         if public_review:
             save(out / "review.json", public_review)
-        failure = {key: result[key] for key in ("status", "failed_stage", "failure_kind", "candidates") if key in result}
+        failure = {key: result[key] for key in ("status", "failed_stage", "failure_kind", "candidates", "commit",
+                                                 "parent_commit", "change_id", "evidence_id") if key in result}
         failure.update(reason=result.get("reason", "请查阅 Android 适配器报告。"), android_report="android/report.json")
         rooms.check(failure)
         return failure
@@ -71,7 +73,7 @@ def run_android_job(repo,base,rooms,contract,standards,out,config):
     if (result["patch_sha256"] != patch_hash or result["change_id"] != change_id
             or result["evidence_id"] != evidence_id or evidence.get("base_commit") != base
             or evidence.get("change_id") != change_id or evidence.get("checks", {}).get("passed") is not True
-            or not check_review(public_review, contract, change_id, evidence_id)):
+            or not check_review(public_review, contract, change_id, evidence_id,result.get("commit"))):
         raise WorkflowError("Android 补丁、Gradle 证据或逐项评审与已通过的版本不符。")
     names = {safe_path(name) for name in result["changed_production"] + result["changed_tests"]}
     with tempfile.TemporaryDirectory(prefix="workflow-android-apply-") as tmp:

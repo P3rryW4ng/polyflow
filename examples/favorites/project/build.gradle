@@ -1,0 +1,20 @@
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+        def cache = System.getenv('GRADLE_RO_DEP_CACHE')
+        if (cache) {
+            def jars = ['kotlin-reflect', 'kotlin-stdlib'].collectMany { name ->
+                fileTree("${cache}/modules-2/files-2.1/org.jetbrains.kotlin/${name}/2.2.21") {
+                    include "*/${name}-2.2.21.jar"
+                }.files.collect { it.parentFile }
+            }
+            flatDir { dirs jars }
+        }
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.2'
+        classpath 'org.jetbrains.kotlin:kotlin-reflect:2.2.21'
+        classpath 'org.jetbrains.kotlin:kotlin-stdlib:2.2.21'
+    }
+}

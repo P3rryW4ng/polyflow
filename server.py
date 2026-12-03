@@ -34,10 +34,12 @@ TOOLS = [
     tool("set_roles","按实际隔离身份与目录，持久化指定角色的具体模型；已启动的任务继续使用派单时的配置。",
          {"roles":{"type":"object","properties":dict.fromkeys(ROLES,assignment),"minProperties":1,
                    "additionalProperties":False}},["roles"]),
-    tool("start_job","派发一段需求及已登记目录中的附件，返回可重连的 run_id。重复传输沿用 request_id。",
+    tool("start_job","派发需求和附件。用户要分次提交时，subtasks 按依赖顺序列出可独立测试的子任务；每项在本地功能分支测试、提交、评审，最后执行整体回归。重复传输沿用 request_id。",
          {"title":{"type":"string","maxLength":12000},"files":{"type":"array","maxItems":12,"items":STR},
+          "subtasks":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":True,
+                      "items":{"type":"string","minLength":1,"maxLength":2000}},
           "request_id":{"type":"string","minLength":1,"maxLength":128}},[]),
-    tool("status","查看本次派单状态与公开产物。running 时继续等待。",dict(RID,wait_seconds={
+    tool("status","查看本次派单状态与公开产物。step 可读取某笔子任务提交的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("apply_change","用户明确确认写回指定作业后调用；只接受已验收通过的版本。",
          dict(RID,confirmed={"type":"boolean","const":True}),["run_id","confirmed"]),
@@ -163,7 +165,7 @@ def binding(config):
     return {k:v for k,v in config.items() if k!="roles"}
 
 
-def start_job(title="",files=None,request_id=None):
+def start_job(title="",files=None,request_id=None,subtasks=None):
     from archive_job import archive_index, job_lock, matches_request
     files=[] if files is None else files
     if (not isinstance(title,str) or len(title)>12000 or not isinstance(files,list) or len(files)>12 or
@@ -171,12 +173,18 @@ def start_job(title="",files=None,request_id=None):
         raise ValueError("请提供有效需求或至多 12 个附件路径。")
     if request_id is not None and (not isinstance(request_id,str) or not 1<=len(request_id.strip())<=128):
         raise ValueError("request_id 须为 1–128 个字符。")
+    if subtasks is not None and (not isinstance(subtasks,list) or not 1<=len(subtasks)<=12
+            or any(not isinstance(step,str) or not step.strip() or len(step)>2000 for step in subtasks)
+            or len({s.strip() for s in subtasks})!=len(subtasks)):
+        raise ValueError("分次提交需要 1–12 个按顺序排列、各不相同的子任务，每项至多 2000 字。")
     config = load_config()
     state = state_dir()
     run_id = str(uuid.uuid4() if request_id is None else uuid.uuid5(uuid.NAMESPACE_URL,
                  "polyflow:"+str(state)+":"+request_id))
     job = job_dir(run_id)
     submitted = {"title":title, "files":files}
+    if subtasks is not None:
+        submitted["subtasks"]=subtasks
     initial = {"state":"running","run_id":run_id}
     if job.parent.resolve()!=job.parent:
         raise ValueError("作业目录路径含有符号链接。")
@@ -196,11 +204,12 @@ def start_job(title="",files=None,request_id=None):
                 with job_lock(job):
                     index = archive_index(job,config)
                     if index is not None:
-                        if matches_request(job,title,files,config):
+                        if matches_request(job,title,files,config,subtasks):
                             return index
                     else:
                         old=read_json(job/"request.json")
-                        if all(old[k]==v for k,v in submitted.items()) and binding(old["config"])==binding(config):
+                        if (old["title"]==title and old["files"]==files and old.get("subtasks")==subtasks
+                                and binding(old["config"])==binding(config)):
                             return _live_status(job,config,old)
                     raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
             try:
@@ -264,16 +273,22 @@ def _live_status(job, config, request=None):
                     save_json(job/"status.json",res)
     response={**res, "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
     report=res.get("result",{})
+    if request.get("subtasks") and res["state"] in {"running","failed"}:
+        progress=job/"artifacts"/"subtasks.json"
+        if progress.is_file() and progress.resolve()==progress:
+            response["subtask_progress"]=read_json(progress)
     if report.get("status")=="passed" and report.get("artifact_sha256"):
         response["delivery"]=delivery_summary(job/"artifacts",report)
     return response
 
 
-def status(run_id,wait_seconds=0):
+def status(run_id,wait_seconds=0,step=None):
     from archive_job import archive_index, job_lock
     job=job_dir(run_id)
     if type(wait_seconds) is not int or not 0<=wait_seconds<=15:
         raise ValueError("wait_seconds 应为 0–15 的整数。")
+    if step is not None and (type(step) is not int or not 1<=step<=12):
+        raise ValueError("step 应为 1–12 的子任务序号。")
     config=load_config()
     limit=time.monotonic()+wait_seconds
     while True:
@@ -281,6 +296,18 @@ def status(run_id,wait_seconds=0):
             index=archive_index(job,config)
             response=index if index is not None else _live_status(job,config)
         if response["state"]!="running" or time.monotonic()>=limit:
+            if step is not None and index is None:
+                batch=response.get("subtask_progress",response.get("result",{}))
+                steps=batch.get("steps",[])
+                if step>len(steps):
+                    raise ValueError("当前尚无这个子任务的交付记录。")
+                item=steps[step-1]
+                details={"step":step, **item}
+                if item.get("commit"):
+                    from workflow import checkpoint_diff
+                    diff=checkpoint_diff(config["workspace"],item["parent_commit"],item["commit"])
+                    details["diff"]={"text":diff[:16000],"complete":len(diff)<=16000}
+                response["subtask"]=details
             return response
         time.sleep(min(0.2,max(0,limit-time.monotonic())))
 
@@ -291,8 +318,12 @@ def work(run_id):
     try:
         if binding(req["config"])!=binding(load_config()):
             raise ValueError("工作区设置在派单后改变。")
-        from workflow import run_job
-        result=run_job(req["config"],req["title"],req["files"],job/"artifacts")
+        if "subtasks" in req:
+            from subtask_flow import run_subtasks
+            result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"])
+        else:
+            from workflow import run_job
+            result=run_job(req["config"],req["title"],req["files"],job/"artifacts")
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
@@ -310,6 +341,8 @@ def apply_change(run_id,confirmed):
         if archive_index(job,config) is not None:
             raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
         record=_live_status(job,config)
+        if record.get("result",{}).get("status")=="subtasks_passed":
+            raise ValueError("子任务已经提交到本地功能分支，请按整体回归通过的完整提交号进行合并。")
         if record["state"]!="finished" or record.get("result",{}).get("status")!="passed":
             raise ValueError("只有已通过验收的任务可以写回。")
         return apply_job(read_json(job/"request.json")["config"],job/"artifacts")

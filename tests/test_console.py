@@ -41,6 +41,9 @@ class TestConsole(unittest.TestCase):
             "    return {'status':'passed','roles':config['roles'],'files':files}")
         (self.package/"apply_change.py").write_text(
             "def apply_job(config,out):\n    return {'applied':(out/'received').is_file()}")
+        (self.package/"subtask_flow.py").write_text(
+            "def run_subtasks(job,config,title,files,subtasks):\n"
+            "    return {'status':'subtasks_passed','received':subtasks}")
         self.env=dict(os.environ,POLYFLOW_STATE=str(self.state))
         self.cli("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
 
@@ -114,11 +117,26 @@ class TestConsole(unittest.TestCase):
         self.assertNotEqual(r.returncode,0)
         self.assertEqual(json.loads((self.state/"config.json").read_text())["workspace"],str(self.workspace))
 
+    def test_batch_order_is_frozen_across_cli_and_mcp_retries(self):
+        steps=["收藏列表", "首页收藏入口"]
+        request={"title":"新增收藏 Tab","request_id":"favorites","subtasks":steps}
+        first=self.cli("run","--title",request["title"],"--request-id","favorites",
+                       "--subtask",steps[0],"--subtask",steps[1])
+        self.assertEqual(self.tool("start_job",request)["run_id"],first["run_id"])
+        done=self.tool("status",{"run_id":first["run_id"],"wait_seconds":5})
+        self.assertEqual(done["result"]["received"],steps)
+        for wrong in (True,0,13):
+            self.tool("status",{"run_id":first["run_id"],"step":wrong},error=True)
+        self.tool("apply_change",{"run_id":first["run_id"],"confirmed":True},error=True)
+        for wrong in (list(reversed(steps)), [], [" "], [0], ["a","a"]):
+            self.tool("start_job",dict(request,subtasks=wrong),error=True)
+        self.tool("start_job",{"title":request["title"],"request_id":"favorites"},error=True)
+
     def test_reinit_updates_factory_console_instructions_and_protects_custom_edits(self):
         template=(HERE/"AGENTS.md").read_text()
         path=self.state/"console/AGENTS.md"
         args=("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
-        for first_new_line in ("- 发布后，","- 需要临时 Git 工作树"):
+        for first_new_line in ("- 发布后，","- 需要临时 Git 工作树","- 用户要求按子任务提交时"):
             with self.subTest(first_new_line=first_new_line):
                 old,marker,_=template.partition(first_new_line)
                 self.assertTrue(marker)

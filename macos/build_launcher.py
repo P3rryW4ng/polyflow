@@ -16,7 +16,7 @@ PROJECT = MACOS.parent
 # project, state directory, real role notes, or files added beside the examples.
 KIT_FILES = """
 AGENTS.md standards.md sample-policy.json
-manage.py server.py common.py workflow.py workspace.py rooms.py providers.py
+manage.py server.py common.py workflow.py subtask_flow.py workspace.py rooms.py providers.py
 provider_claude.py provider_codex.py provider_common.py apply_change.py archive_job.py managed_worktrees.py
 project.py policy.py semantics.py intake.py extensions.py go_symbols.go
 android_bridge.py adapters/go_standard.py
