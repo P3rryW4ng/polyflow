@@ -36,6 +36,8 @@ python3 manage.py --state ../polyflow-state models
 - **Private instructions.** The four public templates are in `private-roles/`. To use internal instructions, pass `--private-root` with a separate directory outside the tool and project repositories containing `coordinator.md`, `developer.md`, `tester.md` and `reviewer.md`. Each role receives its own document and the shared standards.
 - **Project support.** Built-in adapters handle dependency-free Python projects using `unittest` and Node.js projects using `node:test`, with existing tests. The Android adapter handles statically discoverable Kotlin, Java and layout XML and runs Gradle unit tests. It needs a JDK, Android SDK, matching Gradle distribution and cached dependencies. For a standard single-module Go project, add `--adapter "$PWD/adapters/go_standard.py"` at initialization.
 
+Codex role calls have a default deadline of 150 seconds. For longer deliveries, set `POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS` in the environment that starts Polyflow. It accepts integers from 1 to 900. The custom time budget starts after role isolation checks, when the model turn begins.
+
 ### Choose how the coordinator analyzes requirements
 
 For an accepted job awaiting archival, ask the console to show each acceptance item alongside its source quote and how to verify it. New jobs expose the quotes and source references in `delivery.acceptance`. Project standards constrain work on the requested behavior. Adding a user-visible feature requires support in the request or its attachments.

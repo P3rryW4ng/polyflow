@@ -200,6 +200,22 @@ class ProvidersTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in session.rpc.call_args_list], ["initialize", "model/list", "model/list"])
         session.close.assert_called_once()
 
+    def test_codex_turn_timeout_is_optional_and_validated_before_opening_a_session(self):
+        option = "POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS"
+        with patch.dict(os.environ):
+            os.environ.pop(option, None)
+            for setting, expected in ((None, None), ("420", 420)):
+                if setting is not None:
+                    os.environ[option] = setting
+                with patch.object(codex, "Session") as session:
+                    codex.execute("/tmp", "example", "developer", DOCS, SCHEMA, "instructions")
+                    self.assertEqual(session.return_value.run.call_args.args[-1], expected)
+            for setting in ("0", "901", "1.5", "no", ""):
+                os.environ[option] = setting
+                with patch.object(codex, "Session") as session, self.assertRaisesRegex(ModelCallError, option):
+                    codex.execute("/tmp", "example", "developer", DOCS, SCHEMA, "instructions")
+                session.assert_not_called()
+
     def test_codex_refuses_role_data_before_disabling_inherited_services(self):
         class Fake(codex.Session):
             def __init__(self):

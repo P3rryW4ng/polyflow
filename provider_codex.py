@@ -164,7 +164,7 @@ class Session:
                 raise ModelCallError(f"Codex 拒绝了 {method} 请求，请检查 CLI 版本及账户。")
             return msg.get("result") or {}
 
-    def run(self, cwd, role, model, payload, schema, instructions):
+    def run(self, cwd, role, model, payload, schema, instructions, turn_timeout=None):
         self.rpc("initialize", {
             "clientInfo": {"name": "polyflow", "version": "1"},
             "capabilities": {"experimentalApi": True}})
@@ -199,6 +199,8 @@ class Session:
             params["cursor"] = page["nextCursor"]
         if names:
             raise InheritedServers(names)
+        if turn_timeout is not None:
+            self.deadline = time.monotonic() + turn_timeout
         start = self.rpc("turn/start", {
             "threadId": self.thread_id, "model": model, "environments": [],
             "input": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
@@ -256,11 +258,17 @@ def catalog(cwd):
 
 
 def execute(cwd, model, role, documents, schema, instructions):
+    setting = os.environ.get("POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS")
+    turn_timeout = None
+    if setting is not None:
+        if not setting.isascii() or not setting.isdecimal() or len(setting) > 3 or not 1 <= int(setting) <= 900:
+            raise ModelCallError("POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS 须为 1 至 900 的整数。")
+        turn_timeout = int(setting)
     disabled = set()
     for attempt in range(2):
         session = Session(cwd, disabled)
         try:
-            return session.run(cwd, role, model, {"role": role, "documents": documents}, schema, instructions)
+            return session.run(cwd, role, model, {"role": role, "documents": documents}, schema, instructions, turn_timeout)
         except InheritedServers as error:
             if attempt:
                 raise
