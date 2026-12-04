@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ from gradle_runner import _paths, _profile
 
 PACKAGE = 'example.polyflow.mixedtabs'
 SCENES = ('01-home', '02-favorites', '03-return-home', '04-guide', '05-guide-detail', '06-return-from-guide')
+COMPOSE_SCENES = (*SCENES, '07-select-after-guide')
 TABS = ['首页', '发现', '收藏']
 DETAIL = '从首页顶部的栏目切换阅读内容。'
 
@@ -64,9 +66,13 @@ def candidate(experiment, variant, checkout=False):
     require(task['task'] == ':app:testDebugUnitTest' and green['status'] == 'passed' and green['executed'] > 0
             and green['failures'] == green['skipped'] == 0 and green['artifact_dir'] == 'gradle/01/candidate'
             and green['xml_sha256'], '候选单元测试未提供完整通过证据。')
-    for name, expected in green['xml_sha256'].items():
-        require(re.fullmatch(r'junit-[1-9]\d*\.xml', name) and
-                digest(plain(android / green['artifact_dir'] / name)) == expected, 'JUnit 文件与候选不符。')
+    for phase in ('baseline', 'candidate'):
+        result = task[phase]
+        require(result['artifact_dir'] == 'gradle/01/' + phase and result['xml_sha256'],
+                '缺少本单基线或候选的 JUnit 报告。')
+        for name, expected in result['xml_sha256'].items():
+            require(re.fullmatch(r'junit-[1-9]\d*\.xml', name) and
+                    digest(plain(android / result['artifact_dir'] / name)) == expected, 'JUnit 文件与作业不符。')
     with tempfile.TemporaryDirectory(prefix='mixed-tabs-apk-') as tmp:
         tree = Path(tmp).resolve() / 'project'
         git(experiment, 'clone', '--no-checkout', '--no-local', '--', str(experiment / 'project'), str(tree))
@@ -76,7 +82,17 @@ def candidate(experiment, variant, checkout=False):
         if checkout:
             # Assemble only these tracked candidate files in the offline Gradle sandbox.
             git(tree, 'checkout-index', '--all')
-        yield tree, dict(job=job_id, base=base, tree=tree_id, patch_sha256=sha, change_id=change)
+        identity = dict(job=job_id, base=base, tree=tree_id, patch_sha256=sha, change_id=change)
+        if manifest['example'] == 'compose-home':
+            from android_context import LITERALS
+            identity['example'] = 'compose-home'
+            sources = git(tree, 'ls-tree', '-r', '--name-only', tree_id, '--', 'app/src/main').stdout.decode().splitlines()
+            for source in sorted(p for p in sources if p.endswith('.kt')):
+                body = git(tree, 'show', tree_id + ':' + source).stdout
+                if re.search(r'\brole\s*=\s*Role\.Tab\b', LITERALS.sub(' ', body.decode())):
+                    identity['tab_role'] = {'file': source, 'sha256': digest(body), 'role': 'Role.Tab'}
+                    break
+        yield tree, identity
 
 
 def inspect_scene(scene, xml):
@@ -104,6 +120,65 @@ def inspect_scene(scene, xml):
     return checks
 
 
+def labels_of(node):
+    """Read displayed text and content descriptions, including descendants of merged controls."""
+    return {value for child in node.iter('node') for key in ('text', 'content-desc')
+            if (value := child.get(key, '').strip())}
+
+
+def tagged(nodes, name):
+    matches = [node for node in nodes if node.get('resource-id') in (name, PACKAGE + ':id/' + name)]
+    require(len(matches) == 1, '找不到唯一可访问控件：' + name)
+    return matches[0]
+
+
+def inspect_compose_scene(scene, xml):
+    nodes = [e for e in ET.fromstring(xml).iter('node') if e.get('package') == PACKAGE]
+    if scene in ('04-guide', '05-guide-detail'):
+        expanded = scene == '05-guide-detail'
+        toggle = '收起说明' if expanded else '展开说明'
+        require(labels_of(tagged(nodes, 'guide_title')) == {'阅读指南'}, '独立阅读指南标题不符。')
+        button = tagged(nodes, 'guide_toggle')
+        require(button.get('class') == 'android.widget.Button' and button.get('clickable') == 'true'
+                and toggle in labels_of(button), '指南的 XML 按钮不符。')
+        details = [n for n in nodes if n.get('resource-id') == PACKAGE + ':id/guide_detail']
+        require((len(details) == 1 and labels_of(details[0]) == {DETAIL}) if expanded else not details,
+                '指南展开状态与实际可见说明不符。')
+        return ['阅读指南', toggle, DETAIL if expanded else '初始未显示说明正文']
+    active = '收藏' if scene in ('02-favorites', '07-select-after-guide') else '首页'
+    bar = tagged(nodes, 'tabs')
+    # Compose may suppress the accessibility click action for the currently selected tab.
+    controls = [n for n in bar.iter('node') if n.get('clickable') == 'true' or n.get('selected') == 'true']
+    require([labels_of(n) for n in controls] == [{t} for t in TABS], 'Tab 的顺序、标签或可切换状态不符。')
+    require([n for n in controls if n.get('selected') == 'true'] == [controls[TABS.index(active)]],
+            '实际选中的 Tab 不符。')
+    heading = tagged(nodes, 'heading')
+    content = tagged(nodes, 'content')
+    require(heading in content.iter('node') and labels_of(heading) == {active}, '栏目内容区标题不符。')
+    require('阅读指南' in labels_of(tagged(nodes, 'guide')), '阅读指南入口缺失。')
+    assertions = [f'Tab 顺序为{"、".join(TABS)}，其他 Tab 可点击', f'唯一选中 Tab 为{active}', f'内容区标题为{active}']
+    if active == '收藏':
+        # Accept layout wrappers between content and heading, but reject any sibling or extra leaf.
+        leaves = [n for n in content.iter('node') if len(n) == 0]
+        require(len(leaves) == 1 and leaves[0] in heading.iter('node') and labels_of(content) == {active}
+                and not any(n.get('clickable') == 'true' or n.get('scrollable') == 'true' for n in content.iter()),
+                '无数据收藏中出现了标题以外的组件。')
+        assertions.append('收藏内容区只有标题，无其他可访问项目和滚动列表')
+    return assertions
+
+
+def assertion_program():
+    """Freeze the standalone offline replay actually used for the Compose reference project."""
+    preamble = ('"""Replay captured device assertions for the public Compose-home example."""\n'
+                'import sys\nfrom pathlib import Path\nimport xml.etree.ElementTree as ET\n\n')
+    constants = ''.join(f'{name} = {value!r}\n' for name, value in
+                        [('PACKAGE', PACKAGE), ('SCENES', COMPOSE_SCENES), ('TABS', TABS), ('DETAIL', DETAIL)])
+    definitions = '\n\n'.join(inspect.getsource(fn) for fn in (require, labels_of, tagged, inspect_compose_scene))
+    entry = ("\nif __name__ == '__main__':\n    folder = Path(sys.argv[1])\n    for scene in SCENES:\n"
+             "        print(scene, inspect_compose_scene(scene, (folder / (scene + '.xml')).read_bytes()))\n")
+    return (preamble + constants + '\n\n' + definitions + entry).encode()
+
+
 def checked_record(out, identity):
     record = json.loads(plain(out / 'device.json'))
     require(all(record[k] == v for k, v in identity.items()) and record['sdk'] == '35'
@@ -115,13 +190,31 @@ def checked_record(out, identity):
     if record.get('apk_file') == 'app-debug.apk' or (out / 'app-debug.apk').exists():
         require(digest(plain(out / 'app-debug.apk')) == record['apk_sha256'], '已留存 APK 的摘要不符。')
     captures = []
-    for scene in SCENES:
+    compose = identity.get('example') == 'compose-home'
+    scenes = COMPOSE_SCENES if compose else SCENES
+    inspect_ui = inspect_compose_scene if compose else inspect_scene
+    if compose:
+        require(record.get('apk_file') == 'app-debug.apk', '反向示例须保留同一候选的 APK。')
+        installed = json.loads(plain(out / 'runtime.json'))
+        require(installed['installed_apk_sha256'] == record['apk_sha256']
+                and installed['activities'] == {scene: 'example.mixedtabs.' + ('GuideActivity' if scene in
+                    ('04-guide', '05-guide-detail') else 'MainActivity') for scene in scenes},
+                '已安装的 APK 或实际前台页面不符。')
+        require(record['runtime_sha256'] == digest(canonical(installed)), '设备运行记录摘要不符。')
+        program = plain(out / 'replay_assertions.py')
+        require(record['assertion_suite_sha256'] == digest(program), '设备断言程序的摘要不符。')
+    for scene in scenes:
         xml, png = plain(out / (scene + '.xml')), plain(out / (scene + '.png'))
         require(png.startswith(b'\x89PNG\r\n\x1a\n'), '缺少场景截图。')
-        captures.append(dict(scene=scene, assertions=inspect_scene(scene, xml),
+        captures.append(dict(scene=scene, assertions=inspect_ui(scene, xml),
                              xml_sha256=digest(xml), png_sha256=digest(png)))
     if 'captures' in record:
         require(record['captures'] == captures, '场景原始文件与设备回执的摘要不符。')
+    if compose:
+        log = plain(out / 'assertion-replay.txt')
+        expected = ''.join(f"{entry['scene']} {entry['assertions']}\n" for entry in captures).encode()
+        require(log == expected and digest(log) == record['assertion_replay_sha256'],
+                '已执行的独立回放与实际页面层级不符。')
     return {**record, 'captures': captures, 'build_log_sha256': digest(build_log)}
 
 
@@ -220,36 +313,57 @@ def fresh_emulator(sdk):
                         proc.wait(timeout=15)
 
 
-def exercise(adb, apk, out):
+def exercise(adb, apk, out, compose=False):
     adb_cmd([*adb, 'install', '-t', apk], timeout=120)
+    if compose:
+        installed = adb_cmd([*adb, 'shell', 'pm', 'path', PACKAGE]).decode().strip()
+        require(installed.startswith('package:/data/app/') and installed.endswith('/base.apk')
+                and '\n' not in installed, '模拟器没有返回唯一的安装包。')
+        runtime = {'installed_apk_sha256': adb_cmd([*adb, 'shell', 'sha256sum', installed[8:]]).decode().split()[0],
+                   'activities': {}}
     adb_cmd([*adb, 'shell', 'input', 'keyevent', '82'])
     adb_cmd([*adb, 'shell', 'am', 'start', '-W', '-n', PACKAGE + '/example.mixedtabs.MainActivity'])
-    for scene, action in zip(SCENES, ('收藏', '首页', '阅读指南', '展开说明', 'back', None)):
+    scenes = COMPOSE_SCENES if compose else SCENES
+    actions = ('收藏', '首页', '阅读指南', '展开说明', 'back', *(('收藏', None) if compose else (None,)))
+    for scene, action in zip(scenes, actions):
         for attempt in range(5):
             adb_cmd([*adb, 'shell', 'uiautomator', 'dump', '/sdcard/mixed-tabs.xml'])
             xml = adb_cmd([*adb, 'exec-out', 'cat', '/sdcard/mixed-tabs.xml'])
             try:
-                inspect_scene(scene, xml)
+                (inspect_compose_scene if compose else inspect_scene)(scene, xml)
                 break
             except ValueError:
                 if attempt == 4:
+                    (out / (scene + '.xml')).write_bytes(xml)
+                    (out / (scene + '.png')).write_bytes(adb_cmd([*adb, 'exec-out', 'screencap', '-p']))
                     raise
                 time.sleep(1)
         (out / (scene + '.xml')).write_bytes(xml)
         (out / (scene + '.png')).write_bytes(adb_cmd([*adb, 'exec-out', 'screencap', '-p']))
+        if compose:
+            activities = adb_cmd([*adb, 'shell', 'dumpsys', 'activity', 'activities']).decode()
+            component = re.search(r'(?:topResumedActivity|mResumedActivity)[^\n]*?'
+                                  + re.escape(PACKAGE) + r'/([.\w]+)', activities)
+            require(component is not None, '模拟器未报告本应用的前台 Activity。')
+            runtime['activities'][scene] = component[1]
         if action == 'back':
             adb_cmd([*adb, 'shell', 'input', 'keyevent', '4'])
         elif action:
-            button = next(e for e in ET.fromstring(xml).iter('node') if e.get('package') == PACKAGE and
-                          e.get('text') == action and e.get('clickable') == 'true')
+            buttons = [e for e in ET.fromstring(xml).iter('node') if e.get('package') == PACKAGE
+                       and e.get('clickable') == 'true' and action in labels_of(e)]
+            require(len(buttons) == 1, '找不到唯一可点击的操作：' + action)
+            button = buttons[0]
             x, y, right, bottom = map(int, re.findall(r'\d+', button.get('bounds')))
             adb_cmd([*adb, 'shell', 'input', 'tap', str((x + right)//2), str((y + bottom)//2)])
+    if compose:
+        save(out / 'runtime.json', runtime)
 
 
-def verify_candidate(experiment, variant, modules_cache=None):
+def verify_candidate(experiment, variant, modules_cache=None, *, replay_to=None):
     experiment = Path(experiment).resolve(strict=True)
-    dest = experiment / 'device' / variant
+    dest = Path(replay_to).resolve() if replay_to else experiment / 'device' / variant
     if dest.exists():
+        require(not replay_to, '重新执行须使用新的设备输出目录。')
         return load_evidence(experiment, variant)
     require(platform.system() == 'Darwin', '离线 Gradle 沙箱需要 macOS。')
     with candidate(experiment, variant, checkout=True) as (tree, identity):
@@ -264,12 +378,29 @@ def verify_candidate(experiment, variant, modules_cache=None):
             apk = assemble(tree, tools, out)
             apk_sha = digest(apk.read_bytes())
             shutil.copyfile(apk, out / 'app-debug.apk')
-            with fresh_emulator(tools[0]) as adb:
-                exercise(adb, apk, out)
-                sdk_level = adb_cmd([*adb, 'shell', 'getprop', 'ro.build.version.sdk']).decode().strip()
+            compose = identity.get('example') == 'compose-home'
+            try:
+                with fresh_emulator(tools[0]) as adb:
+                    exercise(adb, apk, out, compose)
+                    sdk_level = adb_cmd([*adb, 'shell', 'getprop', 'ro.build.version.sdk']).decode().strip()
+            except (ValueError, subprocess.SubprocessError):
+                failed = dest.parent / (variant + '-device-failed-' + uuid.uuid4().hex[:8])
+                os.rename(out, failed)
+                print('本次设备运行的已采集材料：', failed, file=sys.stderr)
+                raise
             record = {**identity, 'apk_file': 'app-debug.apk', 'apk_sha256': apk_sha, 'sdk': sdk_level, 'tab_order': TABS,
                       'verified_selected_states': ['首页', '收藏', '首页'], 'empty_favorites_shows_heading_only': True,
                       'home_heading': '首页', 'favorites_heading': '收藏', 'guide_detail': DETAIL, 'returned_home': True}
+            if compose:
+                program = assertion_program()
+                record['verified_selected_states'].append('收藏')
+                (out / 'replay_assertions.py').write_bytes(program)
+                record['assertion_suite_sha256'] = digest(program)
+                record['runtime_sha256'] = digest(canonical(read(out / 'runtime.json')))
+                replay = subprocess.run([sys.executable, '-I', '-B', out / 'replay_assertions.py', out],
+                                        check=True, capture_output=True, timeout=30)
+                (out / 'assertion-replay.txt').write_bytes(replay.stdout)
+                record['assertion_replay_sha256'] = digest(replay.stdout)
             save(out / 'device.json', record)
             validated = checked_record(out, identity)
             save(out / 'device.json', validated)
@@ -285,7 +416,10 @@ if __name__ == '__main__':
     parser.add_argument('variant', choices=['before', 'after'])
     parser.add_argument('--modules-cache', type=Path)
     parser.add_argument('--verify-only', action='store_true', help='只复核留存的本次设备证据')
+    parser.add_argument('--replay-to', type=Path, help='重新构建、启动独立设备并将回放保存到新的目录')
     args = parser.parse_args()
+    if args.verify_only and args.replay_to:
+        parser.error('--verify-only 和 --replay-to 只能选一个')
     result = load_evidence(args.experiment, args.variant) if args.verify_only else verify_candidate(
-        args.experiment, args.variant, args.modules_cache)
+        args.experiment, args.variant, args.modules_cache, replay_to=args.replay_to)
     print(json.dumps(result, ensure_ascii=False, indent=2))

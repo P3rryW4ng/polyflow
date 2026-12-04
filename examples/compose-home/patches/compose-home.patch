@@ -1,0 +1,43 @@
+diff --git a/app/src/main/java/example/mixedtabs/HomeTabs.kt b/app/src/main/java/example/mixedtabs/HomeTabs.kt
+index b8e1c798b6731891bdd8d22c6e12deed3bced307..6ebed134d42c4c0dddea197f6a8e7aeb8af63573 100644
+--- a/app/src/main/java/example/mixedtabs/HomeTabs.kt
++++ b/app/src/main/java/example/mixedtabs/HomeTabs.kt
+@@ -3,7 +3,7 @@ package example.mixedtabs
+ import java.util.Collections
+
+ object HomeTabs {
+-    private val sections = Collections.unmodifiableList(listOf("首页", "发现"))
++    private val sections = Collections.unmodifiableList(listOf("首页", "发现", "收藏"))
+
+     @JvmStatic
+     fun titles(): List<String> = sections
+diff --git a/app/src/test/java/example/mixedtabs/FavoritesTabTest.java b/app/src/test/java/example/mixedtabs/FavoritesTabTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..63a1ffb5e2078cce6392bf7425a9a2d7a562714e
+--- /dev/null
++++ b/app/src/test/java/example/mixedtabs/FavoritesTabTest.java
+@@ -0,0 +1,24 @@
++package example.mixedtabs;
++
++import java.util.Arrays;
++
++import org.junit.Test;
++
++import static org.junit.Assert.assertEquals;
++
++/**
++ * 通过 HomeTabs 验证 AC-01 的完整栏目顺序和 AC-03 的收藏标题。
++ * 实际渲染的 Tab 顺序、初始及点击后的选中状态、空栏目只显示标题，
++ * 以及阅读指南的打开与返回，仍需在界面层验证。
++ */
++public class FavoritesTabTest {
++    @Test
++    public void favoritesIsAppendedAfterHomeAndDiscovery() {
++        assertEquals(Arrays.asList("首页", "发现", "收藏"), HomeTabs.titles());
++    }
++
++    @Test
++    public void favoritesHeadingExactlyMatchesItsTabTitle() {
++        assertEquals("收藏", HomeTabs.heading("收藏"));
++    }
++}

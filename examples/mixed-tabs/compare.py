@@ -39,19 +39,19 @@ def call(state, tool, arguments):
     return json.loads(body)
 
 
-def prepare(root, model, modules_cache):
-    if root.is_relative_to(EXAMPLE / "project"):
+def prepare(root, model, modules_cache, *, source_project=EXAMPLE / "project", example="mixed-tabs", arms=ARMS):
+    if root.is_relative_to(source_project):
         raise ValueError("请在示例业务项目之外创建新的输出目录。")
     root.mkdir(parents=True, exist_ok=False)
     repo = root / "project"
-    shutil.copytree(EXAMPLE / "project", repo, ignore=shutil.ignore_patterns(
+    shutil.copytree(source_project, repo, ignore=shutil.ignore_patterns(
         ".git", ".gradle", ".kotlin", ".idea", "build", "local.properties"))
     git(repo, "init", "--template=", "-q", "-b", "main")
     git(repo, "add", ".")
     git(repo, "-c", "user.name=Polyflow Demo", "-c", "user.email=demo@example.invalid",
         "commit", "-qm", "Mixed UI project baseline")
-    experiment = {"example": "mixed-tabs", "request": REQUEST, "base": base_of(repo), "model": model, "jobs": {}}
-    for arm in ARMS:
+    experiment = {"example": example, "request": REQUEST, "base": base_of(repo), "model": model, "jobs": {}}
+    for arm in arms:
         config = {"workspace": str(repo), "input_root": str(repo),
                   "roles": {role: {"backend": "codex", "model": model} for role in ROLES},
                   "require_red": True, "developer_explain": True}
@@ -129,10 +129,31 @@ def device_review(root, arm, row, modules_cache, existing_only):
             or device["job"] != row["job"] or device["base"] != row["base"]):
         raise ValueError(f"{arm} 的设备证据与本次作业或补丁不符。")
     followup = review_with_device(root, arm, existing_only=existing_only)
-    row["device"] = {k: device[k] for k in ("sdk", "apk_sha256", "tree", "tab_order", "favorites_heading")}
+    row["device"] = {k: device[k] for k in ("sdk", "apk_sha256", "tree", "tab_order", "favorites_heading",
+                                            "tab_role", "runtime_sha256", "assertion_suite_sha256") if k in device}
+    row["device"]["scenes"] = [capture["scene"] for capture in device["captures"]]
     row["device_review"] = followup
     row["final_review_passed"] = (followup["verified"] is True and followup["approved"] is True
                                   and followup["change_id"] == row["change_id"])
+
+
+def verified_deliveries(repo, base, row):
+    calls = row["developer_file_inputs"]
+    sizes = {}
+    exact = bool(calls)
+    batches = []
+    for call in calls:
+        production = call["production"]
+        batches.append({"production_files": sorted(production), "production_bytes": sum(production.values())})
+        for group in ("production", "public_context", "project_standards"):
+            for path, size in call[group].items():
+                if path not in sizes:
+                    sizes[path] = len(git(repo, "show", base + ":" + path).stdout)
+                exact = exact and sizes[path] == size
+    ctx = row.get("developer_context", {})
+    sent_names = {path for batch in batches for path in batch["production_files"]}
+    exact = exact and sent_names == set(ctx.get("production_files", [])) and batches == ctx.get("deliveries")
+    return batches, exact
 
 
 def verify(root, experiment, rows):
@@ -142,20 +163,12 @@ def verify(root, experiment, rows):
     before, after = (rows[a]["developer_context"] for a in ARMS)
     contexts = [before, after]
     receipts = [r for arm in ARMS for r in rows[arm]["receipts"]]
-    source_sizes = {}
     sent = {}
     exact = True
     for arm in ARMS:
-        calls = rows[arm]["developer_file_inputs"]
-        sent[arm] = sum(sum(c["production"].values()) for c in calls)
-        for item in calls:
-            for group in ("production", "public_context", "project_standards"):
-                for path, size in item[group].items():
-                    if path not in source_sizes:
-                        source_sizes[path] = len(git(root / "project", "show", base + ":" + path).stdout)
-                    exact = exact and source_sizes[path] == size
-        sent_names = {p for item in calls for p in item["production"]}
-        exact = exact and bool(calls) and sent_names == set(rows[arm]["developer_context"]["production_files"])
+        batches, verified = verified_deliveries(root / "project", base, rows[arm])
+        sent[arm] = sum(batch["production_bytes"] for batch in batches)
+        exact = exact and verified
     return {
         "only_original_request": all(row["title_only"] for row in rows.values()),
         "same_base": all(row["base"] == base for row in rows.values()),

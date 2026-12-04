@@ -1,0 +1,92 @@
+diff --git a/app/src/main/java/example/mixedtabs/HomeTabs.java b/app/src/main/java/example/mixedtabs/HomeTabs.java
+index 005d2882d10607f54321f0f4da6b003a69868a4d..ef6f03693a8ff7210bf4003dda55ecc96e1c66b7 100644
+--- a/app/src/main/java/example/mixedtabs/HomeTabs.java
++++ b/app/src/main/java/example/mixedtabs/HomeTabs.java
+@@ -6,7 +6,7 @@ import java.util.List;
+
+ public final class HomeTabs {
+     private static final List<String> TITLES =
+-            Collections.unmodifiableList(Arrays.asList("首页", "发现"));
++            Collections.unmodifiableList(Arrays.asList("首页", "发现", "收藏"));
+
+     private HomeTabs() {}
+
+diff --git a/app/src/main/java/example/mixedtabs/MainActivity.java b/app/src/main/java/example/mixedtabs/MainActivity.java
+index 64ef743bf76a2b66a97ef2488e726dfec09cf6b7..b8635ad495a15a2c0d8104413aa6ce0ec1f54696 100644
+--- a/app/src/main/java/example/mixedtabs/MainActivity.java
++++ b/app/src/main/java/example/mixedtabs/MainActivity.java
+@@ -2,6 +2,7 @@ package example.mixedtabs;
+
+ import android.app.Activity;
+ import android.content.Intent;
++import android.graphics.Paint;
+ import android.os.Bundle;
+ import android.widget.Button;
+ import android.widget.LinearLayout;
+@@ -16,11 +17,22 @@ public final class MainActivity extends Activity {
+         for (String title : HomeTabs.titles()) {
+             Button button = (Button) getLayoutInflater().inflate(R.layout.tab_button, tabs, false);
+             button.setText(title);
+-            button.setOnClickListener(view -> heading.setText(HomeTabs.heading(title)));
++            button.setOnClickListener(view -> selectTab(tabs, heading, tabs.indexOfChild(view)));
+             tabs.addView(button);
+         }
+-        heading.setText(HomeTabs.heading(HomeTabs.titles().get(0)));
++        selectTab(tabs, heading, 0);
+         findViewById(R.id.guide).setOnClickListener(view ->
+                 startActivity(new Intent("example.mixedtabs.OPEN_GUIDE").setPackage(getPackageName())));
+     }
++
++    private static void selectTab(LinearLayout tabs, TextView heading, int selectedIndex) {
++        for (int i = 0; i < tabs.getChildCount(); i++) {
++            Button tab = (Button) tabs.getChildAt(i);
++            boolean selected = i == selectedIndex;
++            tab.setSelected(selected);
++            int flags = tab.getPaintFlags();
++            tab.setPaintFlags(selected ? flags | Paint.UNDERLINE_TEXT_FLAG : flags & ~Paint.UNDERLINE_TEXT_FLAG);
++        }
++        heading.setText(HomeTabs.heading(HomeTabs.titles().get(selectedIndex)));
++    }
+ }
+diff --git a/app/src/test/java/example/mixedtabs/HomeNavigationContractTest.java b/app/src/test/java/example/mixedtabs/HomeNavigationContractTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..7bdc976f9b4a335ae2ac605c46a55a21e6f195e4
+--- /dev/null
++++ b/app/src/test/java/example/mixedtabs/HomeNavigationContractTest.java
+@@ -0,0 +1,36 @@
++package example.mixedtabs;
++
++import org.junit.Test;
++
++import java.util.Arrays;
++import java.util.List;
++
++import static org.junit.Assert.assertEquals;
++
++/**
++ * AC-01 核对主导航使用的完整标签序列。AC-02 核对首项及其标题。
++ * AC-03、AC-04 核对收藏入口对应的完整标题。
++ * 实际渲染的标签、初次进入和点击后的选中状态，以及无数据时内容区是否只显示标题，
++ * 仍需通过首页界面验证。公开 API 仅提供标签序列和标题查询。
++ */
++public class HomeNavigationContractTest {
++    @Test
++    public void favoritesIsAppendedAfterHomeAndDiscover() {
++        assertEquals(Arrays.asList("首页", "发现", "收藏"), HomeTabs.titles());
++    }
++
++    @Test
++    public void firstTabProvidesHomeHeading() {
++        String firstTab = HomeTabs.titles().get(0);
++        assertEquals("首页", firstTab);
++        assertEquals("首页", HomeTabs.heading(firstTab));
++    }
++
++    @Test
++    public void finalTabProvidesExactFavoritesHeading() {
++        List<String> tabs = HomeTabs.titles();
++        String finalTab = tabs.get(tabs.size() - 1);
++        assertEquals("收藏", finalTab);
++        assertEquals("收藏", HomeTabs.heading(finalTab));
++    }
++}

@@ -113,7 +113,7 @@ python3 manage.py init --workspace "/绝对路径/你的项目" --state "/绝对
 
 ## 维护与验证
 
-Android 的同一模块可以同时使用 XML 和 Compose。已登记项目可以直接派发「新增收藏 Tab」。想看开发者收到了哪些文件、怎样选择技术，可以运行[双栈 Android 对照示例](examples/mixed-tabs/README.md)。
+Android 的同一模块可以同时使用 XML 和 Compose。已登记项目可以直接派发「新增收藏 Tab」。两个可运行示例分别以 XML 和 Compose 实现首页，记录开发者实际收到的源码、选择的入口和最终改动。[XML 首页实验](examples/mixed-tabs/README.md) · [Compose 首页实验与两次结果对照](examples/compose-home/README.md)
 
 ![Codex 主窗口、调度器、四个岗位和项目工作区的关系](docs/assets/architecture.png)
 

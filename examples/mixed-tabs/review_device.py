@@ -24,10 +24,11 @@ def receipt_ok(receipt, role, model):
 
 
 def review_inputs(root, arm):
-    from device_check import load_evidence
+    from device_check import COMPOSE_SCENES, SCENES, load_evidence
 
     experiment = read(root / "experiment.json")
-    require(arm in ("before", "after") and experiment["example"] == "mixed-tabs"
+    require(((arm in ("before", "after") and experiment["example"] == "mixed-tabs")
+             or (arm == "after" and experiment["example"] == "compose-home"))
             and experiment["request"] == "新增收藏 Tab", "不是双栈示例中的对照作业。")
     model, base = experiment["model"], experiment["base"]
     job = safe_path(experiment["jobs"][arm])
@@ -52,8 +53,9 @@ def review_inputs(root, arm):
             and initial_passed == (run["status"] == "passed"), "初审状态与逐项结论不同。")
 
     device = load_evidence(root, arm)
+    scenes = COMPOSE_SCENES if experiment["example"] == "compose-home" else SCENES
     require(device["base"] == base and device["job"] == job and device["change_id"] == change
-            and device["patch_sha256"] == patch_id and len(device["captures"]) == 6,
+            and device["patch_sha256"] == patch_id and tuple(c["scene"] for c in device["captures"]) == scenes,
             "设备验证与本单候选不一致。")
     role_parts = {}
     patches = []
@@ -81,6 +83,15 @@ def review_inputs(root, arm):
     require(len(hierarchies) == len(device["captures"]), "页面层级记录不完整。")
     proof = {"gradle": gradle, "device": device, "role_deliveries": role_parts,
              "hierarchy_files": {k: sha(v.encode()) for k, v in hierarchies.items()}}
+    if experiment["example"] == "compose-home":
+        suite = (root / "device" / arm / "replay_assertions.py").read_bytes()
+        require(sha(suite) == device["assertion_suite_sha256"], "设备回放断言与这次执行不符。")
+        proof["supplemental_device_tests"] = {
+            "producer": "公开示例的独立设备验证程序；原测试者的交付清单见 role_deliveries.tester。",
+            "capture_command": "python3 examples/mixed-tabs/device_check.py EXPERIMENT after --replay-to NEW_DIRECTORY",
+            "assertion_command": "python3 EXPERIMENT/device/after/replay_assertions.py EXPERIMENT/device/after",
+            "script_sha256": sha(suite), "script": suite.decode(),
+            "runtime": read(root / "device" / arm / "runtime.json")}
     evidence_id = sha(canonical(proof))
     discovery = read(android / "discovery.json")
     public = {p: git(repo, "show", base + ":" + safe_path(p)).stdout.decode() for p in discovery["public_files"]}
@@ -91,6 +102,8 @@ def review_inputs(root, arm):
             "role_contract": REVIEW_GUIDE, "diff": patch.decode(), "gradle_evidence": gradle,
             "device_evidence": device, "ui_hierarchies": hierarchies, "role_deliveries": role_parts,
             "change_id": change, "evidence_id": evidence_id}
+    if "supplemental_device_tests" in proof:
+        docs["supplemental_device_tests"] = proof["supplemental_device_tests"]
     identity = {"job": job, "arm": arm, "model": model, "base": base, "change_id": change,
                 "patch_sha256": patch_id, "evidence_id": evidence_id, "gradle_evidence_id": original_evidence_id,
                 "initial_status": report["status"], "initial_review_sha256": sha((folder / "review.json").read_bytes()),
