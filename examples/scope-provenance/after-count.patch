@@ -1,0 +1,37 @@
+diff --git a/app/src/main/java/example/favorites/HomePage.java b/app/src/main/java/example/favorites/HomePage.java
+index b44c8a626d62509f86748f8733e2da65eeba4bad..5d7a12753a1cef2526750e733beda56d933bce73 100644
+--- a/app/src/main/java/example/favorites/HomePage.java
++++ b/app/src/main/java/example/favorites/HomePage.java
+@@ -1,10 +1,13 @@
+ package example.favorites;
+ 
+ import java.util.ArrayList;
++import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.List;
+ 
+ public final class HomePage {
++    private static final String HOME_TAB = "首页";
++
+     private final List<String> savedTitles;
+ 
+     public HomePage(List<String> savedTitles) {
+@@ -12,10 +15,16 @@ public final class HomePage {
+     }
+ 
+     public List<String> tabs() {
+-        return Collections.singletonList("首页");
++        return Collections.singletonList(HOME_TAB);
+     }
+ 
+     public List<String> open(String tab) {
+-        return Collections.singletonList("首页内容");
++        String homeContent = "首页内容";
++        int savedCount = savedTitles.size();
++        if (HOME_TAB.equals(tab) && savedCount > 0) {
++            return Collections.unmodifiableList(Arrays.asList(
++                    homeContent, "已收藏 " + savedCount + " 项"));
++        }
++        return Collections.singletonList(homeContent);
+     }
+ }

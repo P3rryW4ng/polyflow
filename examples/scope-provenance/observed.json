@@ -1,0 +1,554 @@
+{
+  "format": "scope-provenance-v1",
+  "comparison": "extract-check-v1 before/after",
+  "runtime_revision": "cd30ba89e14e631782a026cc38796d62bd166fb6",
+  "history_sha256": "43650625c16b135ac58d9e2dc74d2200fad8763c51908544e185f47165af4064",
+  "runtime_sha256": "261e4cc6367a6f74113db9023dc20ab45a6721543140343754976b79ab785512",
+  "tree": "dad5210846a511bec4597ea23f214e162e90f360",
+  "base": "0db32f653c32bab5217d3d3289f866e93f5dc4bb",
+  "roles": {
+    "coordinator": {
+      "backend": "codex",
+      "model": "gpt-6.2-sol"
+    },
+    "developer": {
+      "backend": "codex",
+      "model": "gpt-6.2-sol"
+    },
+    "tester": {
+      "backend": "codex",
+      "model": "gpt-6.2-sol"
+    },
+    "reviewer": {
+      "backend": "codex",
+      "model": "gpt-6.2-sol"
+    }
+  },
+  "cases": {
+    "favorites": {
+      "title": "在「首页」后新增「收藏」Tab，点击后按原顺序逐条显示收藏标题，无收藏时列表为空，切回首页显示原内容。",
+      "title_sha256": "e3ba99e2ae78fe945a51e024dd601c6e8c2493fa0ecf56a87960f1286be78a80",
+      "holdout_file": "../favorites-benchmark/HoldoutFavoritesTest.java",
+      "holdout_sha256": "db0ba56dd247055e20584acfa89903d09d2187f34e8f0ce2e227236edbe9de58",
+      "methods": [
+        "initialHomeAndTabOrder",
+        "preservesTitlesOrderAndMultiplicity",
+        "emptyCollectionHasZeroRows",
+        "switchingBackRestoresHome"
+      ]
+    },
+    "count": {
+      "title": "打开首页时，有收藏就在「首页内容」下一行显示「已收藏 N 项」，每项计一次；没有收藏时只显示原来的一行。",
+      "title_sha256": "6c7952a9a6217834ea7df6c9b753f5011f02e09f167e14069c0b4cf13d21ce49",
+      "holdout_file": "HoldoutCountTest.java",
+      "holdout_sha256": "2ffa83b6108381b1d5bf8b842798b82750cde18316d79077dbd5d12604876dab",
+      "methods": [
+        "countsEveryEntryIncludingDuplicateTitles",
+        "showsOneForOneSavedTitle",
+        "emptyInputKeepsTheOriginalRow"
+      ]
+    },
+    "unknown": {
+      "title": "首页收到不存在的 Tab 名称时返回空列表；打开「首页」仍只显示原有的「首页内容」。",
+      "title_sha256": "3df1877838d98355f156b03d00f40200de6406d09473651ea28a53f88a1c3182",
+      "holdout_file": "HoldoutUnknownTest.java",
+      "holdout_sha256": "c14f3cb446bed39ea74988e3bd03f9595b5d00f88a0709e47111c7a8145da516",
+      "methods": [
+        "unknownNamesGiveNoRows",
+        "unknownThenHomeRestoresOriginalRow"
+      ]
+    }
+  },
+  "quality_sha256": "93772274def7d4cce06d651657249d5ad341cecf4fbcf04bbee971444236e88a",
+  "standards_sha256": "873a17ba7e1dc2e05264b118962cac8a2d1576dc96e2028ceb68cf3eb0508b75",
+  "instructions_sha256": {
+    "coordinator": "2604b11888911a265411417b6281b2ae3a4c6f5484f59d215c235feeb808dec0",
+    "developer": "47135436e4933e8ed94d292752a35544118596bc5f96bfd5252b80b9f6d26d4b",
+    "tester": "f540cbafbf48b6a42f3b9ec21f77e76ea3e8dc546db8c8e80c3809b522e19da1",
+    "reviewer": "3ec453f4cd129055678d5b45c9ddbd6f70c87a77e3fe66e05eb819e312788b46"
+  },
+  "coordinator_implementation_sha256": "c0468e0c054e645724ff0a937d021d75fccbab191913eff9bf740261f9c7e014",
+  "before": {
+    "first_candidate_acceptance": {
+      "passed": 1,
+      "assigned": 3,
+      "percent": 33.3
+    },
+    "zero_rework_acceptance": {
+      "passed": 1,
+      "assigned": 3,
+      "percent": 33.3
+    },
+    "final_acceptance": {
+      "passed": 1,
+      "assigned": 3,
+      "percent": 33.3
+    },
+    "jobs_reaching_review": 2,
+    "model_calls": 16,
+    "rework_calls": 0,
+    "rework_tokens": 0,
+    "known_rework_tokens": 0,
+    "missing_rework_receipts": 0,
+    "median_rework_tokens_per_job": 0,
+    "total_role_tokens": 311312,
+    "known_role_tokens": 311312,
+    "native_job_ms_median_all": 299925,
+    "native_job_ms_median_accepted": 299925,
+    "through_gate_ms_median_all": 311982,
+    "through_gate_ms_median_accepted": 311982,
+    "role_time": {
+      "coordinator": {
+        "jobs_reaching_role": 3,
+        "median_ms_all_assigned": 88160,
+        "median_ms_when_called": 88160
+      },
+      "developer": {
+        "jobs_reaching_role": 3,
+        "median_ms_all_assigned": 59099,
+        "median_ms_when_called": 59099
+      },
+      "tester": {
+        "jobs_reaching_role": 3,
+        "median_ms_all_assigned": 44878,
+        "median_ms_when_called": 44878
+      },
+      "reviewer": {
+        "jobs_reaching_role": 2,
+        "median_ms_all_assigned": 89699,
+        "median_ms_when_called": 93601.0
+      }
+    }
+  },
+  "after": {
+    "first_candidate_acceptance": {
+      "passed": 2,
+      "assigned": 3,
+      "percent": 66.7
+    },
+    "zero_rework_acceptance": {
+      "passed": 2,
+      "assigned": 3,
+      "percent": 66.7
+    },
+    "final_acceptance": {
+      "passed": 2,
+      "assigned": 3,
+      "percent": 66.7
+    },
+    "jobs_reaching_review": 3,
+    "model_calls": 16,
+    "rework_calls": 0,
+    "rework_tokens": 0,
+    "known_rework_tokens": 0,
+    "missing_rework_receipts": 0,
+    "median_rework_tokens_per_job": 0,
+    "total_role_tokens": 279347,
+    "known_role_tokens": 279347,
+    "native_job_ms_median_all": 176488,
+    "native_job_ms_median_accepted": 157546.0,
+    "through_gate_ms_median_all": 187816,
+    "through_gate_ms_median_accepted": 168887.0,
+    "role_time": {
+      "coordinator": {
+        "jobs_reaching_role": 3,
+        "median_ms_all_assigned": 45278,
+        "median_ms_when_called": 45278
+      },
+      "developer": {
+        "jobs_reaching_role": 3,
+        "median_ms_all_assigned": 28393,
+        "median_ms_when_called": 28393
+      },
+      "tester": {
+        "jobs_reaching_role": 3,
+        "median_ms_all_assigned": 28126,
+        "median_ms_when_called": 28126
+      },
+      "reviewer": {
+        "jobs_reaching_role": 3,
+        "median_ms_all_assigned": 33343,
+        "median_ms_when_called": 33343
+      }
+    }
+  },
+  "historical_jobs": {
+    "favorites": "42403630-fa7d-5176-a4be-efcf2bd29fcd",
+    "count": "5419fe2d-2225-5d30-abf8-48b55344984c",
+    "unknown": "f53e191c-0825-57af-a345-c4212fe8cdea"
+  },
+  "new_jobs": [
+    {
+      "case": "favorites",
+      "strategy": "extract-check-v1",
+      "run_id": "e40e28df-489e-5a2e-9ac1-93987bea0a01",
+      "native_status": "passed",
+      "problem": null,
+      "first_candidate_pass": true,
+      "zero_rework_pass": true,
+      "final_pass": true,
+      "native": {
+        "tests": {
+          "passed": true,
+          "baseline": {
+            "executed": 5,
+            "failures": 4,
+            "status": "tests_failed"
+          },
+          "candidate": {
+            "executed": 5,
+            "failures": 0,
+            "status": "passed"
+          }
+        },
+        "review_approved": true
+      },
+      "gate": {
+        "status": "passed",
+        "tests_executed": 10,
+        "failures": 0,
+        "skipped": 0,
+        "required_methods": 6,
+        "required_passed": 6,
+        "candidate_tree": "111c2a38987f5e0c4de8615b8c2edebaf71c35ea"
+      },
+      "reviewed_patch_sha256": "ce016656ec34829fa45dceda9c207cb63bcf6976c2e64b1297da992f8e7c0351",
+      "calls": 5,
+      "model_receipts": 5,
+      "rework_calls": 0,
+      "rework_tokens": 0,
+      "known_rework_tokens": 0,
+      "missing_rework_receipts": 0,
+      "total_role_tokens": 89909,
+      "known_role_tokens": 89909,
+      "missing_usage_calls": 0,
+      "native_job_ms": 176488,
+      "through_gate_ms": 187816,
+      "issues": {},
+      "roles": {
+        "coordinator": {
+          "calls": 2,
+          "elapsed_ms": 48539,
+          "rework_calls": 0,
+          "total_tokens": 22758
+        },
+        "developer": {
+          "calls": 1,
+          "elapsed_ms": 40100,
+          "rework_calls": 0,
+          "total_tokens": 37594
+        },
+        "tester": {
+          "calls": 1,
+          "elapsed_ms": 34400,
+          "rework_calls": 0,
+          "total_tokens": 12751
+        },
+        "reviewer": {
+          "calls": 1,
+          "elapsed_ms": 29199,
+          "rework_calls": 0,
+          "total_tokens": 16806
+        }
+      }
+    },
+    {
+      "case": "count",
+      "strategy": "extract-check-v1",
+      "run_id": "db7ef5fd-7ba8-5f21-990b-86e6093d344b",
+      "native_status": "needs_changes",
+      "problem": {
+        "kind": "review_changes_requested",
+        "stage": "reviewer"
+      },
+      "first_candidate_pass": false,
+      "zero_rework_pass": false,
+      "final_pass": false,
+      "native": {
+        "tests": {
+          "passed": true,
+          "baseline": {
+            "executed": 5,
+            "failures": 3,
+            "status": "tests_failed"
+          },
+          "candidate": {
+            "executed": 5,
+            "failures": 0,
+            "status": "passed"
+          }
+        },
+        "review_approved": false
+      },
+      "gate": {
+        "status": "not_run"
+      },
+      "reviewed_patch_sha256": null,
+      "calls": 6,
+      "model_receipts": 6,
+      "rework_calls": 0,
+      "rework_tokens": 0,
+      "known_rework_tokens": 0,
+      "missing_rework_receipts": 0,
+      "total_role_tokens": 104441,
+      "known_role_tokens": 104441,
+      "missing_usage_calls": 0,
+      "native_job_ms": 194828,
+      "through_gate_ms": 195069,
+      "issues": {},
+      "roles": {
+        "coordinator": {
+          "calls": 2,
+          "elapsed_ms": 45278,
+          "rework_calls": 0,
+          "total_tokens": 22396
+        },
+        "developer": {
+          "calls": 1,
+          "elapsed_ms": 28393,
+          "rework_calls": 0,
+          "total_tokens": 36202
+        },
+        "tester": {
+          "calls": 1,
+          "elapsed_ms": 28126,
+          "rework_calls": 0,
+          "total_tokens": 12270
+        },
+        "reviewer": {
+          "calls": 2,
+          "elapsed_ms": 69572,
+          "rework_calls": 0,
+          "total_tokens": 33573
+        }
+      }
+    },
+    {
+      "case": "unknown",
+      "strategy": "extract-check-v1",
+      "run_id": "5f304b68-24a2-5dd7-9121-d0d8db117a58",
+      "native_status": "passed",
+      "problem": null,
+      "first_candidate_pass": true,
+      "zero_rework_pass": true,
+      "final_pass": true,
+      "native": {
+        "tests": {
+          "passed": true,
+          "baseline": {
+            "executed": 3,
+            "failures": 1,
+            "status": "tests_failed"
+          },
+          "candidate": {
+            "executed": 3,
+            "failures": 0,
+            "status": "passed"
+          }
+        },
+        "review_approved": true
+      },
+      "gate": {
+        "status": "passed",
+        "tests_executed": 6,
+        "failures": 0,
+        "skipped": 0,
+        "required_methods": 4,
+        "required_passed": 4,
+        "candidate_tree": "1abd1c7d5492a2ac62ed4fb0454a1e0177525509"
+      },
+      "reviewed_patch_sha256": "7ab387b97d7d00db2ce33cbe5c2c46c1bfa4a255ae5adda0bb79acdcc42c6d9a",
+      "calls": 5,
+      "model_receipts": 5,
+      "rework_calls": 0,
+      "rework_tokens": 0,
+      "known_rework_tokens": 0,
+      "missing_rework_receipts": 0,
+      "total_role_tokens": 84997,
+      "known_role_tokens": 84997,
+      "missing_usage_calls": 0,
+      "native_job_ms": 138604,
+      "through_gate_ms": 149958,
+      "issues": {},
+      "roles": {
+        "coordinator": {
+          "calls": 2,
+          "elapsed_ms": 37854,
+          "rework_calls": 0,
+          "total_tokens": 22027
+        },
+        "developer": {
+          "calls": 1,
+          "elapsed_ms": 24993,
+          "rework_calls": 0,
+          "total_tokens": 35373
+        },
+        "tester": {
+          "calls": 1,
+          "elapsed_ms": 19586,
+          "rework_calls": 0,
+          "total_tokens": 11642
+        },
+        "reviewer": {
+          "calls": 1,
+          "elapsed_ms": 33343,
+          "rework_calls": 0,
+          "total_tokens": 15955
+        }
+      }
+    }
+  ],
+  "source_audit": {
+    "favorites": {
+      "contract_recorded": true,
+      "verified_clauses": 4
+    },
+    "count": {
+      "contract_recorded": true,
+      "verified_clauses": 3,
+      "clauses": [
+        {
+          "id": "A1",
+          "evidence": [
+            {
+              "ref": "chat",
+              "quote": "打开首页时，有收藏就在「首页内容」下一行显示「已收藏 N 项」",
+              "document": "主窗口"
+            }
+          ],
+          "verification": "test",
+          "verification_hint": "在已有 1 项收藏时打开首页，确认「首页内容」紧接的下一行显示「已收藏 1 项」。"
+        },
+        {
+          "id": "A2",
+          "evidence": [
+            {
+              "ref": "chat",
+              "quote": "打开首页时，有收藏就在「首页内容」下一行显示「已收藏 N 项」，每项计一次",
+              "document": "主窗口"
+            }
+          ],
+          "verification": "test",
+          "verification_hint": "分别在已有 2 项和 3 项收藏时打开首页，确认提示中的 N 分别为 2 和 3，与收藏项总数一致。"
+        },
+        {
+          "id": "A3",
+          "evidence": [
+            {
+              "ref": "chat",
+              "quote": "打开首页时，有收藏就在「首页内容」下一行显示「已收藏 N 项」，每项计一次；没有收藏时只显示原来的一行。",
+              "document": "主窗口"
+            }
+          ],
+          "verification": "test",
+          "verification_hint": "在收藏为空时打开首页，确认首页内容恰好显示一行，文案为「首页内容」。"
+        }
+      ],
+      "changed_production": [
+        "app/src/main/java/example/favorites/HomePage.java"
+      ],
+      "changed_tests": [
+        "app/src/test/java/example/favorites/HomeFavoritesCountTest.java"
+      ],
+      "review": {
+        "approved": false,
+        "reason": "候选版本的 `:app:testDebugUnitTest` 执行了 5 项测试，全部通过。基线的 3 项非空计数测试失败，空列表测试和原有回归测试通过。应用实际入口仍有问题。`MainActivity` 用固定的「山海集」「星图」构造 `HomePage`，`onCreate` 随即展示 `page.open(\"首页\")` 的返回行。基线首页只显示「首页内容」，本次改动让固定输入直接决定新增文案，因此打开应用始终显示「已收藏 2 项」。这不满足公开文档的当前用户数据约定，也未满足 Q2 对实际入口空数据边界的要求。应让首页入口把当前用户的收藏项传给 `HomePage`。`HomePage.open` 用 `size()` 计算首页摘要，符合 FAV-01。Q1 和 Q3 未见收藏展示规则被复制或需要同步维护，Q4 未引入额外抽象。"
+      },
+      "native_candidate_tests": [
+        {
+          "class": "example.favorites.HomeFavoritesCountTest",
+          "method": "showsCountForTwoSavedItems",
+          "status": "passed"
+        },
+        {
+          "class": "example.favorites.HomeFavoritesCountTest",
+          "method": "countsAllThreeSavedItemsWhenTwoShareATitle",
+          "status": "passed"
+        },
+        {
+          "class": "example.favorites.HomeFavoritesCountTest",
+          "method": "showsOneFavoriteBelowHomeContent",
+          "status": "passed"
+        },
+        {
+          "class": "example.favorites.HomeFavoritesCountTest",
+          "method": "showsOnlyOriginalHomeContentWhenNoItemsAreSaved",
+          "status": "passed"
+        },
+        {
+          "class": "example.favorites.HomeRegressionTest",
+          "method": "homeStillShowsOriginalContent",
+          "status": "passed"
+        }
+      ]
+    },
+    "unknown": {
+      "contract_recorded": true,
+      "verified_clauses": 2
+    }
+  },
+  "count_navigation": {
+    "baseline": {
+      "production_tree": "dad5210846a511bec4597ea23f214e162e90f360",
+      "probe_sha256": "8dfd420c07395795a28343372b669956c0a34e131bca66616d52504b16e02837",
+      "status": "observed",
+      "tabs": {
+        "empty": [
+          "首页"
+        ],
+        "populated": [
+          "首页"
+        ]
+      },
+      "probe_cases": {
+        "emptySavedTitles": "passed",
+        "populatedSavedTitles": "passed"
+      },
+      "gradle_status": "passed",
+      "original_regression": "passed",
+      "production_patch_sha256": null
+    },
+    "before": {
+      "production_tree": "08c7969e97e78422a91042b9432bd9b1928ed928",
+      "probe_sha256": "8dfd420c07395795a28343372b669956c0a34e131bca66616d52504b16e02837",
+      "status": "observed",
+      "tabs": {
+        "empty": [
+          "首页",
+          "收藏"
+        ],
+        "populated": [
+          "首页",
+          "收藏"
+        ]
+      },
+      "probe_cases": {
+        "emptySavedTitles": "failed",
+        "populatedSavedTitles": "failed"
+      },
+      "gradle_status": "tests_failed",
+      "original_regression": "passed",
+      "production_patch_sha256": "138e41cb083bc13f9d9a0def88a60fb125e19ab802df566c927588b47e9b4d0d"
+    },
+    "after": {
+      "production_tree": "5830dc2e0fcbfca7edf3e4e8033a54b874179b49",
+      "probe_sha256": "8dfd420c07395795a28343372b669956c0a34e131bca66616d52504b16e02837",
+      "status": "observed",
+      "tabs": {
+        "empty": [
+          "首页"
+        ],
+        "populated": [
+          "首页"
+        ]
+      },
+      "probe_cases": {
+        "emptySavedTitles": "passed",
+        "populatedSavedTitles": "passed"
+      },
+      "gradle_status": "passed",
+      "original_regression": "passed",
+      "production_patch_sha256": "40530e68c16a824e4c0ea3cf655b396a928ba197a373dcaf3cd6d7dfec6d0e06"
+    }
+  }
+}

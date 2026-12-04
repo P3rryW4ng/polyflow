@@ -1,0 +1,63 @@
+diff --git a/app/src/main/java/example/favorites/FavoritesList.java b/app/src/main/java/example/favorites/FavoritesList.java
+index c6f2d4cefb7ff125c7ff56b8cd07f0f49d46c58d..445f3f44784a736f61499db7a220523e9e911106 100644
+--- a/app/src/main/java/example/favorites/FavoritesList.java
++++ b/app/src/main/java/example/favorites/FavoritesList.java
+@@ -1,10 +1,14 @@
+ package example.favorites;
+ 
++import java.util.ArrayList;
+ import java.util.Collections;
+ import java.util.List;
+ 
+ public final class FavoritesList {
+     public static List<String> rows(List<String> savedTitles) {
+-        return Collections.emptyList();
++        if (savedTitles == null || savedTitles.isEmpty()) {
++            return Collections.emptyList();
++        }
++        return Collections.unmodifiableList(new ArrayList<>(savedTitles));
+     }
+ }
+diff --git a/app/src/main/java/example/favorites/HomePage.java b/app/src/main/java/example/favorites/HomePage.java
+index b44c8a626d62509f86748f8733e2da65eeba4bad..117cf3bdc927def43032108383610223a60aa090 100644
+--- a/app/src/main/java/example/favorites/HomePage.java
++++ b/app/src/main/java/example/favorites/HomePage.java
+@@ -1,10 +1,15 @@
+ package example.favorites;
+ 
+ import java.util.ArrayList;
++import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.List;
+ 
+ public final class HomePage {
++    private static final String HOME_TAB = "首页";
++    private static final String FAVORITES_TAB = "收藏";
++    private static final String HOME_CONTENT = "首页内容";
++
+     private final List<String> savedTitles;
+ 
+     public HomePage(List<String> savedTitles) {
+@@ -12,10 +17,20 @@ public final class HomePage {
+     }
+ 
+     public List<String> tabs() {
+-        return Collections.singletonList("首页");
++        return Collections.unmodifiableList(Arrays.asList(HOME_TAB, FAVORITES_TAB));
+     }
+ 
+     public List<String> open(String tab) {
+-        return Collections.singletonList("首页内容");
++        if (FAVORITES_TAB.equals(tab)) {
++            return FavoritesList.rows(savedTitles);
++        }
++
++        int savedCount = savedTitles.size();
++        if (HOME_TAB.equals(tab) && savedCount > 0) {
++            return Collections.unmodifiableList(
++                    Arrays.asList(HOME_CONTENT, "已收藏 " + savedCount + " 项"));
++        }
++
++        return Collections.singletonList(HOME_CONTENT);
+     }
+ }
