@@ -25,7 +25,7 @@ def _public_path(name):
 
 
 @contextmanager
-def _candidate(repo, base, patch, docs):
+def _candidate(repo, base, patch, docs, merge_parents=None):
     if not isinstance(base, str) or not OBJECT_ID.fullmatch(base) or not isinstance(patch, bytes) or not patch:
         raise WorkflowError("评审候选的基线或补丁无效。")
     patch_sha = sha(patch)
@@ -58,11 +58,18 @@ def _candidate(repo, base, patch, docs):
             raise WorkflowError("测试记录标注的树、提交或补丁与送审候选不同。")
         diff = patch
         if commit is not None:
+            parents = [base] if merge_parents is None else list(merge_parents)
             if (not isinstance(commit, str) or not OBJECT_ID.fullmatch(commit) or docs.get("parent_commit") != base
-                    or git(store, "rev-list", "--parents", "-n", "1", commit).stdout.decode().split() != [commit, base]
+                    or git(store, "rev-list", "--parents", "-n", "1", commit).stdout.decode().split() != [commit, *parents]
                     or git(store, "rev-parse", commit + "^{tree}").stdout.decode().strip() != tree):
                 raise WorkflowError("评审候选与指定子任务提交不匹配。")
             binding["commit"] = commit
+            if merge_parents is not None:
+                if (len(parents) != 2 or len(set(parents)) != 2 or evidence.get("merge_parents") != parents
+                        or any(git(store, "rev-list", "--parents", "-n", "1", parent).stdout.decode().split() != [parent, base]
+                               for parent in parents)):
+                    raise WorkflowError("终审提交的两个父提交必须各自直接来自业务基线。")
+                binding["merge_parents"] = parents
             diff = git(store, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--binary",
                        "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", base, commit, "--").stdout
         if docs["diff"] != diff.decode():
@@ -107,9 +114,9 @@ def _requested_sources(store, entries, paths):
     return sources, deliveries
 
 
-def review_with_sources(rooms, docs, schema, *, repo, base, patch, production_paths, audit_path):
+def review_with_sources(rooms, docs, schema, *, repo, base, patch, production_paths, audit_path, merge_parents=None):
     """Return the ordinary final verdict. Only the first reviewer turn may request more files."""
-    with _candidate(repo, base, patch, docs) as (store, binding):
+    with _candidate(repo, base, patch, docs, merge_parents) as (store, binding):
         entries = _directory(store, binding["tree"], production_paths)
         # Keep a regular diff-only review possible even when a repository has unusually long path names.
         available, directory_bytes = [], 2
@@ -139,7 +146,13 @@ def review_with_sources(rooms, docs, schema, *, repo, base, patch, production_pa
             audit["calls"].append(turn)
             save(audit_path, audit)
             answer = rooms.call("reviewer", payload, output_schema)
-            turn.update(receipt=rooms.calls[-1]["receipt"], response_sha256=sha(canonical(answer)))
+            receipt = rooms.calls[-1]["receipt"]
+            if merge_parents is not None:
+                thread = receipt.get("thread_id")
+                receipt = {k: receipt[k] for k in ("backend", "model", "usage", "turn_started_at", "turn_ended_at") if k in receipt}
+                if thread:
+                    receipt["thread_sha256"] = sha(thread.encode())
+            turn.update(receipt=receipt, response_sha256=sha(canonical(answer)))
             for key in ("change_id", "evidence_id", "commit"):
                 if key in binding and answer.get(key) != binding[key]:
                     raise WorkflowError("评审请求或回执与候选版本不一致。")

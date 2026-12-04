@@ -156,6 +156,7 @@ def main():
     p.add_argument("--file",action="append",default=[])
     p.add_argument("--request-id")
     p.add_argument("--subtask",action="append",help="按执行顺序重复提供，每项独立测试、提交和评审")
+    p.add_argument("--subtask-concurrency",type=int,choices=(1,2),help="让协调者拆为两个独立子任务并合并终审")
     p=cmd("status")
     p.add_argument("run_id")
     p.add_argument("--wait",type=int,default=0)
@@ -191,7 +192,7 @@ def main():
         elif args.action in {"set","set-roles"}:
             result=server.set_roles({args.role:{"backend":args.backend,"model":args.model}})
         elif args.action=="run":
-            result=server.start_job(args.title,args.file,args.request_id,args.subtask)
+            result=server.start_job(args.title,args.file,args.request_id,args.subtask,args.subtask_concurrency)
         elif args.action=="status":
             result=server.status(args.run_id,args.wait,args.step)
         elif args.action=="usage":

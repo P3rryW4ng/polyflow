@@ -1,5 +1,6 @@
 """Storage and Git helpers for project-independent jobs."""
 from pathlib import Path, PurePosixPath
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -9,6 +10,10 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROLES = ("coordinator", "developer", "tester", "reviewer")
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def project_binding(config):

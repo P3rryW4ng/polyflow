@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 
+from common import utc_now
 from provider_common import ModelCallError, token_count
 
 
@@ -201,13 +202,18 @@ class Session:
             raise InheritedServers(names)
         if turn_timeout is not None:
             self.deadline = time.monotonic() + turn_timeout
+        effort = os.environ.get("POLYFLOW_CODEX_REASONING_EFFORT")
+        if effort is not None and effort not in {"minimal", "low", "medium", "high", "xhigh"}:
+            raise ModelCallError("POLYFLOW_CODEX_REASONING_EFFORT 的设置无效。")
         start = self.rpc("turn/start", {
             "threadId": self.thread_id, "model": model, "environments": [],
             "input": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
-            "outputSchema": schema})
+            "outputSchema": schema, **({"effort": effort} if effort is not None else {})})
+        turn_started_at = utc_now()
         self.turn_id = start["turn"]["id"]
         while self.finished is None:
             self.next()
+        turn_ended_at = utc_now()
         if self.finished.get("id") != self.turn_id or self.finished.get("status") != "completed":
             raise ModelCallError("Codex 模型回合未完成，请检查当前登录、网络和模型可用性。")
         try:
@@ -222,6 +228,8 @@ class Session:
             "model_source": "thread/start.model", "environment_access": False,
             "usage": self.observed_usage(),
             "reachable_mcp_services": 0, "input_documents": sorted(payload["documents"]),
+            "turn_started_at": turn_started_at, "turn_ended_at": turn_ended_at,
+            "reasoning_effort": effort if effort is not None else info.get("reasoningEffort"),
         }
         return value, receipt
 

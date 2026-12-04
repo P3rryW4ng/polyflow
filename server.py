@@ -44,10 +44,11 @@ TOOLS = [
     tool("get_coordinator_strategy","查看新派单将使用的需求分析流程及其可选版本。",read_only=True),
     tool("set_coordinator_strategy","为后续派单选择协调者的需求分析流程。每个作业及其所有子任务沿用派单时的版本。",
          {"strategy":{"type":"string","enum":list(STRATEGIES)}},["strategy"]),
-    tool("start_job","派发需求和附件。用户要分次提交时，subtasks 按依赖顺序列出可独立测试的子任务；每项在本地功能分支测试、提交、评审，最后执行整体回归。重复传输沿用 request_id。",
+    tool("start_job","派发需求和附件。subtasks 指定有序的分次提交。subtask_concurrency 选择自动拆为两个独立子任务，两项各自测试、提交后合并并终审。两种方式择一。重复传输沿用 request_id。",
          {"title":{"type":"string","maxLength":12000},"files":{"type":"array","maxItems":12,"items":STR},
           "subtasks":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":True,
                       "items":{"type":"string","minLength":1,"maxLength":2000}},
+          "subtask_concurrency":{"type":"integer","enum":[1,2]},
           "request_id":{"type":"string","minLength":1,"maxLength":128}},[]),
     tool("status","查看本次派单状态、岗位用量与公开产物。step 可读取某笔子任务提交的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
@@ -186,7 +187,7 @@ def job_dir(run_id):
     return state_dir() / "jobs" / run_id
 
 
-def start_job(title="",files=None,request_id=None,subtasks=None):
+def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurrency=None):
     from archive_job import archive_index, job_lock, matches_request
     files=[] if files is None else files
     if (not isinstance(title,str) or len(title)>12000 or not isinstance(files,list) or len(files)>12 or
@@ -198,6 +199,9 @@ def start_job(title="",files=None,request_id=None,subtasks=None):
             or any(not isinstance(step,str) or not step.strip() or len(step)>2000 for step in subtasks)
             or len({s.strip() for s in subtasks})!=len(subtasks)):
         raise ValueError("分次提交需要 1–12 个按顺序排列、各不相同的子任务，每项至多 2000 字。")
+    if subtask_concurrency is not None and (subtasks is not None or type(subtask_concurrency) is not int
+                                             or subtask_concurrency not in (1, 2)):
+        raise ValueError("自动拆单并发度须为 1 或 2，且不能同时指定有序子任务。")
     config = load_config()
     config["coordinator_strategy"] = configured_strategy(config)
     state = state_dir()
@@ -207,6 +211,8 @@ def start_job(title="",files=None,request_id=None,subtasks=None):
     submitted = {"title":title, "files":files}
     if subtasks is not None:
         submitted["subtasks"]=subtasks
+    if subtask_concurrency is not None:
+        submitted["subtask_concurrency"]=subtask_concurrency
     initial = {"state":"running","run_id":run_id,"_meter":job_usage.initial()}
     if job.parent.resolve()!=job.parent:
         raise ValueError("作业目录路径含有符号链接。")
@@ -226,11 +232,12 @@ def start_job(title="",files=None,request_id=None,subtasks=None):
                 with job_lock(job):
                     index = archive_index(job,config)
                     if index is not None:
-                        if matches_request(job,title,files,config,subtasks):
+                        if subtask_concurrency is None and matches_request(job,title,files,config,subtasks):
                             return index
                     else:
                         old=read_json(job/"request.json")
                         if (old["title"]==title and old["files"]==files and old.get("subtasks")==subtasks
+                                and old.get("subtask_concurrency")==subtask_concurrency
                                 and binding(old["config"])==binding(config)):
                             return _live_status(job,config,old)
                     raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
@@ -310,6 +317,10 @@ def _live_status(job, config, request=None, *, usage_only=False):
         progress=job/"artifacts"/"subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
             response["subtask_progress"]=read_json(progress)
+    if "subtask_concurrency" in request and res["state"] in {"running","failed"}:
+        progress=job/"artifacts"/"dual-subtasks.json"
+        if progress.is_file() and progress.resolve()==progress:
+            response["subtask_progress"]=read_json(progress)
     if report.get("status")=="passed" and report.get("artifact_sha256"):
         response["delivery"]=delivery_summary(job/"artifacts",report)
     return response
@@ -367,7 +378,10 @@ def work(run_id):
         if binding(req["config"])!=binding(load_config()):
             raise ValueError("工作区设置在派单后改变。")
         req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
-        if "subtasks" in req:
+        if "subtask_concurrency" in req:
+            from dual_subtasks import run_dual_subtasks
+            result=run_dual_subtasks(job,req["config"],req["title"],req["files"],req["subtask_concurrency"],meter=meter)
+        elif "subtasks" in req:
             from subtask_flow import run_subtasks
             result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"],meter=meter)
         else:
@@ -393,7 +407,7 @@ def apply_change(run_id,confirmed):
         if archive_index(job,config) is not None:
             raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
         record=_live_status(job,config)
-        if record.get("result",{}).get("status")=="subtasks_passed":
+        if record.get("result",{}).get("status") in {"subtasks_passed", "dual_subtasks_passed"}:
             raise ValueError("子任务已经提交到本地功能分支，请按整体回归通过的完整提交号进行合并。")
         if record["state"]!="finished" or record.get("result",{}).get("status")!="passed":
             raise ValueError("只有已通过验收的任务可以写回。")
@@ -404,6 +418,8 @@ def archive_job(run_id,revision,confirmed=False):
     from archive_job import archive, job_lock
     job=job_dir(run_id)
     with job_lock(job):
+        if (job/"request.json").is_file() and "subtask_concurrency" in read_json(job/"request.json"):
+            raise ValueError("双子任务工单暂不支持通过 archive_job 清理。")
         return archive(job,load_config(),revision,confirmed)
 
 def create_worktree(run_id,key):

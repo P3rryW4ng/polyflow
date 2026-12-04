@@ -2,7 +2,7 @@
 from copy import deepcopy
 from pathlib import Path
 import secrets
-from common import HERE, ROLES, WorkflowError, canonical
+from common import HERE, ROLES, WorkflowError, canonical, sha
 
 
 def private_locations(config):
@@ -30,12 +30,14 @@ def require_shared_path(path, private):
 
 
 class Rooms:
-    def __init__(self, repo, role_map, private_root=None, *, meter=None):
+    def __init__(self, repo, role_map, private_root=None, *, meter=None, scope=None):
         self.role_map=role_map
         self.meter=meter
         self.review_rework=False
         self.calls=[]
         self.notes={}
+        self.scope=scope
+        self.foreign_markers=()
         repo = Path(repo).resolve(strict=True)
         folder=Path(private_root or HERE/"private-roles").expanduser().resolve(strict=True)
         if beneath_directory(folder, repo) or beneath_directory(repo, folder):
@@ -64,6 +66,8 @@ class Rooms:
 
     def check(self, obj, allow=None):
         serialized=canonical(obj)
+        if any(marker.encode() in serialized for marker in self.foreign_markers):
+            raise WorkflowError("拦截了包含同工单其他上下文私有标记的投递或交付物。")
         for role,n in self.notes.items():
             if role!=allow and any(canonical(s)[1:-1] in serialized for s in n.values()):
                 raise WorkflowError("拦截了包含其他角色私有标记或整段笔记的投递或交付物。")
@@ -75,13 +79,15 @@ class Rooms:
         self.check(payload,allow=role)
         backend=self.role_map[role]["backend"]; model=self.role_map[role]["model"]
         attempt={"role":role,"backend":backend,"requested_model":model,"inputs":sorted(payload),"foreign_markers":0}
+        if self.scope is not None:
+            attempt["private_marker_sha256"] = sha(payload["private_note"]["marker"].encode())
         self.calls.append(attempt)
         rework = None
         if self.review_rework:
             rework = "review_rework"
         elif role == "coordinator" and "format_feedback" in docs:
             rework = "contract_retry"
-        row = self.meter.begin(role, rework) if self.meter is not None else None
+        row = self.meter.begin(role, rework, scope=self.scope) if self.meter is not None else None
         receipt = None
         try:
             result,receipt=call_role(backend,model,role,payload,schema)

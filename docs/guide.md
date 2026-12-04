@@ -38,6 +38,20 @@ python3 manage.py --state ../android-state run --title '新增收藏 Tab' \
 python3 examples/favorites/run.py --output ../favorites-run
 ```
 
+## 自动拆分两个独立子任务
+
+在已登记的 Python `unittest` Git 项目中，把跨分支的整体验收保存为 `integration/test_delivery.py` 并提交到业务基线。这个文件使用 `unittest.TestCase`。调度程序只在合并候选的隔离快照中把它放进测试发现目录。
+
+在控制台发送原始需求，并指定使用自动双子任务模式。调用 `start_job` 时用 `title` 传原话，`subtask_concurrency` 传 `2`，由协调者拆单。用 `1` 可以按同一门槛串行执行两个从共同基线开始的子任务。
+
+```sh
+python3 manage.py --state ../polyflow-state run --title "$request" --subtask-concurrency 2
+python3 manage.py --state ../polyflow-state status "$run_id" --wait 10
+python3 manage.py --state ../polyflow-state usage "$run_id"
+```
+
+`status` 返回实际拆单、子提交、合并提交、整体验收和终审。`--step 1` 或 `--step 2` 可查看子提交差异。`usage` 展开每个岗位实例的尝试和用量。成功后 `polyflow/<run_id>` 指向获准的合并提交，业务分支由你决定何时集成。当前双子任务模式的自动业务返工上限为零，发布归档暂未接入。[匹配实测与复现命令](../examples/dual-subtasks/README.md)
+
 ## 两种写法都通过测试，评审怎样判断
 
 「首页和个人页都显示收藏数量」有两份可以运行的实现。用同一组测试验证两个页面，再让评审者看实际 diff，按需补读同一版本的调用方。示例把每份补丁、评审意见和改动计数规则的影响放在一起。[收藏数量对照实验](../examples/favorite-count/README.md) · [四条团队质量标准](../standards.md#代码质量)

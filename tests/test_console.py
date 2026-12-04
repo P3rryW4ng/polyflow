@@ -46,6 +46,9 @@ class TestConsole(unittest.TestCase):
         (self.package/"subtask_flow.py").write_text(
             "def run_subtasks(job,config,title,files,subtasks,meter=None):\n"
             "    return {'status':'subtasks_passed','received':subtasks,'received_strategy':config['coordinator_strategy']}")
+        (self.package/"dual_subtasks.py").write_text(
+            "def run_dual_subtasks(job,config,title,files,concurrency,meter=None):\n"
+            "    return {'status':'dual_subtasks_passed','title':title,'concurrency':concurrency}\n")
         self.env=dict(os.environ,POLYFLOW_STATE=str(self.state))
         self.cli("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
 
@@ -122,6 +125,18 @@ class TestConsole(unittest.TestCase):
                           "--input-root",str(self.inputs)],env=self.env,capture_output=True)
         self.assertNotEqual(r.returncode,0)
         self.assertEqual(json.loads((self.state/"config.json").read_text())["workspace"],str(self.workspace))
+
+    def test_dual_subtasks_dispatches_original_request_and_freezes_concurrency(self):
+        request = {"title":"实现两个公开接口", "request_id":"two", "subtask_concurrency":2}
+        for extra in ({"subtask_concurrency":True}, {"subtask_concurrency":3}, {"subtasks":["自填子任务"]}):
+            self.tool("start_job", {**request, **extra}, error=True)
+        job = self.tool("start_job", request)
+        run_id = job["run_id"]
+        result = self.tool("status", {"run_id":run_id, "wait_seconds":5})["result"]
+        self.assertEqual(result, {"status":"dual_subtasks_passed", "title":request["title"], "concurrency":2})
+        self.assertEqual(self.tool("start_job", request)["run_id"], run_id)
+        self.tool("start_job", {**request,"subtask_concurrency":1}, error=True)
+        self.tool("apply_change", {"run_id":run_id,"confirmed":True}, error=True)
 
     def test_strategy_is_a_project_setting_independent_of_models_and_frozen_at_dispatch(self):
         config=self.state/"config.json"

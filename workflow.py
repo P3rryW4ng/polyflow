@@ -162,7 +162,7 @@ def checkpoint_diff(repo, base, commit):
     return diff.decode()
 
 
-def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,before_review=None):
+def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,*,tester_guidance=""):
     original=blobs(repo,base,plan["snapshot_files"])
     public=text_files(original,plan["public_files"])
     shared={"contract":contract,"standards":standards,"public_context":public}
@@ -174,7 +174,7 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
     production=changes_for(developer,"developer",plan,original)
     enforce(standards["machine_rules"],production)
     rooms.stage="tester"
-    tester=rooms.call("tester",{**shared,**test_feedback,"role_contract":TEST_GUIDE,"existing_tests":text_files(original,plan["test_files"]),
+    tester=rooms.call("tester",{**shared,**test_feedback,"role_contract":TEST_GUIDE+tester_guidance,"existing_tests":text_files(original,plan["test_files"]),
                  "owned_roots":plan["test_roots"],"runner":plan["profile"],"test_filename_patterns":plan.get("test_naming",[])},TESTER)
     tests=changes_for(tester,"tester",plan,original)
     expected=expected_cases(tester,tests,contract["acceptance"])
@@ -213,6 +213,13 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
     evidence["deliveries"]=deliveries
     evidence["workspace_before_review"]={"baseline_at_start":base,"observed_after_tests":actual_base,
                                          "workspace_type":workspace_type,"applied":False}
+    return shared,patch,production,tests,evidence
+
+
+def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,before_review=None):
+    shared,patch,production,tests,evidence=check_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback)
+    merged={**production,**tests}
+    change_id,gate=evidence["change_id"],evidence["gate"]
     evidence_id=sha(canonical(evidence));save(out/"evidence.json",evidence)
     evidence_bytes=(out/"evidence.json").read_bytes()
     if sha(canonical(json.loads(evidence_bytes)))!=evidence_id:

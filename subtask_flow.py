@@ -18,14 +18,14 @@ def _git(repo, *args, **kwargs):
     return git(repo, "--no-replace-objects", *args, **kwargs)
 
 
-def _clean_base(tree, ref, parent):
+def _clean_base(tree, ref, parent, *, head=None):
     # Keep the feature ref separate from every checked-out branch, including main.
     checked_out = _git(tree, "worktree", "list", "--porcelain", "-z").stdout.split(b"\0")
     if (b"branch " + ref.encode() in checked_out
             or _git(tree, "symbolic-ref", "-q", "HEAD", check=False).returncode != 1
             or _git(tree, "symbolic-ref", "-q", ref, check=False).returncode != 1
             or _git(tree, "rev-parse", "--verify", ref).stdout.decode().strip() != parent
-            or _git(tree, "rev-parse", "--verify", "HEAD").stdout.decode().strip() != parent
+            or _git(tree, "rev-parse", "--verify", "HEAD").stdout.decode().strip() != (head or parent)
             or _git(tree, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching").stdout):
         raise WorkflowError("工作树、暂存区或任务分支已变化，已停止创建后续提交。")
 
@@ -134,7 +134,7 @@ def _android_suites(tree, commit, config, accepted, out, rooms):
         sys.path.remove(str(ANDROID_MODULES))
 
 
-def _generic_suite(tree, commit, config, out):
+def _generic_suite(tree, commit, config, out, fixed_test=None):
     from extensions import route
     from project import inspect_project, run_checks
     plan, extension = route(tree, commit, inspect_project(tree, commit), config)
@@ -142,12 +142,19 @@ def _generic_suite(tree, commit, config, out):
         raise WorkflowError("最终版本缺少已接入的整体回归入口。")
     with tempfile.TemporaryDirectory(prefix="polyflow-regression-") as scratch:
         work = Path(scratch).resolve()
-        materialize(work, blobs(tree, commit, plan["snapshot_files"]))
+        snapshot = blobs(tree, commit, plan["snapshot_files"])
+        if fixed_test is not None:
+            source, installed, digest = fixed_test
+            fixture = blobs(tree, commit, [source])[source]
+            if sha(fixture[0]) != digest or any(p.casefold() == installed.casefold() for p in snapshot):
+                raise WorkflowError("合并提交改变了整体验收文件或占用了测试安装路径。")
+            snapshot[installed] = fixture
+        materialize(work, snapshot)
         runner = extension.run_checks if extension else run_checks
         yield "suite", runner(work, plan, out / "suite")
 
 
-def _regression(tree, commit, config, accepted, out, profile):
+def _regression(tree, commit, config, accepted, out, profile, *, fixed_test=None):
     from rooms import Rooms
     rooms = Rooms(tree, config["roles"], config.get("private_root"))
     expected = set()
@@ -164,7 +171,7 @@ def _regression(tree, commit, config, accepted, out, profile):
                             for c in evidence["candidate"]["cases"]
                             if c["status"] == "passed")
     suites = (_android_suites(tree, commit, config, accepted, out, rooms)
-              if profile == "android" else _generic_suite(tree, commit, config, out))
+              if profile == "android" else _generic_suite(tree, commit, config, out, fixed_test))
     summary = {"profile": profile, "commit": commit, "status": "passed", "cases": [], "runs": [], "executed": 0}
     passed = set()
     for directory, result in suites:
@@ -208,6 +215,12 @@ def _regression(tree, commit, config, accepted, out, profile):
     summary["missing_cases"] = [list(case) for case in sorted(expected - passed)]
     if summary["missing_cases"] or not summary["executed"]:
         summary["status"] = "failed"
+    if fixed_test is not None:
+        source, installed, digest = fixed_test
+        cases = [c for c in summary["cases"] if c["source"] == installed]
+        summary["integration_test"] = {"source": source, "installed_path": installed, "sha256": digest, "cases": cases}
+        if not cases or any(case["status"] != "passed" for case in cases):
+            summary["status"] = "failed"
     save(out / "summary.json", summary)
     return summary
 

@@ -1,7 +1,8 @@
 """Measure dispatched role operations in the job worker's atomic status snapshots."""
 from time import monotonic_ns
+from threading import Lock
 
-from common import ROLES
+from common import ROLES, utc_now
 
 
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens",
@@ -11,8 +12,8 @@ UNAVAILABLE = {"availability": "unavailable", "elapsed_ms": None}
 
 def outcome(record):
     value = record.get("result", {}).get("status")
-    if value is None or value in {"passed","subtasks_passed","needs_changes","needs_clarification","blocked",
-                                  "adapter_needed","regression_failed"}:
+    if value is None or value in {"passed","subtasks_passed","dual_subtasks_passed","needs_changes","needs_clarification","blocked",
+                                  "adapter_needed","regression_failed","merge_conflict","subtask_dependency"}:
         return value
     return "other"
 
@@ -23,7 +24,7 @@ def problem(record, operations=()):
         return {"kind": "worker_failed", "stage": "worker"}
     report = record.get("result", {})
     status = outcome(record)
-    if status is None or status in {"passed", "subtasks_passed"}:
+    if status is None or status in {"passed", "subtasks_passed", "dual_subtasks_passed"}:
         return None
     kind = report.get("failure_kind")
     if kind not in {"build_or_runner_unavailable", "failing_test", "declared_tests_not_observed",
@@ -36,7 +37,7 @@ def problem(record, operations=()):
             kind = status
     stage = report.get("failed_stage")
     if stage not in (*ROLES,"inspect","intake","standards","delivery","checks","checkpoint","discovery",
-                     "gradle","patch","verify_version","setup"):
+                     "gradle","patch","verify_version","setup","merge","regression"):
         stage = None
     if status == "blocked" and operations and operations[-1]["status"] == "contract_rejected":
         kind = operations[-1]["contract_validation"].get("issue","contract_rejected")
@@ -85,22 +86,32 @@ class JobMeter:
         self.raw = raw
         self.publish = publish
         self.step = None
+        self._lock = Lock()
 
-    def begin(self, role, rework):
-        row = {"role": role, "step": self.step, "rework": rework, "status": "running",
-               "started_ns": monotonic_ns(), "elapsed_ms": None, "usage": None}
-        self.raw["calls"].append(row)
-        self.publish()
-        return row
+    def begin(self, role, rework, *, scope=None):
+        with self._lock:
+            row = {"role": role, "step": self.step, "rework": rework, "status": "running",
+                   "started_ns": monotonic_ns(), "elapsed_ms": None, "usage": None}
+            if scope is not None:
+                instance = f"{scope}:{role}"
+                attempt = 1 + sum(call.get("instance") == instance for call in self.raw["calls"])
+                row.update(task=scope, instance=instance, attempt=attempt, started_at=utc_now())
+            self.raw["calls"].append(row)
+            self.publish()
+            return row
 
     def end(self, row, usage, status):
-        row.update(status=status, elapsed_ms=(monotonic_ns() - row["started_ns"]) // 1_000_000,
-                   usage=_tokens(usage))
-        self.publish()
+        with self._lock:
+            row.update(status=status, elapsed_ms=(monotonic_ns() - row["started_ns"]) // 1_000_000,
+                       usage=_tokens(usage))
+            if "instance" in row:
+                row["ended_at"] = utc_now()
+            self.publish()
 
     def record_contract(self, trace):
-        _attach_contract([row for row in self.raw["calls"] if row["step"] == self.step], trace)
-        self.publish()
+        with self._lock:
+            _attach_contract([row for row in self.raw["calls"] if row["step"] == self.step], trace)
+            self.publish()
 
     def finish(self):
         self.raw["elapsed_ms"] = (monotonic_ns() - self.raw["started_ns"]) // 1_000_000
@@ -146,6 +157,7 @@ def summary(record, *, details=False):
     rows = []
     for call in raw["calls"]:
         row = {k: call[k] for k in ("role", "step", "rework", "status", "elapsed_ms", "usage")}
+        row.update({k: call[k] for k in ("task", "instance", "attempt", "started_at", "ended_at") if k in call})
         if "contract_validation" in call:
             row["contract_validation"] = call["contract_validation"]
         if row["status"] == "running":

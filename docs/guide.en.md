@@ -81,6 +81,20 @@ To try the included Android fixture, prepare its SDK, JDK and offline Gradle env
 python3 examples/favorites/run.py --output ../favorites-run
 ```
 
+## Split two independent subtasks automatically
+
+In a registered Python `unittest` repository, commit the shared integration test as `integration/test_delivery.py`. Polyflow runs it in the isolated merge snapshot alongside the existing suite and both branches' new tests.
+
+Send the original requirement with `start_job` and set `subtask_concurrency` to `2`. The coordinator assigns the subtasks. Use `1` to run the same workflow sequentially from the same base.
+
+```sh
+python3 manage.py --state ../polyflow-state run --title "$request" --subtask-concurrency 2
+python3 manage.py --state ../polyflow-state status "$run_id" --wait 10
+python3 manage.py --state ../polyflow-state usage "$run_id"
+```
+
+Status shows the split, both commits, the merge, regression, and final review. A successful run advances the job's local `polyflow/<run_id>` branch to the reviewed merge. This mode currently has a zero automatic rework limit and does not support release archival. [Matched live runs](../examples/dual-subtasks/README.md)
+
 ## Archive a released job
 
 Keep the patch and review until you confirm the release. In the console, say “Preview archiving this job against release tag v1.4.0.” Polyflow checks each delivered file against the release commit. If a delivered file has changed again, the job materials stay available. Folder-based projects need a Git release containing the accepted files before archival.
