@@ -1,23 +1,27 @@
 # Polyflow
 
+**中文** · [English](README.en.md)
+
 在一个 Codex 聊天窗口里提出需求，由协调者、开发者、测试者、评审者分工交付。你可以先看代码差异、测试结果和评审意见，再决定是否将同一个版本写回项目。
 
 Polyflow 是一套本地 Python 调度程序。它通过 MCP 接入 Codex，按岗位选择 Codex 或 Claude Code 后端，并控制每个岗位收到的资料。需求可以来自聊天、Markdown、文本、带文字层的 PDF 和 XLSX。
 
-[下载源码 ZIP](https://github.com/P3rryW4ng/polyflow/archive/refs/heads/main.zip) · [架构与资料边界](docs/architecture.md) · [近期目标和最小迭代流程](docs/roadmap.md) · [构建 macOS 图形启动器](macos/README.md)
+[安装并跑第一个需求](#在-macos-上跑第一个需求) · [接入自己的项目](#换成自己的项目) · [查看用量与耗时](#token耗时与开发速度) · [架构与资料边界](docs/architecture.md) · [近期目标](docs/roadmap.md)
 
 ![从主窗口派发配送提示需求，到临时副本验证和确认写回的流程](docs/assets/workflow.png)
 
 ## 在 macOS 上跑第一个需求
 
-准备 Python 3.11 或更新版本、Git、Codex 桌面应用及已登录的 Codex CLI。示例 PDF 需要 Poppler 的 `pdfinfo` 和 `pdftotext`，Homebrew 用户可用 `brew install poppler` 安装。示例的 Python 测试使用标准库和 macOS 的 `sandbox-exec`。真实模型调用使用你本机已登录的提供方账号。
+准备 Python 3.11 或更新版本、Git、Codex 桌面应用及已登录的 Codex CLI。Polyflow 直接从源码运行，内置 Python 示例无需安装 pip 包。配送示例带有 PDF，需要 Poppler 的 `pdfinfo` 和 `pdftotext`，Homebrew 用户可运行 `brew install poppler`。示例测试使用 Python 标准库和 macOS 的 `sandbox-exec`。模型使用本机已登录的提供方账号。
 
-**1. 获取源码。** 下载上方 ZIP 并解压，或在终端运行下面两行。
+**1. 获取源码。** 在终端运行下面两行。也可以下载 ZIP 并解压，然后在终端进入解压目录。首次登记会记下 Python 解释器和工具的绝对路径，请先把工具放到准备长期使用的位置。[下载源码 ZIP](https://github.com/P3rryW4ng/polyflow/archive/refs/heads/main.zip)
 
 ```sh
 git clone https://github.com/P3rryW4ng/polyflow.git
 cd polyflow
 ```
+
+想从 Finder 操作，可以在源码根目录运行 `python3 macos/build_launcher.py`，打开生成的 `dist/Polyflow.app` 后选择“试用示例”或“选择我的项目”。[图形启动器说明](macos/README.md)
 
 **2. 建立独立的演示工作区。** 在工具根目录运行一次。下面的命令将示例复制到相邻的全新目录，便于试写补丁和重复查看结果。
 
@@ -32,13 +36,46 @@ python3 manage.py init \
   --state ../polyflow-demo/state
 ```
 
-**3. 派单。** 在 Codex 中打开并信任初始化结果里的 `console` 目录，在这个窗口发送：
+**3. 在同一个窗口派单。** 在 Codex 桌面应用中打开并信任上一步输出的 `console` 目录（本例为 `../polyflow-demo/state/console`）。先说“识别当前项目，列出四个岗位和各自的模型”，核对绑定成功。在同一个窗口发送下面的需求，记下返回的工单号 `run_id`。
 
 > 请按《01-配送提示.md》《02-边界验收.xlsx》《03-界面显示.pdf》实现物流发货倒计时。完成后给我看源码 diff、实际测试结果和评审意见。
 
 三份示例资料约定整数工作日的显示方式。负数显示“已过期”，0 显示“今天”，1 显示“明天”，2 或更多显示实际天数和“ 天后”。初始源码保留旧的非负天数显示方式，便于观察本次需求应产生的改动。启用 `--require-red` 后，至少一条新增测试要在旧版上真实失败，候选版须通过验证。
 
 **4. 查看和写回。** 在同一个窗口说“列出修改了哪些文件，以及哪条测试在旧版失败、在候选版通过”。你明确说“确认把这次通过验收的补丁写回”后，Polyflow 再核对项目基线与补丁版本，写入演示工作区。已生成的作业在 `../polyflow-demo/state/jobs/<run_id>/artifacts/` 下保存 `change.patch`、`evidence.json`、`review.json` 和 `report.json`。你可以自行决定何时把业务改动提交到 Git。
+
+在终端也可以随时核对项目和工单。把最后一行中的 `RUN_ID` 换成本次返回的编号。
+
+```sh
+python3 manage.py --state ../polyflow-demo/state inspect
+python3 manage.py --state ../polyflow-demo/state roles
+python3 manage.py --state ../polyflow-demo/state status RUN_ID
+```
+
+## Token、耗时与开发速度
+
+| 想知道什么 | 当前如何查看 |
+| --- | --- |
+| 哪些岗位用了什么模型、调用几次？ | 在窗口说“列出这张工单各岗位实际使用的模型和调用次数”。归档前，普通工单的 `artifacts/report.json` 有 `model_calls` 调用记录。收藏示例记录了协调者 2 次、开发者 1 次、测试者 1 次、评审者 2 次。[公开实测结果](examples/favorites-lifecycle/observed.json) |
+| 这张工单用了多少 token？ | 当前岗位回执没有保存输入、输出和缓存 token。仅凭调用次数或主窗口的上下文用量，无法计算整单总量。要精确统计，需要在调用发生时按工单、岗位和回合保存提供方返回的实际用量，计入返工；将主窗口另计，缺失计数标为未知。[Codex 回执](provider_codex.py) · [Claude Code 回执](provider_claude.py) |
+| 到验收通过用了多久？ | 当前工单没有内置的起止计时。日常可在发单前开始计时，到同一工单首次报告“测试、评审均通过”时停止。`run` 会先返回工单号，`status RUN_ID --wait 15` 一次最多等待 15 秒。普通工单成功时返回 `state=finished` 且 `result.status=passed`；提前停止或需要澄清时，单独记录结果及返工时间。 |
+
+**为下一次真实运行计时。** 在 macOS 的 zsh 或 bash 中，从 Git 克隆根目录执行下面的命令。每次用新目录；先准备好示例所需的 Android 离线构建环境。计时从 Codex 接收派单指令前开始，涵盖模型调用、Gradle、评审和等待。命令成功后读 zsh 的 `total` 或 bash 的 `real`；准备、写回和发布在这个计时区间之外。[收藏示例的环境和流程](examples/favorites-lifecycle/README.md)
+
+```sh
+demo=$(mktemp -d)
+case_dir=examples/favorites-lifecycle
+python3 -B "$case_dir/run.py" --output "$demo" prepare
+time (python3 -B "$case_dir/codex_window.py" --output "$demo" &&
+      python3 -B "$case_dir/run.py" --output "$demo" wait)
+```
+
+**比较是否更快。** 例如比较“直接用 Codex 开发”和“用 Polyflow 开发”：两边从同一 Git 提交开始，使用同一份需求、可比的模型和构建缓存，用相同的测试和评审条件验收。如果你的基准是人工开发，把它单列一组。分别记录从发单到验收的总耗时、人工实际投入、返工和未通过的任务。对几项有代表性的需求成对重复，报告通过率和每对耗时比的中位数。
+
+- 速度倍数 = 对照组用时 ÷ Polyflow 用时。
+- 节时比例 =（对照组用时 − Polyflow 用时）÷ 对照组用时 × 100%。
+
+公开的收藏示例验证了交付流程，尚无同条件的直接 Codex 或人工开发用时，因此目前没有实测提速百分比。[示例与实测证据](examples/favorites-lifecycle/README.md)
 
 ## 一个需求按子任务提交
 
@@ -108,10 +145,12 @@ python3 manage.py --state ../polyflow-demo/state worktree "$run_id" --key favori
 ## 换成自己的项目
 
 ```sh
-python3 manage.py init --workspace "/绝对路径/你的项目" --state "/绝对路径/独立状态目录"
+python3 manage.py init --workspace "/绝对路径/你的项目" --state ../polyflow-state
+python3 manage.py --state ../polyflow-state inspect
+python3 manage.py --state ../polyflow-state models
 ```
 
-初始化一次，日常在它生成的控制台派单。需要时用 `--input-root` 登记需求资料目录、用 `--standards` 指定团队标准。将项目源码、角色私有资料和运行状态放在独立的位置。Git 工程使用干净的已提交基线，普通文件夹使用临时 Git 快照。
+把示例路径换成你的项目根目录，状态目录须位于源码和共享资料目录之外。初始化一次，日常在它生成的控制台派单。需要时用 `--input-root` 登记需求资料目录、用 `--standards` 指定团队标准。Git 工程使用干净的已提交基线，普通文件夹使用临时 Git 快照。若要分配 Claude Code 岗位，还需本机安装 Claude Code，并在模型列表中核对隔离运行环境的登录状态。
 
 ### 在主窗口切换协调者
 
