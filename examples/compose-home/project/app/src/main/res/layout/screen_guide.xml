@@ -1,0 +1,11 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:fitsSystemWindows="true" android:padding="32dp">
+    <TextView android:id="@+id/guide_title" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:textSize="24sp" android:text="阅读指南" />
+    <Button android:id="@+id/guide_toggle" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="展开说明" />
+    <TextView android:id="@+id/guide_detail" android:layout_width="wrap_content"
+        android:layout_height="wrap_content" android:text="从首页顶部的栏目切换阅读内容。"
+        android:visibility="gone" />
+</LinearLayout>
