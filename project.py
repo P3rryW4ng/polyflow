@@ -28,7 +28,8 @@ MAX_FILES = 3000
 
 def _git(repo, *args):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
+               GIT_NO_REPLACE_OBJECTS="1")
     result = subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=" + os.devnull,
                              "-c", "core.fsmonitor=false", *args], capture_output=True, env=env, timeout=30)
     if result.returncode:

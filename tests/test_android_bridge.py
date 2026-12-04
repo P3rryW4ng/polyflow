@@ -116,6 +116,8 @@ class BridgeTest(unittest.TestCase):
             value = {"test_brief": [], "approved": True, "standards_met": True, "reason": "Checked actual change.", "checks": [
                 {"id": "A1", "passed": self.review_checks_pass, "reason": "Observed before/after."}],
                 "change_id": documents["change_id"], "evidence_id": documents["evidence_id"]}
+            if "read_more" in schema["required"]:
+                value["read_more"] = []
             if self.tamper:
                 self.tamper(value)
         self.replies[role] = deepcopy(value)
@@ -166,6 +168,120 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(apply_job(self.config, self.out)["status"], "applied")
         self.assertIn("Math.max", (self.repo / JAVA).read_text())
         self.assertTrue((self.repo / JTEST).is_file())
+
+    def exercise_source_review(self, *, checkpoint=False, rejected_path=None, invalid_binding=False):
+        self.fixture("android")
+        caller = "shell/src/main/kotlin/ui/CountBadge.kt"
+        outside = "unrelated/src/main/java/Other.java"
+        caller_body = "package ui\nfun normalized(n: Int) = product.Counter.normalize(n)\n"
+        self.write(self.repo, "settings.gradle", "include ':app', ':shell', ':unrelated'\n")
+        self.write(self.repo, "shell/build.gradle",
+                   "plugins { id 'com.android.library' }\ndependencies { implementation project(':app') }\n")
+        self.write(self.repo, caller, caller_body)
+        self.write(self.repo, "unrelated/build.gradle", "plugins { id 'com.android.library' }\n")
+        self.write(self.repo, outside, "class Other { }\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "add dependent and unrelated modules")
+        self.revision = git(self.repo, "rev-parse", "HEAD").stdout.decode().strip()
+        calls = []
+
+        def gradle(snapshot, config, out):
+            if config["module_dir"] == "app":
+                return self.gradle(snapshot, config, out)
+            self.assertEqual(config["gradle_task"], ":shell:testDebugUnitTest")
+            (out/"junit-1.xml").write_text("<testsuite tests='1'/>")
+            return {"status":"passed", "task":config["gradle_task"], "module_dir":"shell",
+                    "cases":[{"class_name":"ui.BadgeTest", "method_name":"count", "status":"passed"}],
+                    "xml_files":["junit-1.xml"]}
+
+        def commit(base, patch_bytes, postimages):
+            self.assertEqual(set(postimages), {JAVA, JTEST})
+            git(self.repo, "apply", "--index", "-", data=patch_bytes)
+            git(self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                "commit", "-qm", "tested child")
+            return {"parent_commit":base,"commit":git(self.repo, "rev-parse", "HEAD").stdout.decode().strip()}
+
+        def model(backend, selected, role, docs, schema):
+            answer, receipt = self.model(backend, selected, role, docs, schema)
+            if role != "reviewer":
+                self.assertNotIn("review_sources", docs)
+                return answer, receipt
+            if checkpoint:
+                answer["commit"] = docs["commit"]
+            calls.append(deepcopy(docs))
+            if len(calls) == 1:
+                self.assertNotIn("review_sources", docs)
+                eligible = docs["source_selection"]["available_files"]
+                self.assertIn(JAVA, eligible)
+                self.assertIn(caller, eligible)
+                for path in (outside, JTEST, "app/build.gradle", "private-roles/tester.md"):
+                    self.assertNotIn(path, eligible)
+                answer.update(approved=False,standards_met=False,checks=[],reason="Inspect the caller.",
+                              read_more=[JAVA, rejected_path or caller])
+                if invalid_binding:
+                    answer["change_id"] = "stale"
+                if not rejected_path and not invalid_binding:
+                    # The workspace changes between requests. The reply must use the pinned tree.
+                    (self.repo / caller).write_text("UNTESTED LIVE WORKTREE CONTENT")
+            else:
+                self.assertEqual(len(calls), 2)
+                sent = docs["review_sources"]
+                self.assertEqual(set(sent), {JAVA, caller})
+                self.assertEqual(sent[caller], caller_body)
+                self.assertIn("Math.max(0, n)", sent[JAVA])
+                self.assertEqual(docs["diff"], calls[0]["diff"])
+                self.assertEqual(docs["gradle_evidence"], calls[0]["gradle_evidence"])
+                self.assertEqual(docs["change_id"], calls[0]["change_id"])
+                self.assertEqual(docs["evidence_id"], calls[0]["evidence_id"])
+                if checkpoint:
+                    self.assertEqual(docs["commit"], calls[0]["commit"])
+                (self.repo / caller).write_text(caller_body)
+            receipt["response_id"] += "-" + str(len(calls))
+            return answer, receipt
+
+        with stub_gradle(gradle), patch("providers.call_role", side_effect=model):
+            report = workflow.run_job(self.config, "Normalize negative counts to zero.", [], self.out,
+                                      checkpoint=commit if checkpoint else None)
+        return report, calls, caller
+
+    def test_reviewer_reads_pinned_candidate_and_unchanged_dependent(self):
+        report, calls, caller = self.exercise_source_review()
+        self.assertEqual(report["status"], "passed", report)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("commit", calls[0])
+        self.assertNotIn(caller, self.observed["developer"]["production_sources"])
+        self.assertNotIn("Math.max", (self.repo / JAVA).read_text())
+        audit = read(self.out/"review-context.json")
+        self.assertEqual(audit["deliveries"][JAVA]["sha256"], sha(calls[1]["review_sources"][JAVA].encode()))
+        self.assertEqual(audit["deliveries"][caller]["sha256"], sha((self.repo / caller).read_bytes()))
+        self.assertEqual([c["receipt"]["response_id"] for c in report["model_calls"] if c["role"]=="reviewer"],
+                         ["fixture-reviewer-1","fixture-reviewer-2"])
+
+    def test_commit_review_reads_the_tested_child_and_its_caller(self):
+        report, calls, caller = self.exercise_source_review(checkpoint=True)
+        self.assertEqual(report["status"], "passed", report)
+        commit = report["commit"]
+        self.assertNotEqual(self.revision, commit)
+        self.assertEqual(calls[0]["parent_commit"], self.revision)
+        self.assertEqual(read(self.out/"review.json")["commit"], commit)
+        self.assertEqual(read(self.out/"review-context.json")["binding"]["commit"], commit)
+        for path in (caller, JAVA):
+            self.assertEqual(calls[1]["review_sources"][path].encode(),
+                             git(self.repo, "show", commit + ":" + path).stdout)
+
+    def test_request_cannot_obtain_role_private_file(self):
+        report, calls, _ = self.exercise_source_review(rejected_path="private-roles/tester.md")
+        self.assertEqual(report["status"], "blocked", report)
+        self.assertEqual(report["failed_stage"], "reviewer")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("artifact_sha256", report)
+
+    def test_request_must_be_bound_to_the_current_candidate_before_reading(self):
+        report, calls, _ = self.exercise_source_review(invalid_binding=True)
+        self.assertEqual(report["status"], "blocked", report)
+        self.assertEqual(report["failed_stage"], "reviewer")
+        self.assertEqual(len(calls), 1)
 
     def test_android_requires_every_acceptance_and_both_version_ids(self):
         self.fixture("android")

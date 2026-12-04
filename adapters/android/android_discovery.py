@@ -33,7 +33,8 @@ def fail(reason):
 
 def git(repo, *args, allowed=(0,)):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0")
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_OPTIONAL_LOCKS="0",
+               GIT_NO_REPLACE_OBJECTS="1")
     r = subprocess.run(["git", "-c", "core.hooksPath="+os.devnull, "-c", "core.fsmonitor=false",
                         "-C", str(repo), *args], env=env, capture_output=True, timeout=60)
     if r.returncode not in allowed:
@@ -363,7 +364,7 @@ def discover(repo, base, requirement, acceptance):
             reverse[peer].add(module)
     check = closure(direct, reverse)
     needed = closure(check, dependencies)
-    production, tests, tasks = set(), set(), []
+    production, review_roots, tests, tasks = set(), set(), set(), []
     build = {settings, *descriptors.values()}
     if root_build:
         build.add(root_build)
@@ -375,13 +376,15 @@ def discover(repo, base, requirement, acceptance):
         directory=dirs[name]
         if re.search(r"\b(productFlavors|flavorDimensions|androidComponents)\b",scripts[name]):
             fail("模块 "+name+" 定义了 flavor 或自定义变体；当前只支持无 flavor 的标准 Debug 单元测试，需明确变体并接入对应任务。")
+        for source_set in ("main", "debug"):
+            for folder in ("java", "kotlin", "res"):
+                root = f"{directory}/src/{source_set}/{folder}"
+                if any(p.startswith(root + "/") for p in files):
+                    review_roots.add(root)
+                    if name in direct:
+                        production.add(root)
         if name in direct:
             public.update(doc_paths[name])
-            for ss in ("main","debug"):
-                for sub in ("java","kotlin","res"):
-                    parent=directory+"/src/"+ss+"/"+sub
-                    if any(p.startswith(parent+"/") for p in files):
-                        production.add(parent)
             for ss in ("test","testDebug"):
                 for sub in ("java","kotlin"):
                     parent=directory+"/src/"+ss+"/"+sub
@@ -403,7 +406,8 @@ def discover(repo, base, requirement, acceptance):
         fail("命中的模块没有可识别的标准生产源码或布局目录。")
     reasons.extend("反向依赖回归："+name for name in sorted(check-set(direct)))
     query = (requirement + "\n" + "\n".join(acceptance)).casefold()
-    return {"production_roots":sorted(production),"test_roots":sorted(tests),"public_files":sorted(public),
+    return {"production_roots":sorted(production),"review_production_roots":sorted(review_roots),
+            "test_roots":sorted(tests),"public_files":sorted(public),
             "api_signatures":public_signatures(direct, dirs, doc_paths, files, read, query),
             "build_files":sorted(build),"modules":direct,"dependencies":{k:sorted(v) for k,v in dependencies.items()},
             "tasks":sorted(tasks,key=lambda t:(t["role"]!="changed",t["module"])),"rationale":reasons}

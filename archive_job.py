@@ -13,7 +13,7 @@ import managed_worktrees
 
 PUBLIC = {"contract.json", "project.json", "sources.json", "standards.json", "evidence.json",
           "review.json", "change.patch"}
-OPTIONAL = {"public-symbols.json", "developer.patch", "tester.patch"}
+OPTIONAL = {"public-symbols.json", "developer.patch", "tester.patch", "review-context.json"}
 ANDROID = {"task.json", "discovery.json", "change.patch", "production.patch", "tests.patch",
            "gradle-evidence.json", "review.json", "report.json"}
 PHASES = ("baseline", "candidate")
@@ -341,6 +341,11 @@ def _allowed(job, report, out):
             first = out / "attempts" / "01"
             files.update(first / name for name in ("developer.patch", "tester.patch", "change.patch",
                                                    "evidence.json", "review.json", "decision.json"))
+            if "review_context_sha256" in report["prior_attempt"]:
+                audit = first / "review-context.json"
+                if sha(_data(job / audit)) != report["prior_attempt"]["review_context_sha256"]:
+                    _reject("第一次评审的源码补读记录已改变。")
+                files.add(audit)
             files.update(_check_outputs(job, first, _json(job / first / "evidence.json")))
     return files
 

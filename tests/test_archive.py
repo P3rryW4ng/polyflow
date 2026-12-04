@@ -363,6 +363,15 @@ class ArchiveWorkflowVariants(ArchiveFixture):
         release = self.commit("publish component in the product repository")
         preview = self.archive(release)
         self.assertIn("artifacts/attempts/01/review.json", preview["files"])
+        self.assertIn("artifacts/review-context.json", preview["files"])
+        first_audit = "artifacts/attempts/01/review-context.json"
+        self.assertIn(first_audit, preview["files"])
+        audit_path = self.job / first_audit
+        original = audit_path.read_bytes()
+        audit_path.write_bytes(original + b" ")
+        with self.assertRaisesRegex(ValueError, "第一次评审"):
+            self.archive(release, True)
+        audit_path.write_bytes(original)
         self.assertIn("artifacts/attempts/01/candidate/unittest.json", preview["files"])
         self.assertEqual(self.archive(release, True)["state"], "archived")
         self.assertTrue((nested / accepted_test).is_file())

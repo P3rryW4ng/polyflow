@@ -67,7 +67,7 @@ class Rooms:
                 raise WorkflowError("拦截了包含其他角色私有标记或整段笔记的投递或交付物。")
 
     def call(self,role,docs,schema):
-        from providers import call_role
+        from providers import call_role, check_shape
         self.check(docs)
         payload={**docs,"private_note":self.read_note(role,role)}
         self.check(payload,allow=role)
@@ -76,7 +76,12 @@ class Rooms:
         self.calls.append(attempt)
         result,receipt=call_role(backend,model,role,payload,schema)
         self.check([result,receipt])
-        if not isinstance(result,dict) or set(result)!=set(schema["required"]):
+        required = set(schema["required"])
+        if role == "reviewer" and "read_more" in required and isinstance(result, dict) and set(result) == required - {"read_more"}:
+            direct = {**result, "read_more": []}
+            if check_shape(schema, direct):
+                result = direct
+        if not isinstance(result,dict) or set(result)!=required:
             raise WorkflowError("角色交付字段与约定不一致。")
         attempt["receipt"]=receipt
         return result

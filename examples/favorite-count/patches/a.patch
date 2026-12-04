@@ -1,0 +1,12 @@
+diff --git a/reader/profile.py b/reader/profile.py
+index a1eabc8c7237bf84cf240d1e3980aea8f53d9869..34ab7789cfb4bfcf33de9b62b64b4565269246c1 100644
+--- a/reader/profile.py
++++ b/reader/profile.py
+@@ -1,2 +1,6 @@
+ def render_profile(records, account):
+-    return "<h1>个人页</h1>"
++    count = len({
++        row["item"] for row in records
++        if row["account"] == account and row["status"] == "saved"
++    })
++    return f"<h1>个人页</h1><p>收藏数量：{count}</p>"

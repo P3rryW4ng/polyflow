@@ -14,9 +14,9 @@ def apply_job(config,out):
     if report["workspace_id"]!=sha(str(folder).encode()):raise WorkflowError("作业属于另一个工作目录。")
     for name in ("contract.json","project.json","sources.json","standards.json","evidence.json","review.json","change.patch"):
         if sha((out/name).read_bytes())!=report["artifact_sha256"].get(name):raise WorkflowError("交付产物已改变，请重新派单。")
-    for name in ("public-symbols.json","developer.patch","tester.patch"):
+    for name in ("public-symbols.json","developer.patch","tester.patch","review-context.json"):
         if name in report["artifact_sha256"] and sha((out/name).read_bytes())!=report["artifact_sha256"][name]:
-            raise WorkflowError("公开符号或岗位补丁已改变，请重新派单。")
+            raise WorkflowError("公开交付材料已改变，请重新派单。")
     frozen_rules=read(out/"standards.json")
     from common import HERE
     from policy import load_policy

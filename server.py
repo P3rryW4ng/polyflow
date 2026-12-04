@@ -247,9 +247,13 @@ def delivery_summary(folder,report):
     else:
         checks={"gradle_tasks":evidence["checks"]["tasks"]}
     patch=verified("change.patch",raw=True).decode("utf-8")
-    return {"summary":contract["summary"],"terms":terms,"acceptance":contract["acceptance"],
+    delivery = {"summary":contract["summary"],"terms":terms,"acceptance":contract["acceptance"],
             "diff":{"text":patch[:16000],"complete":len(patch)<=16000,"path":"change.patch"},
             "actual_tests":checks,"review":review,"material_files":sorted(report["artifact_sha256"])}
+    if "review-context.json" in report["artifact_sha256"]:
+        audit = verified("review-context.json")
+        delivery["review_sources"] = {key: audit[key] for key in ("binding", "requests", "deliveries")}
+    return delivery
 
 
 def _live_status(job, config, request=None):

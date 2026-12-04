@@ -1,5 +1,6 @@
 """One scoped Android change, from an approved Git baseline to a reviewed patch."""
 from copy import deepcopy
+from functools import partial
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ MODELS = dict(developer="gpt-6.2-sol", tester="gpt-6.2-sol", reviewer="gpt-6.2-a
 MAX_CONTEXT = 180_000
 MAX_PATCH = 240_000
 CODE_EXT = {".java", ".kt"}
-BLOCKED = {"private", "role-docs", "secrets", "credentials", "local.properties", "key.properties", "build", "out",
+BLOCKED = {"private", "private-roles", "role-docs", "secrets", "credentials", "local.properties", "key.properties", "build", "out",
            "node_modules", "target"}
 IDENT = r"[A-Za-z_$][\w$]*"
 
@@ -88,7 +89,7 @@ def git(repo, *arguments, raw=False, data=None):
     # Never inherit caller-supplied Git index, worktree, diff, hooks or external filters.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_LITERAL_PATHSPECS="1",
-               GIT_OPTIONAL_LOCKS="0")
+               GIT_OPTIONAL_LOCKS="0", GIT_NO_REPLACE_OBJECTS="1")
     command = ["git", "-c", "core.hooksPath=" + os.devnull, "-c", "core.fsmonitor=false",
                "-C", str(repo), *arguments]
     r = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, timeout=90)
@@ -256,8 +257,8 @@ class Broker:
         if any(self.contains_note(owner, serialized) for owner in ROLES):
             raise WorkflowError("返回内容含私有文档标记或完整正文，已拦截。")
 
-    def call(self, role, extra, schema, model, mode, report):
-        call_role = self.dispatch
+    def call(self, role, extra, schema, model, mode, report, *, dispatch=None):
+        call_role = self.dispatch if dispatch is None else dispatch
         docs = deepcopy({**self.shared, **extra, "private_note": self.read_note(role, role)})
         scope = SCOPES[role]
         if role == "developer" and "source_selection" in extra:
@@ -519,7 +520,8 @@ def create_patch(scratch, baseline, changes):
                "--src-prefix=a/", "--dst-prefix=b/", "--", *changes, raw=True)
 
 
-def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_id=None, *, dispatch, before_review=None):
+def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_id=None, *,
+                dispatch, before_review=None, review_dispatch=None):
     from android_discovery import discover
 
     run_dir = Path(run_dir).resolve()
@@ -640,9 +642,17 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
                 report.update(commit=review_diff["commit"], parent_commit=review_diff["parent_commit"])
                 fields["commit"] = {"type":"string", "enum":[review_diff["commit"]]}
             stage = "reviewer"
+            reviewer = None
+            if review_dispatch is not None:
+                roots = plan["review_production_roots"]
+                production_paths = sorted(p for p in originals.keys() | production.keys()
+                                          if allowed_edit(p, roots, "developer"))
+                # Framework metadata stays outside model documents. Only requested
+                # production blobs may later cross the reviewer room boundary.
+                reviewer = partial(review_dispatch, review_patch=patch, production_paths=production_paths)
             review = broker.call(stage, {**review_diff, "gradle_evidence":evidence,
                                          "change_id":change, "evidence_id":evidence_id},
-                                 obj(fields), models[stage], mode, report)
+                                 obj(fields), models[stage], mode, report, dispatch=reviewer)
             if (type(review["approved"]) is not bool or review["change_id"] != change
                     or review["evidence_id"] != evidence_id or review.get("commit") != review_diff.get("commit")):
                 raise WorkflowError("评审结论与候选提交或执行证据版本不符。")

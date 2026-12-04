@@ -24,15 +24,21 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
         from android_engine import WorkflowError as AndroidError, run_android
         public_review={}
         changed=set()
-        def deliver(*,role,model,docs,schema,mode):
+        def deliver(*,role,model,docs,schema,mode,review_patch=None,production_paths=None):
             delivered={k:v for k,v in docs.items() if k!="private_note"}
             delivered.update(contract=contract,standards=standards,role_contract=INSTRUCTIONS[role])
             if role=="developer" and "decision" in schema["required"]:
                 delivered["role_contract"]+=" 在 decision 中简述你选择的实现技术、依据的项目文件和调用关系。"
             if role=="developer" and "read_more" in schema["required"]:
                 delivered["role_contract"]+=" 需要补读源码时，按 source_selection 的说明使用 read_more。"
-            if role=="reviewer": delivered["requirement_sources"]=read(out/"sources.json")
-            answer=rooms.call(role,delivered,review_schema(contract,docs["change_id"],docs["evidence_id"],docs.get("commit")) if role=="reviewer" else schema)
+            if role=="reviewer":
+                from review_context import review_with_sources
+                delivered["requirement_sources"]=read(out/"sources.json")
+                verdict=review_schema(contract,docs["change_id"],docs["evidence_id"],docs.get("commit"))
+                answer=review_with_sources(rooms,delivered,verdict,repo=repo,base=base,patch=review_patch,
+                                           production_paths=production_paths,audit_path=out/"review-context.json")
+            else:
+                answer=rooms.call(role,delivered,schema)
             if role=="developer":
                 # Measure the actual documents sent across the role boundary.
                 # Public symbol projections are generated summaries, not file bodies.
@@ -67,7 +73,7 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
         with tempfile.TemporaryDirectory(prefix="workflow-android-config-") as tmp:
             path=Path(tmp)/"config.json";save(path,settings)
             result=run_android(contract["summary"],[v["check"] for v in contract["acceptance"]],path,out/"android",
-                               dispatch=dispatch,before_review=before_review)
+                               dispatch=dispatch,review_dispatch=dispatch,before_review=before_review)
     finally:
         sys.path.remove(str(ANDROID_MODULES))
     if result.get("status")!="passed":

@@ -95,6 +95,18 @@ class RulesTests(unittest.TestCase):
         save(self.out/"review.json",{"approved":True})
         with self.assertRaises(WorkflowError):apply_job(self.config,self.out)
 
+    def test_apply_verifies_source_review_receipt_and_supports_older_deliveries(self):
+        self.run_product()
+        audit = self.out / "review-context.json"
+        audit.write_bytes(audit.read_bytes() + b" ")
+        with self.assertRaisesRegex(WorkflowError, "公开交付材料已改变"):
+            apply_job(self.config, self.out)
+        report = read(self.out / "report.json")
+        del report["artifact_sha256"]["review-context.json"]
+        save(self.out / "report.json", report)
+        audit.unlink()
+        self.assertEqual(apply_job(self.config, self.out)["status"], "applied")
+
     def test_refused_review_retries_once_with_public_role_specific_feedback(self):
         calls={role:[] for role in ROLES}
         reviews=[]
@@ -156,7 +168,9 @@ class RulesTests(unittest.TestCase):
                                               candidate="passed",failed_before=True)])
         self.assertTrue(summary["diff"]["complete"])
         self.assertIn(test,summary["diff"]["text"])
-        for name in ("contract.json","sources.json","project.json","public-symbols.json","evidence.json","review.json","change.patch"):
+        self.assertEqual(summary["review_sources"]["binding"]["change_id"],report["change_id"])
+        self.assertEqual(summary["review_sources"]["requests"],[])
+        for name in ("contract.json","sources.json","project.json","public-symbols.json","evidence.json","review.json","review-context.json","change.patch"):
             with self.subTest(tampered=name):
                 path=self.out/name
                 original=path.read_bytes()

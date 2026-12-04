@@ -10,6 +10,7 @@ import tempfile
 from common import (HERE, ROLES, STR, BOOL, FILES, CONTRACT, DEV, TESTER, REVIEW, WorkflowError, base_of, blobs, canonical,
                     git, make_patch, materialize, read, safe_path, save, sha, text_files, within)
 from rooms import Rooms
+from review_context import review_with_sources
 from workspace import view
 from project import inspect_project, run_checks
 from policy import load_policy, enforce
@@ -262,6 +263,9 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
     evidence["workspace_before_review"]={"baseline_at_start":base,"observed_after_tests":actual_base,
                                          "workspace_type":workspace_type,"applied":False}
     evidence_id=sha(canonical(evidence));save(out/"evidence.json",evidence)
+    evidence_bytes=(out/"evidence.json").read_bytes()
+    if sha(canonical(json.loads(evidence_bytes)))!=evidence_id:
+        raise WorkflowError("本次测试证据在送审前已改变。")
     if before_review is not None and not gate:
         return dict(status="needs_changes", failed_stage="checks", evidence_passed=False, review_passed=False,
                     change_id=change_id, evidence_id=evidence_id, reason="实际测试未满足子任务提交门槛。")
@@ -269,12 +273,13 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
     review_diff=before_review(patch,merged) if before_review is not None else {"diff":patch.decode()}
     commit=review_diff.get("commit")
     rooms.stage="reviewer"
-    review=rooms.call("reviewer",{**shared,**review_diff,"role_contract":REVIEW_GUIDE,"test_evidence":evidence,"requirement_sources":read(out/"sources.json"),
-                                  "change_id":change_id,"evidence_id":evidence_id},review_schema(contract,change_id,evidence_id,commit))
+    review=review_with_sources(rooms,{**shared,**review_diff,"role_contract":REVIEW_GUIDE,"test_evidence":evidence,
+                                     "requirement_sources":read(out/"sources.json"),"change_id":change_id,"evidence_id":evidence_id},
+                               review_schema(contract,change_id,evidence_id,commit),repo=repo,base=base,patch=patch,
+                               production_paths=set(plan["production_files"])|set(production),audit_path=out/"review-context.json")
+    if (out/"change.patch").read_bytes()!=patch or (out/"evidence.json").read_bytes()!=evidence_bytes:
+        raise WorkflowError("本次补丁或测试证据在评审期间已改变。")
     approved=check_review(review,contract,change_id,evidence_id,commit);save(out/"review.json",review)
-    if commit is not None and (sha((out/"change.patch").read_bytes())!=sha(patch)
-                               or sha(canonical(read(out/"evidence.json")))!=evidence_id):
-        raise WorkflowError("子任务补丁或测试证据在评审期间已改变。")
     return dict(status="passed" if gate and approved else "needs_changes",change_id=change_id,evidence_id=evidence_id,
                 evidence_passed=gate,review_passed=approved,patch_sha256=sha(patch),changed_sources=sorted(production),
                 changed_tests=sorted(tests),postimages={p:sha(v[0]) for p,v in merged.items()},
@@ -334,9 +339,13 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None):
                         rooms.check(feedback)
                         for name in ("developer.patch","tester.patch","change.patch","evidence.json","review.json","baseline","candidate"):
                             (out/name).rename(first/name)
+                        prior_attempt={"status":"needs_changes","review":"attempts/01/review.json"}
+                        if (out/"review-context.json").exists():
+                            (out/"review-context.json").rename(first/"review-context.json")
+                            prior_attempt["review_context_sha256"]=sha((first/"review-context.json").read_bytes())
                         save(first/"decision.json",result)
                         result=run_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback)
-                        result["prior_attempt"]={"status":"needs_changes","review":"attempts/01/review.json"}
+                        result["prior_attempt"]=prior_attempt
                 if base_of(repo)!=report.get("commit",base):raise WorkflowError("项目基线在本次验收期间变化。")
                 report.update(result)
     except Exception as exc:
@@ -349,6 +358,7 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None):
     if rooms: report.update(model_calls=rooms.calls,isolation=rooms.audit)
     if report.get("status")=="passed":
         names=["contract.json","project.json","public-symbols.json","sources.json","standards.json","evidence.json","review.json","change.patch"]
+        if (out/"review-context.json").is_file(): names.append("review-context.json")
         if report["profile"]!="android": names.extend(["developer.patch","tester.patch"])
         report["artifact_sha256"]={name:sha((out/name).read_bytes()) for name in names}
     save(out/"report.json",report)

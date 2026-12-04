@@ -1,0 +1,38 @@
+diff --git a/reader/counts.py b/reader/counts.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..6de052f70bf717bdd4003fc4451b523bdb9d063a
+--- /dev/null
++++ b/reader/counts.py
+@@ -0,0 +1,5 @@
++def favorite_count(records, account):
++    return len({
++        row["item"] for row in records
++        if row["account"] == account and row["status"] == "saved"
++    })
+diff --git a/reader/home.py b/reader/home.py
+index ad19ec8b67acd3bdf7afe515a6c70520cdffd71d..7553b58ef3c3722ca3f06f997ec37495599f252b 100644
+--- a/reader/home.py
++++ b/reader/home.py
+@@ -1,6 +1,6 @@
++from .counts import favorite_count
++
++
+ def render_home(records, account):
+-    count = len({
+-        row["item"] for row in records
+-        if row["account"] == account and row["status"] == "saved"
+-    })
++    count = favorite_count(records, account)
+     return f"<h1>首页</h1><p>收藏数量：{count}</p>"
+diff --git a/reader/profile.py b/reader/profile.py
+index a1eabc8c7237bf84cf240d1e3980aea8f53d9869..45611996846ac91dfcbc46880f4b1f9d3735ad36 100644
+--- a/reader/profile.py
++++ b/reader/profile.py
+@@ -1,2 +1,6 @@
++from .counts import favorite_count
++
++
+ def render_profile(records, account):
+-    return "<h1>个人页</h1>"
++    count = favorite_count(records, account)
++    return f"<h1>个人页</h1><p>收藏数量：{count}</p>"
