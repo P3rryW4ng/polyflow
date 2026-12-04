@@ -39,4 +39,4 @@ python3 manage.py --state ../polyflow-state usage RUN_ID
 
 ## 深入使用
 
-[配置模型、私有岗位说明、分次提交与归档](docs/guide.md) · [真实工单全流程](examples/favorites-lifecycle/README.md) · [架构图](docs/architecture.md) · [近期目标](docs/roadmap.md)
+[配置模型、私有岗位说明、分次提交与归档](docs/guide.md) · [三条短需求的协调者对照](examples/brief-coordinators/README.md) · [真实工单全流程](examples/favorites-lifecycle/README.md) · [架构图](docs/architecture.md) · [近期目标](docs/roadmap.md)

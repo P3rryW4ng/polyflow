@@ -39,4 +39,4 @@ In one Favorites tab trial, direct Codex took **87.1 s and 106,002 tokens**. Pol
 
 ## More
 
-[Models, private instructions, subtasks and archival](docs/guide.en.md) · [A real job from request to archive](examples/favorites-lifecycle/README.md) · [Architecture diagram](docs/architecture.md) · [Roadmap](docs/roadmap.md)
+[Models, private instructions, subtasks and archival](docs/guide.en.md) · [Coordinator comparison on three short requests](examples/brief-coordinators/README.md) · [A real job from request to archive](examples/favorites-lifecycle/README.md) · [Architecture diagram](docs/architecture.md) · [Roadmap](docs/roadmap.md)
