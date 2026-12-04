@@ -7,6 +7,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import project
 import server
+import job_usage
 import subtask_flow
 import test_archive
 import test_workflow_rules
@@ -87,18 +88,37 @@ class SubtaskTests(test_archive.ArchiveFixture):
         request["config"] = server.load_config()
         save(self.job / "request.json", request)
 
+        rejected_once = False
         def role(backend, model, name, doc, schema):
+            nonlocal rejected_once
             if name == "coordinator" and "requirements" in schema["properties"]:
                 # The next job switches back while the first child is still extracting.
                 if not self.coordinated:
                     server.set_coordinator_strategy("classic-v1")
+                if not rejected_once:
+                    rejected_once = True
+                    return {"requirements":[]}, {"fixture":True}
                 evidence = [{"ref": source["segments"][0]["id"], "quote": source["segments"][0]["text"]}
                             for source in doc["requirement_sources"]]
                 return {"requirements": [{"statement": self.title, "evidence": evidence}]}, {"fixture": True}
             return self.role(backend, model, name, doc, schema)
 
-        with patch("providers.call_role", side_effect=role):
-            result = subtask_flow.run_subtasks(self.job, request["config"], self.title, self.documents, self.titles)
+        def measured_role(*args):
+            answer, receipt = role(*args)
+            return answer, {**receipt, "usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}
+
+        save(self.job / "status.json", {"state":"running", "run_id":self.run_id, "_meter":job_usage.initial()})
+        with patch("providers.call_role", side_effect=measured_role):
+            server.work(self.run_id)
+        result = server.status(self.run_id)["result"]
+        snapshot = server.get_usage(self.run_id)["usage"]
+        self.assertEqual((snapshot["total"]["calls"],snapshot["total"]["total_tokens"]),(11,132))
+        self.assertGreater(snapshot["elapsed_ms"],0)
+        self.assertEqual((snapshot["roles"]["coordinator"]["calls"],snapshot["total"]["rework_calls"]),(5,1))
+        self.assertEqual([call["step"] for call in snapshot["operations"]],[1]*6+[2]*5)
+        first_call = snapshot["operations"][0]
+        self.assertEqual((first_call["call_status"], first_call["status"]),("succeeded","contract_rejected"))
+        self.assertEqual((snapshot["total"]["validation_rejections"],snapshot["total"]["call_errors"]),(1,0))
         self.assertEqual(result["status"], "subtasks_passed", result)
         self.assertEqual(result["coordinator_strategy"], "extract-check-v1")
         first, second = result["steps"]
@@ -111,7 +131,7 @@ class SubtaskTests(test_archive.ArchiveFixture):
             self.assertEqual(step["coordinator_strategy"], "extract-check-v1")
             trace = read(self.out / step["artifact_dir"] / "report.json")["coordinator_run"]
             self.assertEqual((trace["strategy"], [stage["name"] for stage in trace["stages"]]),
-                             ("extract-check-v1", ["extract", "check_conflicts"]))
+                             ("extract-check-v1", (["extract"] if step is first else []) + ["extract","check_conflicts"]))
             self.assertEqual(step["commit"], step["review"]["commit"])
             self.assertEqual(step["tests"]["baseline"], "tests_failed")
             self.assertEqual(step["tests"]["candidate"], "passed")
@@ -120,7 +140,6 @@ class SubtaskTests(test_archive.ArchiveFixture):
         self.assertEqual(final["executed"], 6)
         self.assertEqual(self.run_batch(), result)
         self.assertEqual(len(self.reviewed), 2)
-        save(self.job / "status.json", {"state": "finished", "run_id": self.run_id, "result": result})
         with self.assertRaises(ValueError):
             self.archive(self.base)
         git(self.repo, "merge", "--ff-only", result["branch"])
@@ -133,6 +152,7 @@ class SubtaskTests(test_archive.ArchiveFixture):
         preview = self.archive(second["commit"])
         self.assertIn("artifacts/regression/suite/unittest.json", preview["files"])
         self.assertEqual(self.archive(second["commit"], True)["state"], "archived")
+        self.assertEqual(server.get_usage(self.run_id)["usage"], {k:v for k,v in snapshot.items() if k != "operations"})
         self.assertEqual(server.status(self.run_id)["coordinator_strategy"], "extract-check-v1")
         self.assertEqual(server.start_job(self.title, self.documents, self.request_id, self.titles)["run_id"], self.run_id)
         self.assertEqual(self.rev(result["branch"]), second["commit"])

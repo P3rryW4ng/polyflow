@@ -235,14 +235,14 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
                 reason=review["reason"] if not approved else ("" if gate else "实际测试未满足验收门槛。"))
 
 
-def run_job(config,title,files,out,*,checkpoint=None,source_docs=None):
+def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None):
     out=Path(out).resolve()
     if out.exists() and any(out.iterdir()):raise WorkflowError("作业目录需为空。")
     out.mkdir(parents=True,exist_ok=True)
     report={"status":"blocked"}; stage="inspect"; rooms=None
     try:
         folder=Path(config["workspace"]).expanduser().resolve(strict=True)
-        rooms=Rooms(folder,config["roles"],config.get("private_root"))
+        rooms=Rooms(folder,config["roles"],config.get("private_root"),meter=meter)
         with view(folder) as (repo,base,workspace_type):
             before_review=partial(checkpoint_review,repo,base,checkpoint,report) if checkpoint is not None else None
             plan=inspect_project(repo,base)
@@ -295,6 +295,7 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None):
                             (out/"review-context.json").rename(first/"review-context.json")
                             prior_attempt["review_context_sha256"]=sha((first/"review-context.json").read_bytes())
                         save(first/"decision.json",result)
+                        rooms.review_rework=True
                         result=run_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback)
                         result["prior_attempt"]=prior_attempt
                 if base_of(repo)!=report.get("commit",base):raise WorkflowError("项目基线在本次验收期间变化。")

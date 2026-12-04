@@ -16,6 +16,7 @@ if __name__ == "__main__":
     # The -I stdio server and its workers import from this installation.
     sys.path.insert(0, str(HERE))
 from common import project_binding as binding
+import job_usage
 from coordinator_strategy import DEFAULT_STRATEGY, STRATEGIES, configured_strategy, describe_strategy, resolve_strategy
 
 DEFAULT_STATE = HERE / "local-state"
@@ -48,8 +49,9 @@ TOOLS = [
           "subtasks":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":True,
                       "items":{"type":"string","minLength":1,"maxLength":2000}},
           "request_id":{"type":"string","minLength":1,"maxLength":128}},[]),
-    tool("status","查看本次派单状态与公开产物。step 可读取某笔子任务提交的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
+    tool("status","查看本次派单状态、岗位用量与公开产物。step 可读取某笔子任务提交的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
+    tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
     tool("apply_change","用户明确确认写回指定作业后调用；只接受已验收通过的版本。",
          dict(RID,confirmed={"type":"boolean","const":True}),["run_id","confirmed"]),
     tool("create_worktree","需要临时 Git 工作树时，为指定作业创建并登记；同一用途重试沿用 key。返回独立的工作树路径。",
@@ -205,7 +207,7 @@ def start_job(title="",files=None,request_id=None,subtasks=None):
     submitted = {"title":title, "files":files}
     if subtasks is not None:
         submitted["subtasks"]=subtasks
-    initial = {"state":"running","run_id":run_id}
+    initial = {"state":"running","run_id":run_id,"_meter":job_usage.initial()}
     if job.parent.resolve()!=job.parent:
         raise ValueError("作业目录路径含有符号链接。")
     job.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -238,6 +240,7 @@ def start_job(title="",files=None,request_id=None,subtasks=None):
                        pass_fds=(active.fileno(),),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL,start_new_session=True)
             except OSError:
+                initial["_meter"]["elapsed_ms"]=(time.monotonic_ns()-initial["_meter"]["started_ns"])//1_000_000
                 save_json(job/"status.json",{**initial,"state":"failed","error":"未能启动后台进程。"})
     return status(run_id)
 
@@ -276,7 +279,7 @@ def delivery_summary(folder,report):
     return delivery
 
 
-def _live_status(job, config, request=None):
+def _live_status(job, config, request=None, *, usage_only=False):
     if request is None:
         if not (job/"request.json").is_file():
             raise ValueError("当前状态目录中没有这个任务。")
@@ -295,7 +298,12 @@ def _live_status(job, config, request=None):
                 if res["state"]=="running":
                     res={**res,"state":"failed","error":"后台进程在交付结果前终止。"}
                     save_json(job/"status.json",res)
-    response={**res, "coordinator_strategy":configured_strategy(request["config"]),
+    usage = job_usage.summary(res, details=usage_only)
+    if usage_only:
+        return {"run_id":job.name, "state":res["state"], "outcome":job_usage.outcome(res),
+                "problem":job_usage.problem(res, usage.get("operations",())), "usage":usage}
+    res.pop("_meter", None)
+    response={**res, "usage":usage, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
     report=res.get("result",{})
     if request.get("subtasks") and res["state"] in {"running","failed"}:
@@ -337,23 +345,41 @@ def status(run_id,wait_seconds=0,step=None):
         time.sleep(min(0.2,max(0,limit-time.monotonic())))
 
 
+def get_usage(run_id):
+    from archive_job import archive_index, job_lock
+    job=job_dir(run_id)
+    config=load_config()
+    with job_lock(job):
+        index=archive_index(job,config)
+        if index is not None:
+            return {"run_id":run_id, "state":index["state"], "usage":index.get("usage",dict(job_usage.UNAVAILABLE))}
+        return _live_status(job,config,usage_only=True)
+
+
 def work(run_id):
     job=job_dir(run_id)
     req=read_json(job/"request.json")
+    path=job/"status.json"
+    running=read_json(path) if path.exists() else {}
+    raw=running.get("_meter")
+    meter=job_usage.JobMeter(raw,lambda: save_json(path,running)) if raw is not None else None
     try:
         if binding(req["config"])!=binding(load_config()):
             raise ValueError("工作区设置在派单后改变。")
         req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
         if "subtasks" in req:
             from subtask_flow import run_subtasks
-            result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"])
+            result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"],meter=meter)
         else:
             from workflow import run_job
-            result=run_job(req["config"],req["title"],req["files"],job/"artifacts")
+            result=run_job(req["config"],req["title"],req["files"],job/"artifacts",meter=meter)
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
-    save_json(job/"status.json",{**final,"run_id":run_id})
+    if meter is not None:
+        meter.finish()
+        final["_meter"]=raw
+    save_json(path,{**final,"run_id":run_id})
 
 
 def apply_change(run_id,confirmed):
@@ -398,7 +424,7 @@ def create_worktree(run_id,key):
 
 
 HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,get_coordinator_strategy,
-                                     set_coordinator_strategy,start_job,status,apply_change,create_worktree,archive_job)}
+                                     set_coordinator_strategy,start_job,status,get_usage,apply_change,create_worktree,archive_job)}
 
 
 def dispatch(message):

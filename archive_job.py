@@ -106,9 +106,10 @@ def _record(job, config):
 
 
 def _summary(record):
+    from job_usage import UNAVAILABLE
     keys = ("run_id", "workspace_id", "release_commit", "file_count", "byte_count", "worktree_count")
     return {**{key: record[key] for key in keys if key in record}, "state": record["phase"],
-            "coordinator_strategy": configured_strategy(record)}
+            "coordinator_strategy": configured_strategy(record), "usage":record.get("usage",dict(UNAVAILABLE))}
 
 
 def archive_index(job, config):
@@ -525,6 +526,10 @@ def archive(job, config, release, confirmed=False):
                   "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields}
         if "coordinator_strategy" in request["config"]:
             record["coordinator_strategy"] = configured_strategy(request["config"])
+        from job_usage import summary
+        metered = summary(_json(job / "status.json"))
+        if metered["availability"] == "recorded":
+            record["usage"] = metered
         _check_stage(job, canonical(record) + b"\n")
         if not confirmed:
             return {**_summary(record), "state": "archive_preview", "files": files, **preview}

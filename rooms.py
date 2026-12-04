@@ -30,8 +30,10 @@ def require_shared_path(path, private):
 
 
 class Rooms:
-    def __init__(self, repo, role_map, private_root=None):
+    def __init__(self, repo, role_map, private_root=None, *, meter=None):
         self.role_map=role_map
+        self.meter=meter
+        self.review_rework=False
         self.calls=[]
         self.notes={}
         repo = Path(repo).resolve(strict=True)
@@ -74,14 +76,30 @@ class Rooms:
         backend=self.role_map[role]["backend"]; model=self.role_map[role]["model"]
         attempt={"role":role,"backend":backend,"requested_model":model,"inputs":sorted(payload),"foreign_markers":0}
         self.calls.append(attempt)
-        result,receipt=call_role(backend,model,role,payload,schema)
-        self.check([result,receipt])
-        required = set(schema["required"])
-        if role == "reviewer" and "read_more" in required and isinstance(result, dict) and set(result) == required - {"read_more"}:
-            direct = {**result, "read_more": []}
-            if check_shape(schema, direct):
-                result = direct
-        if not isinstance(result,dict) or set(result)!=required:
-            raise WorkflowError("角色交付字段与约定不一致。")
-        attempt["receipt"]=receipt
+        rework = None
+        if self.review_rework:
+            rework = "review_rework"
+        elif role == "coordinator" and "format_feedback" in docs:
+            rework = "contract_retry"
+        row = self.meter.begin(role, rework) if self.meter is not None else None
+        receipt = None
+        try:
+            result,receipt=call_role(backend,model,role,payload,schema)
+            self.check([result,receipt])
+            required = set(schema["required"])
+            if role == "reviewer" and "read_more" in required and isinstance(result, dict) and set(result) == required - {"read_more"}:
+                direct = {**result, "read_more": []}
+                if check_shape(schema, direct):
+                    result = direct
+            if not isinstance(result,dict) or set(result)!=required:
+                raise WorkflowError("角色交付字段与约定不一致。")
+            attempt["receipt"]=receipt
+        except Exception as exc:
+            if self.meter is not None:
+                usage = receipt.get("usage") if receipt is not None else getattr(exc, "usage", None)
+                invalid = receipt is not None or getattr(exc, "kind", None) == "invalid_delivery"
+                self.meter.end(row, usage, "invalid_delivery" if invalid else "provider_error")
+            raise
+        if self.meter is not None:
+            self.meter.end(row, receipt.get("usage"), "succeeded")
         return result

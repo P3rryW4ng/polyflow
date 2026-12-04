@@ -37,7 +37,7 @@ class CoordinatorStrategyTests(unittest.TestCase):
         trace = {}
         def model(backend, selected, role, docs, schema):
             sent.append((deepcopy(docs), deepcopy(schema)))
-            self.assertEqual((backend, selected, role), ("codex", "unit-model", "coordinator"))
+            self.assertEqual((backend, selected, role), ("codex", self.roles["coordinator"]["model"], "coordinator"))
             self.assertEqual(docs["private_note"], self.rooms.read_note("coordinator", "coordinator"))
             self.rooms.check(docs, allow="coordinator")
             return deepcopy(answers[len(sent)-1]), {"role": role, "model": selected, "thread_id": str(len(sent))}
@@ -90,6 +90,54 @@ class CoordinatorStrategyTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkflowError, "未知协调者实现"):
             self.prepare([], strategy="unknown")
         self.assertEqual(describe_strategy("extract-check-v1")["stages"], ["extract", "check_conflicts"])
+
+    def test_single_source_contract_requires_a_nonempty_ref_on_every_returned_row(self):
+        self.docs = self.docs[:1]
+        final = deepcopy(self.final)
+        final["questions"] = []
+        invalid = deepcopy(final)
+        invalid["acceptance"][0]["refs"] = []
+        result, trace, sent = self.prepare([{"requirements": self.extraction["requirements"][:1]}, invalid, final],
+                                           strategy="extract-check-v1")
+        self.assertEqual(result, final)
+        for field in ("acceptance", "terms", "bindings"):
+            refs = sent[1][1]["properties"][field]["items"]["properties"]["refs"]
+            self.assertEqual((refs["minItems"], refs["items"]["enum"]), (1, ["chat"]))
+        self.assertEqual(trace["stages"][1]["issue"], "invalid_source_ref")
+        feedback = sent[2][0]["format_feedback"]
+        self.assertIn("acceptance[0].refs", feedback)
+        self.assertIn("非空", feedback)
+        self.assertIn("chat", feedback)
+        self.roles["coordinator"]["model"] = "ft:custom"
+        _, _, calls = self.prepare([invalid, final])
+        schema = calls[0][1]
+        self.assertNotIn("minItems", schema["properties"]["acceptance"]["items"]["properties"]["refs"])
+        self.assertIn("acceptance[0].refs", calls[1][0]["format_feedback"])
+
+    def test_large_source_errors_name_the_row_with_bounded_public_examples(self):
+        self.docs = [{"name":"主窗口", "segments":[{"id":f"segment-{n:03}", "text":"收藏"} for n in range(130)]}]
+        invalid = deepcopy(self.final)
+        invalid["questions"] = []
+        invalid["acceptance"][0]["refs"] = ["secret reply that must not be echoed"]
+        final = deepcopy(invalid)
+        final["acceptance"][0]["refs"] = ["segment-129"]
+        result, trace, sent = self.prepare([invalid, final])
+        self.assertEqual(result, final)
+        refs = sent[0][1]["properties"]["acceptance"]["items"]["properties"]["refs"]
+        self.assertEqual((refs["minItems"], refs["items"]), (1, {"type":"string"}))
+        feedback = sent[1][0]["format_feedback"]
+        self.assertIn("acceptance[0].refs", feedback)
+        self.assertIn("第 1 项", feedback)
+        self.assertIn("segment-000", feedback)
+        self.assertNotIn("secret reply", feedback)
+        self.assertLess(len(feedback), 400)
+        self.assertEqual(trace["stages"][0]["issue"], "invalid_source_ref")
+
+    def test_no_source_never_dispatches_an_unsatisfiable_schema(self):
+        self.docs = [{"name":"主窗口", "segments":[]}]
+        with patch("providers.call_role") as model, self.assertRaisesRegex(WorkflowError, "原文片段"):
+            prepare_contract(self.rooms, self.docs, self.standards, self.plan, [], strategy="extract-check-v1")
+        model.assert_not_called()
 
     def test_conflicting_main_window_and_attachment_both_must_reach_second_stage(self):
         for keep, missing in ((1, "主窗口"), (0, "design.md")):

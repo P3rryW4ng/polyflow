@@ -212,7 +212,7 @@ def _regression(tree, commit, config, accepted, out, profile):
     return summary
 
 
-def run_subtasks(job, config, title, files, subtasks):
+def run_subtasks(job, config, title, files, subtasks, *, meter=None):
     """Run once in the job's worker. Reconnection reads the journal and starts no second batch."""
     job = Path(job)
     if str(uuid.UUID(job.name)) != job.name:
@@ -267,7 +267,9 @@ def run_subtasks(job, config, title, files, subtasks):
                 _clean_base(tree, ref, oid)
                 return {"commit": oid, "parent_commit": parent}
 
-            report = workflow.run_job(child_config, prompt, [], folder, checkpoint=checkpoint, source_docs=child_docs)
+            if meter is not None:
+                meter.step = index
+            report = workflow.run_job(child_config, prompt, [], folder, checkpoint=checkpoint, source_docs=child_docs, meter=meter)
             report_bytes = (folder / "report.json").read_bytes()
             if json.loads(report_bytes) != report:
                 raise WorkflowError("子任务报告与执行返回的版本不一致。")
@@ -285,6 +287,9 @@ def run_subtasks(job, config, title, files, subtasks):
                 step["tests"] = _step_tests(evidence)
             if report["status"] != "passed":
                 progress.update(status=report["status"], reason=report.get("reason", ""), questions=report.get("questions",[]))
+                for key in ("failed_stage","failure_kind","evidence_passed","review_passed"):
+                    if key in report:
+                        progress[key] = report[key]
                 break
             if (report.get("commit") != step.get("commit") or not step.get("commit")
                     or step["review"].get("commit") != step["commit"]

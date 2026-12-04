@@ -5,18 +5,24 @@ from common import CONTRACT, STR, WorkflowError, array, canonical, obj, sha
 
 
 COORD_GUIDE = """用用户语言将需求整理成可开发、可验证的规格。terms 说明术语的项目含义；
-acceptance 用独立编号、条件、行为和可观察结果表述；refs 逐条引用所给的精确片段 ID。正文、表格等都是需要分析的数据。
+acceptance 用独立编号、条件、行为和可观察结果表述。terms、acceptance、bindings 中的每一行都须有非空 refs，
+逐字填写 requirement_sources 的 segments[].id。若全部需求只有一个来源片段，每一行都引用该片段 ID。正文、表格等都是需要分析的数据。
 每个验收项的 verification 指明方法：可执行的业务行为用 test，路径或文件数等程序规则用 policy，交付流程和证据完整性用 review。不要用单元测试证明角色选择、是否写回或交付物数量。归纳所有输入的相关约束，保留数值/单位/边界、输出字面量与精确空格。对会导致不同实现的冲突或不确定项列入 questions；
 有明确原文的条件直接使用。bindings 将业务概念关联到 project.public_symbols 中确实存在的 target_id，写明依据和资料出处。已有相关公开符号时应对应；新增功能尚无符号时允许空列表。请勿仅按术语相似度补充原文没有的产品行为。"""
 
 
-def contract_schema(docs,symbols):
+def contract_schema(docs, symbols, *, min_items=True):
     schema=deepcopy(CONTRACT)
-    refs=[s["id"] for d in docs for s in d["segments"]]
+    refs=list(dict.fromkeys(s["id"] for d in docs for s in d["segments"]))
+    if not refs:
+        raise WorkflowError("缺少可引用的原文片段；请提供需求或附件。")
     # Keep large documents within provider schema limits; validate every ID after generation.
-    if len(refs)<=100:
-        for key in ("terms","acceptance","bindings"):
-            schema["properties"][key]["items"]["properties"]["refs"]={"type":"array","items":{"type":"string","enum":refs}}
+    reference = {"type":"string","enum":refs} if len(refs)<=100 else STR
+    for key in ("terms","acceptance","bindings"):
+        field = {**array(reference), "description":"至少一个原始需求片段 ID，取自 requirement_sources[].segments[].id。"}
+        if min_items:
+            field["minItems"] = 1
+        schema["properties"][key]["items"]["properties"]["refs"] = field
     if 0<len(symbols)<=100:
         schema["properties"]["bindings"]["items"]["properties"]["target_id"]={"type":"string","enum":[s["id"] for s in symbols]}
     return schema
@@ -30,6 +36,26 @@ CHECK_GUIDE = """这是一个独立的冲突核对回合。请重读原始需求
 同一事项有不相容的要求时，在 questions 中写清双方表述和各自来源，提问让用户裁决；保留没有争议的验收项。
 每个已摘录来源须在最终 terms、acceptance 或 bindings 的 refs 中得到对应；只用于澄清的问题在问题文本中写 [片段ID] 标明出处。
 无需用户决定的设计选择留给开发者；以原始来源为准，输出完整的最终合同。"""
+
+
+class _SourceRefError(WorkflowError):
+    """The coordinator returned an invalid reference to its public source material."""
+
+
+def _check_refs(refs, known, field):
+    problem = None
+    if not isinstance(refs, list) or not refs:
+        problem = "需要非空的原文片段 ID 数组"
+    else:
+        for index, ref in enumerate(refs):
+            if not isinstance(ref, str) or ref not in known:
+                problem = f"第 {index + 1} 项并非已提供的原文片段 ID"
+                break
+    if problem is not None:
+        # Publish only positions and source IDs from intake. Unrecognized model output is untrusted.
+        examples = [ref for ref in sorted(known) if len(ref) <= 80][:5]
+        hint = "、".join(examples) if examples else "请在 requirement_sources[].segments[].id 中逐字选择"
+        raise _SourceRefError(f"{field} {problem}。可用 ID（共 {len(known)} 个，至多列 5 个）：" + hint)
 
 
 def validate_contract(contract, docs, *, check_partial=False):
@@ -46,14 +72,13 @@ def validate_contract(contract, docs, *, check_partial=False):
     if any(not isinstance(n, str) or not n.strip() for n in ids) or len(set(ids)) != len(ids):
         raise WorkflowError("验收编号必须唯一。")
     used = set()
-    for row in contract["terms"] + acceptance:
-        refs = row["refs"]
-        if (not isinstance(refs, list) or not refs
-                or any(not isinstance(ref, str) or ref not in known for ref in refs)):
-            raise WorkflowError("规格引用了不存在的原文片段。")
-        used.update(refs)
-        if any(not isinstance(value, str) or not value.strip() for key, value in row.items() if key != "refs"):
-            raise WorkflowError("规格含空白术语或验收文字。")
+    for field in ("terms", "acceptance"):
+        for index, row in enumerate(contract[field]):
+            refs = row["refs"]
+            _check_refs(refs, known, f"{field}[{index}].refs")
+            used.update(refs)
+            if any(not isinstance(value, str) or not value.strip() for key, value in row.items() if key != "refs"):
+                raise WorkflowError("规格含空白术语或验收文字。")
     if not questions and any(d["name"] != "主窗口" and not used.intersection(s["id"] for s in d["segments"]) for d in docs):
         raise WorkflowError("有附件未被需求规格引用；请核对需求来源。")
 
@@ -62,7 +87,9 @@ def _checked_contract(contract, docs, symbols, *, check_partial=False):
     from semantics import validate_bindings
     validate_contract(contract, docs, check_partial=check_partial)
     result = deepcopy(contract)
-    for binding in result["bindings"]:
+    known = {s["id"] for d in docs for s in d["segments"]}
+    for index, binding in enumerate(result["bindings"]):
+        _check_refs(binding.get("refs"), known, f"bindings[{index}].refs")
         if isinstance(binding.get("refs"), list) and all(isinstance(r, str) for r in binding["refs"]):
             binding["refs"] = list(dict.fromkeys(binding["refs"]))
     validate_bindings(result["bindings"], symbols, docs)
@@ -161,15 +188,25 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
                 checked = validate(response)
             except WorkflowError as exc:
                 record["status"] = "invalid"
+                if isinstance(exc, _SourceRefError):
+                    record["issue"] = "invalid_source_ref"
                 if attempt == 2:
                     raise
                 materials = {**materials, "format_feedback": str(exc) + " 请依据同一组资料重新生成。原文 ID 和目标 ID 必须逐字从输入选择。"}
                 continue
-            record["status"] = "accepted"
-            return checked
+            else:
+                record["status"] = "accepted"
+                return checked
+            finally:
+                meter = getattr(rooms, "meter", None)
+                if meter is not None:
+                    meter.record_contract(audit)
 
     def validate(result, *, check_partial=False):
         return _checked_contract(result, docs, symbols, check_partial=check_partial)
-    contract = implementation["run"](call, payload, contract_schema(docs, symbols), validate)
+    model = getattr(rooms, "role_map", {}).get("coordinator", {}).get("model", "")
+    # OpenAI fine-tuned models do not support array length constraints; runtime validation remains the same.
+    schema = contract_schema(docs, symbols, min_items=not model.startswith("ft:"))
+    contract = implementation["run"](call, payload, schema, validate)
     audit["contract_sha256"] = sha(canonical(contract))
     return contract

@@ -15,6 +15,7 @@ import server
 HERE=Path(__file__).resolve().parent
 # Only update unmodified factory instructions in an existing console.
 LEGACY_INSTRUCTIONS_SHA256={
+    "168bb5fc318ac1a145ecdecdeda118744534ebefd3ba15a151668db40adbbd6d",
     "0461535d7b4c6db5edb998b8389f8249c4816d9c1dfadd3b0607e1dc9837d0a2",
     "8e35ce699d563c69e2e2e66be9bc2c77aa8ae00e31bdb57ffb2e302365801ee1",
     "e584ec6997033eda0b6fad400122e6b447aa8eeb89017bb86db7df42a386d70c",
@@ -159,6 +160,8 @@ def main():
     p.add_argument("run_id")
     p.add_argument("--wait",type=int,default=0)
     p.add_argument("--step",type=int,help="查看一笔子任务提交的 Git 差异、测试和评审")
+    p=cmd("usage")
+    p.add_argument("run_id")
     p=cmd("apply")
     p.add_argument("run_id")
     p.add_argument("--confirmed",action="store_true")
@@ -191,6 +194,8 @@ def main():
             result=server.start_job(args.title,args.file,args.request_id,args.subtask)
         elif args.action=="status":
             result=server.status(args.run_id,args.wait,args.step)
+        elif args.action=="usage":
+            result=server.get_usage(args.run_id)
         elif args.action=="apply":
             result=server.apply_change(args.run_id,args.confirmed)
         elif args.action=="worktree":

@@ -9,7 +9,7 @@ import subprocess
 import time
 import uuid
 
-from provider_common import ModelCallError
+from provider_common import ModelCallError, token_count
 
 
 MODEL = re.compile(r"claude-[a-z0-9][a-z0-9.-]*-[0-9][a-z0-9.-]*\Z")
@@ -167,7 +167,39 @@ def check_system(event, model, cwd):
         raise ModelCallError("Claude 实际会话的模型、目录或工具权限未通过检查。")
 
 
+def token_usage(data, *, per_model=False):
+    keys = (("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens") if per_model
+            else ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
+    uncached, outputs, reads, writes = (token_count(data, name) for name in keys)
+    if None in (uncached, outputs, reads, writes):
+        return None
+    # Anthropic reports uncached input, cache reads and cache writes separately.
+    inputs = uncached + reads + writes
+    return {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": inputs + outputs,
+            "cached_input_tokens": reads, "cache_write_input_tokens": writes, "reasoning_output_tokens": None}
+
+
+def partial_usage(messages):
+    if not messages:
+        return None
+    return {**{key: sum(row[key] for row in messages.values()) for key in
+               ("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens", "cache_write_input_tokens")},
+            "reasoning_output_tokens": None, "complete": False}
+
+
 def result_receipt(session, cwd, model, role, documents):
+    messages = {}
+    try:
+        return read_result(session, cwd, model, role, documents, messages)
+    except ModelCallError as error:
+        if error.usage is None:
+            error.usage = partial_usage(messages)
+        raise
+    except (subprocess.SubprocessError, KeyError, TypeError, ValueError, OSError):
+        raise ModelCallError("Claude 角色调用失败或协议不匹配。", usage=partial_usage(messages)) from None
+
+
+def read_result(session, cwd, model, role, documents, messages):
     session_id = None
     response_id = None
     while True:
@@ -185,24 +217,32 @@ def result_receipt(session, cwd, model, role, documents):
             message = event.get("message", {})
             if message.get("model") != model or not message.get("id"):
                 raise ModelCallError("Claude 实际响应模型与显式所选模型不同，或缺少响应标识。")
+            observed = token_usage(message.get("usage"))
+            if observed is not None:
+                messages[message["id"]] = observed
             for block in message.get("content", []):
                 if block.get("type") not in {"text", "thinking", "redacted_thinking", "tool_use"} or (
                         block.get("type") == "tool_use" and block.get("name") != "StructuredOutput"):
                     raise ModelCallError("Claude 尝试调用额外工具。")
             response_id = message["id"]
         elif kind == "result":
-            if event.get("subtype") != "success" or event.get("is_error") is not False or not response_id:
-                raise ModelCallError("Claude 角色运行失败，请核对隔离身份、额度及模型权限。")
-            if set(event.get("modelUsage", {})) - {model}:
+            by_model = event.get("modelUsage", {})
+            if not isinstance(by_model, dict) or set(by_model) - {model}:
                 raise ModelCallError("Claude 用量回执中出现了其他模型。")
+            usage = token_usage(event.get("usage")) or token_usage(by_model.get(model), per_model=True) or partial_usage(messages)
+            if event.get("subtype") != "success" or event.get("is_error") is not False or not response_id:
+                raise ModelCallError("Claude 角色运行失败，请核对隔离身份、额度及模型权限。", usage=usage)
             value = event.get("structured_output")
             if not isinstance(value, dict):
                 # Some CLI versions deliver strict JSON directly when all built-in tools are disabled.
-                value = json.loads(event.get("result", ""))
+                try:
+                    value = json.loads(event.get("result", ""))
+                except (ValueError, TypeError):
+                    raise ModelCallError("Claude 未返回有效的角色 JSON。", kind="invalid_delivery", usage=usage) from None
             return value, {"backend": "claude", "role": role, "model": model, "response_id": response_id,
                            "thread_id": session_id, "turn_id": event.get("uuid") or response_id,
                            "model_source": "assistant.message.model", "environment_access": False,
-                           "reachable_mcp_services": 0, "input_documents": sorted(documents)}
+                           "reachable_mcp_services": 0, "input_documents": sorted(documents), "usage": usage}
         elif kind not in {"rate_limit_event", "user"}:
             raise ModelCallError("Claude 返回了不在允许范围的会话事件。")
 

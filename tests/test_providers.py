@@ -41,6 +41,33 @@ class ClaudeControl:
 
 
 class ProvidersTests(unittest.TestCase):
+    def test_codex_counts_the_latest_attested_thread_snapshot_once(self):
+        session = codex.Session.__new__(codex.Session)
+        session.deadline = time.monotonic() + 5
+        session.events = Mock()
+        session.thread_id = "thread"
+        session.turn_id = session.finished = session.usage = session.usage_turn_id = None
+
+        def snapshot(turn, tokens):
+            session.events.get.return_value = {"method": "thread/tokenUsage/updated", "params": {
+                "threadId": "thread", "turnId": turn, "tokenUsage": {"total": tokens, "last": {"totalTokens": 3}}}}
+            session.next()
+
+        raw = {"inputTokens": 90, "outputTokens": 10, "totalTokens": 100,
+               "cachedInputTokens": 70, "cacheWriteInputTokens": 5, "reasoningOutputTokens": 2}
+        snapshot("first", raw)
+        self.assertIsNone(session.observed_usage())  # an event can precede the turn/start reply
+        session.turn_id = "first"
+        self.assertFalse(session.observed_usage()["complete"])
+        snapshot("first", dict(raw, inputTokens=93, totalTokens=103))
+        snapshot("another", raw)
+        session.finished = {"id": "first", "status": "completed"}
+        self.assertEqual(session.observed_usage(), {"input_tokens": 93, "output_tokens": 10, "total_tokens": 103,
+                         "cached_input_tokens": 70, "cache_write_input_tokens": 5, "reasoning_output_tokens": 2})
+        for invalid in ({"totalTokens": 0}, dict(raw, totalTokens=True), dict(raw, inputTokens=-1)):
+            snapshot("first", invalid)
+            self.assertIsNone(session.observed_usage())
+
     def test_unavailable_codex_event_reports_only_a_known_category(self):
         session = codex.Session.__new__(codex.Session)
         session.deadline = time.monotonic() + 5
@@ -110,6 +137,32 @@ class ProvidersTests(unittest.TestCase):
             self.assertEqual(receipt["response_id"], "msg_1")
             self.assertEqual(receipt["reachable_mcp_services"], 0)
             self.assertNotIn("public rules", repr(receipt))
+            self.assertIsNone(receipt["usage"])
+            raw = {"input_tokens": 10, "cache_creation_input_tokens": 4, "cache_read_input_tokens": 20,
+                   "output_tokens": 8, "unknown_vendor_string": "private fields"}
+            per_model = {ID: {"inputTokens": 10, "cacheCreationInputTokens": 4, "cacheReadInputTokens": 20,
+                              "outputTokens": 8}}
+            expected = {"input_tokens": 34, "cached_input_tokens": 20, "cache_write_input_tokens": 4,
+                        "output_tokens": 8, "total_tokens": 42, "reasoning_output_tokens": None}
+            piece = dict(reply, message={**reply["message"], "usage": raw})
+            for end in (dict(result, usage=raw, modelUsage=per_model), dict(result, modelUsage=per_model)):
+                stream.receive.side_effect = [init, piece, piece, end]
+                _, collected = claude.result_receipt(stream, cwd, ID, "reviewer", DOCS)
+                self.assertEqual(collected["usage"], expected)
+            stream.receive.side_effect = [init, dict(result, usage=raw, subtype="error", is_error=True)]
+            with self.assertRaises(ModelCallError) as failed:
+                claude.result_receipt(stream, cwd, ID, "reviewer", DOCS)
+            self.assertEqual(failed.exception.usage, expected)
+            self.assertEqual(failed.exception.kind, "provider_error")
+            stream.receive.side_effect = [init, piece, dict(result, usage=raw, structured_output=None, result="{")]
+            with self.assertRaises(ModelCallError) as invalid:
+                claude.result_receipt(stream, cwd, ID, "reviewer", DOCS)
+            self.assertEqual(invalid.exception.kind, "invalid_delivery")
+            self.assertEqual(invalid.exception.usage, expected)
+            stream.receive.side_effect = [init, piece, piece, ModelCallError("disconnected")]
+            with self.assertRaises(ModelCallError) as partial:
+                claude.result_receipt(stream, cwd, ID, "reviewer", DOCS)
+            self.assertEqual(partial.exception.usage, {**expected, "complete": False})
             for events in ([dict(init, tools=["Bash"])], [init, dict(reply, session_id="foreign")],
                            [init, dict(reply, message={"model": "other", "id": "msg_1"})],
                            [init, reply, dict(result, modelUsage={"other": {}})]):
@@ -124,9 +177,11 @@ class ProvidersTests(unittest.TestCase):
                 result, _ = providers.call_role("codex", "example", role, {"private_note": "one"}, SCHEMA)
                 self.assertEqual(result["checks"], [False])
         with patch.object(providers, "binary", return_value="/fake/codex"), patch.object(
-                providers.codex, "execute", return_value=({"checks": ["true"]}, {})):
-            with self.assertRaisesRegex(ModelCallError, "类型"):
+                providers.codex, "execute", return_value=({"checks": ["true"]}, {"usage": {"total_tokens": 5}})):
+            with self.assertRaisesRegex(ModelCallError, "类型") as rejected:
                 providers.call_role("codex", "example", "developer", DOCS, SCHEMA)
+            self.assertEqual(rejected.exception.usage, {"total_tokens": 5})
+            self.assertEqual(rejected.exception.kind, "invalid_delivery")
 
     def test_absent_or_unavailable_provider_is_not_guessed(self):
         with patch.object(providers, "binary", return_value=None):

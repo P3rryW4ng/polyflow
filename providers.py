@@ -115,7 +115,8 @@ def call_role(backend, model, role, documents, schema):
             else:
                 result, receipt = claude.execute(path, cwd, model, role, documents, schema, instructions)
         if not check_shape(schema, result):
-            raise ModelCallError("模型实际交付字段和类型与角色 schema 不符。")
+            raise ModelCallError("模型实际交付字段和类型与角色 schema 不符。",
+                                 kind="invalid_delivery", usage=receipt.get("usage"))
         return result, receipt
     except (subprocess.SubprocessError, KeyError, TypeError, ValueError, OSError):
         raise ModelCallError("所选模型调用失败或协议不匹配，请核对后端版本与隔离身份。") from None

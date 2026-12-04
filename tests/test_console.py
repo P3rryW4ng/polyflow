@@ -34,17 +34,17 @@ class TestConsole(unittest.TestCase):
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
         for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py",
-                  "coordinator_strategy.py","AGENTS.md"):
+                  "coordinator_strategy.py","job_usage.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
         (self.package/"workflow.py").write_text(
-            "import time\ndef run_job(config,title,files,out):\n    time.sleep(.05)\n"
+            "import time\ndef run_job(config,title,files,out,meter=None):\n    time.sleep(.05)\n"
             "    out.mkdir();(out/'received').write_text(title)\n"
             "    return {'status':'passed','roles':config['roles'],'files':files,'received_strategy':config['coordinator_strategy']}")
         (self.package/"apply_change.py").write_text(
             "def apply_job(config,out):\n    return {'applied':(out/'received').is_file()}")
         (self.package/"subtask_flow.py").write_text(
-            "def run_subtasks(job,config,title,files,subtasks):\n"
+            "def run_subtasks(job,config,title,files,subtasks,meter=None):\n"
             "    return {'status':'subtasks_passed','received':subtasks,'received_strategy':config['coordinator_strategy']}")
         self.env=dict(os.environ,POLYFLOW_STATE=str(self.state))
         self.cli("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
@@ -73,7 +73,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(config["env"]["POLYFLOW_STATE"],str(self.state))
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
-                         {"list_models","get_roles","set_roles","inspect_project","start_job","status",
+                         {"list_models","get_roles","set_roles","inspect_project","start_job","status","get_usage",
                           "get_coordinator_strategy","set_coordinator_strategy","apply_change","archive_job","create_worktree"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
@@ -96,6 +96,10 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(run,runs[1]["run_id"])
         self.tool("set_roles",{"roles":{"developer":{"backend":"codex","model":"real-astra"}}})
         done=self.tool("status",{"run_id":run,"wait_seconds":4})
+        usage=self.tool("get_usage",{"run_id":run})
+        self.assertEqual(usage,self.cli("usage",run))
+        self.assertEqual(usage["usage"]["total"],done["usage"]["total"])
+        self.assertEqual(usage["usage"]["operations"],[])
         self.assertEqual(done["result"]["roles"]["developer"]["model"],"real-sol")
         self.assertEqual(Path(done["artifacts_dir"],"received").read_text(),req["title"])
         self.assertEqual(self.tool("start_job",req)["run_id"],run)

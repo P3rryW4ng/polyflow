@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 
-from provider_common import ModelCallError
+from provider_common import ModelCallError, token_count
 
 
 DISABLED_FEATURES = (
@@ -29,6 +29,18 @@ def server_setting(name):
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", name):
         raise ModelCallError("发现无法安全逐项禁用的 MCP 服务名称。")
     return "mcp_servers." + name + ".enabled"
+
+
+def token_usage(total):
+    inputs = token_count(total, "inputTokens")
+    outputs = token_count(total, "outputTokens")
+    tokens = token_count(total, "totalTokens")
+    if None in (inputs, outputs, tokens):
+        return None
+    return {"input_tokens": inputs, "output_tokens": outputs, "total_tokens": tokens,
+            "cached_input_tokens": token_count(total, "cachedInputTokens"),
+            "cache_write_input_tokens": token_count(total, "cacheWriteInputTokens"),
+            "reasoning_output_tokens": token_count(total, "reasoningOutputTokens")}
 
 
 def command(binary, disabled_servers=()):
@@ -64,6 +76,8 @@ class Session:
         self.finished = None
         self.turn_id = None
         self.thread_id = None
+        self.usage_turn_id = None
+        self.usage = None
         def collect():
             try:
                 while True:
@@ -120,9 +134,24 @@ class Session:
                 self.message = item.get("text")
         if method == "model/rerouted":
             raise ModelCallError("Codex 报告模型路由发生了变化。")
+        if method == "thread/tokenUsage/updated" and self.thread_id and params.get("threadId") == self.thread_id:
+            tid = params.get("turnId")
+            if isinstance(tid, str) and tid and self.turn_id in (None, tid):
+                # One fresh ephemeral thread per role call. The total already includes
+                # all model requests in this turn; successive notifications overwrite it.
+                counters = params.get("tokenUsage")
+                self.usage_turn_id = tid
+                self.usage = token_usage(counters.get("total") if isinstance(counters, dict) else None)
         if method == "turn/completed":
             self.finished = params.get("turn", {})
         return msg
+
+    def observed_usage(self):
+        if self.usage is None or self.usage_turn_id != self.turn_id:
+            return None
+        if not self.finished or self.finished.get("id") != self.turn_id:
+            return {**self.usage, "complete": False}
+        return self.usage
 
     def rpc(self, method, params):
         self.seq += 1
@@ -182,13 +211,14 @@ class Session:
         try:
             value = json.loads(self.message)
         except (TypeError, ValueError):
-            raise ModelCallError("Codex 未返回有效的角色 JSON。") from None
+            raise ModelCallError("Codex 未返回有效的角色 JSON。", kind="invalid_delivery") from None
         if not isinstance(value, dict):
-            raise ModelCallError("Codex 角色交付物必须是 JSON 对象。")
+            raise ModelCallError("Codex 角色交付物必须是 JSON 对象。", kind="invalid_delivery")
         receipt = {
             "role": role, "model": info["model"], "backend": "codex",
             "thread_id": self.thread_id, "turn_id": self.turn_id, "response_id": self.turn_id,
             "model_source": "thread/start.model", "environment_access": False,
+            "usage": self.observed_usage(),
             "reachable_mcp_services": 0, "input_documents": sorted(payload["documents"]),
         }
         return value, receipt
@@ -235,5 +265,10 @@ def execute(cwd, model, role, documents, schema, instructions):
             if attempt:
                 raise
             disabled = error.names
+        except ModelCallError as error:
+            error.usage = session.observed_usage()
+            raise
+        except (subprocess.SubprocessError, KeyError, TypeError, ValueError, OSError):
+            raise ModelCallError("Codex 角色调用失败或协议不匹配。", usage=session.observed_usage()) from None
         finally:
             session.close()

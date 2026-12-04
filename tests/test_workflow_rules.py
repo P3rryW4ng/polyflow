@@ -46,7 +46,7 @@ class RulesTests(unittest.TestCase):
         for role,path in (("developer","tests/helper.py"),("tester","m.py"),("tester","tests/test_old.py")):
             with self.assertRaises(WorkflowError):changes_for({"files":[dict(path=path,content="something\n")]},role,plan,{"tests/test_old.py":(b"old",False)})
 
-    def run_product(self, adjust=None):
+    def run_product(self, adjust=None, *, meter=None):
         path="src/dispatch/labels.py"; test="tests/test_today.py"
         def call(backend,model,role,doc,schema):
             if role=="coordinator":
@@ -67,7 +67,7 @@ class RulesTests(unittest.TestCase):
                         cases=[dict(class_name="Today",source=test,method_name="test_today",status="passed" if green else "failed")],
                         case_artifact=raw.name,case_artifact_sha256=sha(raw.read_bytes()))
         with patch("providers.call_role",side_effect=call),patch("workflow.run_checks",side_effect=checks):
-            result=run_job(self.config,"0 显示今天",[],self.out)
+            result=run_job(self.config,"0 显示今天",[],self.out,meter=meter)
         self.assertEqual(result["status"],"passed",result)
         return test
 
@@ -122,7 +122,12 @@ class RulesTests(unittest.TestCase):
                 reviews.append(deepcopy(result))
             return result
 
-        self.run_product(adjust)
+        import job_usage
+        meter = job_usage.JobMeter(job_usage.initial(),lambda: None)
+        self.run_product(adjust,meter=meter)
+        counts = job_usage.summary({"state":"finished","_meter":meter.raw})["total"]
+        self.assertEqual((counts["calls"],counts["rework_calls"],counts["missing_usage_calls"]),(7,3,7))
+        self.assertIsNone(counts["total_tokens"])
         self.assertEqual([len(calls[r]) for r in ROLES],[1,2,2,2])
         contract=read(self.out/"contract.json")
         for role in ("developer","tester","reviewer"):
