@@ -98,6 +98,8 @@ sequenceDiagram
 
 ## 发布后如何归档
 
+「新增收藏 Tab」示例使用同一个工单号贯穿下面的流程。发布节点是业务仓库的 Git 提交与带注释标签。公开演示记录存放在示例目录，实际工单目录在确认归档后按清单清理。[同单实测、发布版本与工作树](../examples/favorites-lifecycle/README.md)
+
 ```mermaid
 flowchart TD
     V["测试和评审通过 · 补丁待写回"] -->|"用户确认写回"| W["业务工作区已有源码和测试"]

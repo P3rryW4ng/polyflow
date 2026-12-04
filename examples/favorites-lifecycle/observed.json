@@ -1,0 +1,80 @@
+{
+  "request": "在首页现有的「首页」Tab 后新增一个名为「收藏」的 Tab。点击「收藏」后，按数据源原顺序逐条显示当前用户已收藏的标题；没有收藏时列表为零条。初次打开或切回「首页」时，仍显示原来的「首页内容」。",
+  "job_sha256": "d768bf42373204eb0cf22f6076c9f40e5c910caf79bb2a042d873a38140632e7",
+  "entry": "codex exec → polyflow.start_job",
+  "coordinator_strategy": "extract-check-v1",
+  "roles": {
+    "coordinator": {
+      "model": "gpt-6.2-astra",
+      "calls": 2
+    },
+    "developer": {
+      "model": "gpt-6.2-sol",
+      "calls": 1
+    },
+    "tester": {
+      "model": "gpt-6.2-sol",
+      "calls": 1
+    },
+    "reviewer": {
+      "model": "gpt-6.2-astra",
+      "calls": 2
+    }
+  },
+  "production_files": [
+    "app/src/main/java/example/favorites/FavoritesList.java",
+    "app/src/main/java/example/favorites/HomePage.java"
+  ],
+  "test_files": [
+    "app/src/test/java/example/favorites/HomeFavoritesTest.java"
+  ],
+  "acceptance": {
+    "total": 9,
+    "passed": 9
+  },
+  "gradle": {
+    "task": ":app:testDebugUnitTest",
+    "baseline": {
+      "executed": 6,
+      "passed": 2,
+      "failed": 4,
+      "skipped": 0
+    },
+    "candidate": {
+      "executed": 6,
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "review": {
+    "approved": true,
+    "standards_met": true,
+    "reason_sha256": "7ee70a2557814cbfee57ba538d954a129fff9d94b8ac4d0e9fcbaee919f9bd5c",
+    "excerpt": "HomePage.open(\"收藏\") 直接返回 FavoritesList.rows(savedTitles)，符合 FAV-01。MainActivity.onCreate 首次打开「首页」，按钮点击和首次打开都将返回行交给 ListView。"
+  },
+  "delivery": {
+    "base": "b72f06ccfd671d35f3c5e7c2c24d87035dabf56a",
+    "candidate_tree": "aae4d71bf9f6cb0bd061d4dff4c63c4ed0040f2e",
+    "patch_sha256": "355f0bd3d732588144bebee146e31e458c2800960c4c0706ba988bcb6b5ca7ab",
+    "evidence_id": "04ea89ffe4e8e1e1f9c42d20a7c86ce621d8a7c0161e7ceb55d5162f76392db3",
+    "capture_sha256": "9449370d46909c6b03b9d6ba056bd373c0116f86cf3d9d0b6b2e7d8d7093c221",
+    "writeback": "applied",
+    "release_commit": "190cdd613b4beda60082353562359cfb2a95e295",
+    "local_tag": "examples/favorites-lifecycle/v1",
+    "tag_object": "760d738b603f9ee05ae007aa17c7461ae21a860b"
+  },
+  "archive": {
+    "state": "archived",
+    "removed_files": 32,
+    "removed_bytes": 130822,
+    "removed_owned_worktrees": [
+      "patch-check",
+      "version-check"
+    ],
+    "retained_job_files": [
+      "archive.json"
+    ],
+    "manual_worktree_and_note_preserved": true
+  }
+}
