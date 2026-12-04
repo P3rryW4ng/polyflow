@@ -1,0 +1,342 @@
+{
+  "first_attempt": {
+    "status": "needs_changes",
+    "contract_sha256": "e7727e92dfdbe38e4e829270a0684cb78aacf55aaee9df3b2b2cc1f2647aa806",
+    "base": "6a99abbe018aa8625d32c4baeea4c1e739e00af9",
+    "production_patch_sha256": "58f90ca58d42076436317ee42b33390410fbd5f9d6bd1517119a4d741904aba3",
+    "calls": [
+      {
+        "role": "developer",
+        "model": "gpt-6.2-astra"
+      },
+      {
+        "role": "tester",
+        "model": "gpt-6.2-astra"
+      },
+      {
+        "role": "reviewer",
+        "model": "gpt-6.2-astra"
+      }
+    ],
+    "tests": [
+      {
+        "task": ":app:testDebugUnitTest",
+        "baseline": {
+          "executed": 4,
+          "failures": 3,
+          "skipped": 0,
+          "cases": [
+            {
+              "class_name": "example.favorites.HomeFavoritesTest",
+              "method_name": "tabsAppendFavoritesAfterTheThreeExistingTabs",
+              "status": "failed"
+            },
+            {
+              "class_name": "example.favorites.HomeFavoritesTest",
+              "method_name": "favoritesShowEachUsersTitlesInSourceOrder",
+              "status": "failed"
+            },
+            {
+              "class_name": "example.favorites.HomeFavoritesTest",
+              "method_name": "emptyFavoritesShowOnlyTheEmptyStateText",
+              "status": "failed"
+            },
+            {
+              "class_name": "example.favorites.HomeRegressionTest",
+              "method_name": "homeStillShowsOriginalContent",
+              "status": "passed"
+            }
+          ]
+        },
+        "candidate": {
+          "executed": 4,
+          "failures": 1,
+          "skipped": 0,
+          "cases": [
+            {
+              "class_name": "example.favorites.HomeFavoritesTest",
+              "method_name": "tabsAppendFavoritesAfterTheThreeExistingTabs",
+              "status": "passed"
+            },
+            {
+              "class_name": "example.favorites.HomeFavoritesTest",
+              "method_name": "favoritesShowEachUsersTitlesInSourceOrder",
+              "status": "passed"
+            },
+            {
+              "class_name": "example.favorites.HomeFavoritesTest",
+              "method_name": "emptyFavoritesShowOnlyTheEmptyStateText",
+              "status": "failed"
+            },
+            {
+              "class_name": "example.favorites.HomeRegressionTest",
+              "method_name": "homeStillShowsOriginalContent",
+              "status": "passed"
+            }
+          ]
+        }
+      }
+    ],
+    "first_review": {
+      "approved": false,
+      "reason": "退回修正空收藏用例。FavoritesList.rows 对空收藏返回 0 行，MainActivity 通过独立的空状态视图显示「暂无收藏」。HomeFavoritesTest.emptyFavoritesShowOnlyTheEmptyStateText 却期望列表包含一行「暂无收藏」，导致候选版本 4 个用例中有 1 个失败。按 AC-03 和 Q2，应在点击「收藏」后分别断言可见文案和条目数。现有断言会误判正确的零行结果，也无法发现空状态文案消失。",
+      "test_brief": [
+        "当前用户没有收藏时，点击首页的「收藏」，断言可见的空状态文字精确等于「暂无收藏」，并断言收藏条目数为 0。"
+      ],
+      "standards_met": false,
+      "checks": [
+        {
+          "id": "AC-01",
+          "passed": true,
+          "reason": "HomePage.tabs() 在原有三项末尾追加「收藏」。候选用例对完整序列「首页」「发现」「我的」「收藏」的断言通过，与 QUALITY.md 的基线顺序和原始需求一致。"
+        },
+        {
+          "id": "AC-02",
+          "passed": true,
+          "reason": "按公开契约，HomePage 接收当前用户的收藏标题。候选用例分别打开两位用户的「收藏」，完整序列断言通过：当前用户得到 Zebra、Amber、Zebra、Maple，保留原顺序和重复项，另一用户独有的 Orchid 只出现在该用户的结果中。"
+        },
+        {
+          "id": "AC-03",
+          "passed": false,
+          "reason": "候选用例把「暂无收藏」作为唯一列表行，与要求的 0 条收藏冲突，实际执行失败。该用例也未读取界面上可见的空状态文字。"
+        },
+        {
+          "id": "AC-04",
+          "passed": true,
+          "reason": "HomePage.open 的「收藏」分支直接返回 FavoritesList.rows(savedTitles)。该方法按输入顺序生成行，空输入返回空列表。首页沿用既有列表展示路径，符合 FAV-01 的职责约定。"
+        },
+        {
+          "id": "AC-05",
+          "passed": false,
+          "reason": "Q1、Q3、Q4 有差异依据：收藏行由 FavoritesList.rows 统一生成，首页直接使用其结果，公开方法签名保留，未引入新的设计模式。原首页内容回归用例通过。Q2 未满足：新增空收藏用例断言了错误的行数，也未验证可见文案。"
+        },
+        {
+          "id": "AC-06",
+          "passed": true,
+          "reason": "补丁修改 3 个生产文件并新增 1 个测试文件，全部位于 app/src 下，共 4 个文件，低于 50 个文件的上限。保护路径清单为空。"
+        },
+        {
+          "id": "AC-07",
+          "passed": true,
+          "reason": "生产代码和测试分别位于 app/src/main 与 app/src/test。本次绑定的 Gradle 记录显示，基线的 3 个新增用例均失败，候选版本中 Tab 序列和非空收藏用例转为通过，空收藏用例仍失败。退回意见已定位到该用例的具体断言及其违反的验收条件。"
+        }
+      ],
+      "change_id": "d1c070040811e86d772fad9e88304bbc3399d2eaa18b80001c8579b6792be34f",
+      "evidence_id": "48ff86fcb6cb620a9c416ce07210edd0cc8ca9853d97d079cb25f129aa22db96"
+    }
+  },
+  "console_switch": {
+    "transport": "MCP stdio",
+    "selected_in_order": [
+      "classic-v1",
+      "extract-check-v1",
+      "extract-check-v1",
+      "classic-v1"
+    ],
+    "role_models_unchanged": true,
+    "available": [
+      {
+        "strategy": "classic-v1",
+        "version": 1,
+        "stages": [
+          "contract"
+        ]
+      },
+      {
+        "strategy": "extract-check-v1",
+        "version": 1,
+        "stages": [
+          "extract",
+          "check_conflicts"
+        ]
+      }
+    ]
+  },
+  "additional_normal_mcp_job": {
+    "request": "配送倒计时只调整一个显示边界：dispatch.labels.shipping_label(days) 收到整数 0 时返回「今天」。保持函数签名和既有调用方式。其他输入沿用项目公开 API 的原有显示：负整数返回「已过期」，正整数返回数字和「天后」之间带一个半角空格的原短语，布尔值和浮点数保留原来的显示（例如 False 返回「False 天后」，0.0 返回「0.0 天后」）。",
+    "base": "af6315a89f4c1517d9caf6c748963f68aafe817f",
+    "strategy": "extract-check-v1",
+    "status": "passed",
+    "calls": [
+      {
+        "role": "coordinator",
+        "model": "gpt-6.2-astra"
+      },
+      {
+        "role": "coordinator",
+        "model": "gpt-6.2-astra"
+      },
+      {
+        "role": "coordinator",
+        "model": "gpt-6.2-astra"
+      },
+      {
+        "role": "developer",
+        "model": "gpt-6.2-sol"
+      },
+      {
+        "role": "tester",
+        "model": "gpt-6.2-sol"
+      },
+      {
+        "role": "reviewer",
+        "model": "gpt-6.2-astra"
+      }
+    ],
+    "changed_sources": [
+      "src/dispatch/labels.py"
+    ],
+    "changed_tests": [
+      "tests/test_shipping_label_contract.py"
+    ],
+    "patch_sha256": "d36ae0c16f18cf9816c40c47e480e7b53626acea72592eea40d637cb5f3b8d31",
+    "reviewed_items": 9,
+    "approved": true,
+    "checks": {
+      "baseline": {
+        "executed": 11,
+        "failures": 1,
+        "skipped": 0,
+        "case_artifact_sha256": "7bc0bccf32961f5e91aca5e9fb3ddfcd28fd95522e753c5682fc7d084f3d8503"
+      },
+      "candidate": {
+        "executed": 11,
+        "failures": 0,
+        "skipped": 0,
+        "case_artifact_sha256": "0de53ba9817e7598ddb8853097925623bf067a52932b9e0074666421842730e0"
+      }
+    }
+  },
+  "revised_delivery": {
+    "summary": {
+      "base": "6a99abbe018aa8625d32c4baeea4c1e739e00af9",
+      "production_tree": "d6b5a23abb81ab6dfaedbe0110232a74f7a5acc2",
+      "production_patch_sha256": "58f90ca58d42076436317ee42b33390410fbd5f9d6bd1517119a4d741904aba3",
+      "initial_change_id": "d1c070040811e86d772fad9e88304bbc3399d2eaa18b80001c8579b6792be34f",
+      "initial_evidence_id": "48ff86fcb6cb620a9c416ce07210edd0cc8ca9853d97d079cb25f129aa22db96",
+      "contract_sha256": "e7727e92dfdbe38e4e829270a0684cb78aacf55aaee9df3b2b2cc1f2647aa806",
+      "change_id": "a87014b3cc13c117f4a763367c565a3b08b64ff754b8aac8fc79685a80d6476f",
+      "evidence_id": "6e779da493f3d33fbff419c649cc8947e832cb8cedd3fce5e0632ce171164017",
+      "review_sha256": "ebbf95f61b6539afedff3aa50a5a0e66c426ed3193733dc95162188144170108",
+      "approved": true,
+      "model": "gpt-6.2-astra",
+      "gradle_candidate": "passed",
+      "device_evidence_sha256": "3cf4475d563a3e31f29b31f341338543db00d838da0d2f5139487ae454554e20"
+    },
+    "gradle": {
+      "baseline": {
+        "executed": 4,
+        "failures": 3,
+        "skipped": 0,
+        "cases": [
+          {
+            "class_name": "example.favorites.HomeFavoritesTest",
+            "method_name": "tabsAppendFavoritesAfterTheThreeExistingTabs",
+            "status": "failed"
+          },
+          {
+            "class_name": "example.favorites.HomeFavoritesTest",
+            "method_name": "favoritesShowEachUsersTitlesInSourceOrder",
+            "status": "failed"
+          },
+          {
+            "class_name": "example.favorites.HomeFavoritesTest",
+            "method_name": "emptyFavoritesShowOnlyTheEmptyStateText",
+            "status": "failed"
+          },
+          {
+            "class_name": "example.favorites.HomeRegressionTest",
+            "method_name": "homeStillShowsOriginalContent",
+            "status": "passed"
+          }
+        ]
+      },
+      "candidate": {
+        "executed": 4,
+        "failures": 0,
+        "skipped": 0,
+        "cases": [
+          {
+            "class_name": "example.favorites.HomeFavoritesTest",
+            "method_name": "tabsAppendFavoritesAfterTheThreeExistingTabs",
+            "status": "passed"
+          },
+          {
+            "class_name": "example.favorites.HomeFavoritesTest",
+            "method_name": "favoritesShowEachUsersTitlesInSourceOrder",
+            "status": "passed"
+          },
+          {
+            "class_name": "example.favorites.HomeFavoritesTest",
+            "method_name": "emptyFavoritesShowOnlyTheEmptyStateText",
+            "status": "passed"
+          },
+          {
+            "class_name": "example.favorites.HomeRegressionTest",
+            "method_name": "homeStillShowsOriginalContent",
+            "status": "passed"
+          }
+        ]
+      }
+    },
+    "model_calls": [
+      {
+        "role": "tester",
+        "model": "gpt-6.2-astra"
+      },
+      {
+        "role": "reviewer",
+        "model": "gpt-6.2-astra"
+      }
+    ],
+    "test_correction": {
+      "method_body": "        List<String> emptyTitles = Collections.emptyList();\n        HomePage page = new HomePage(emptyTitles);\n\n        assertEquals(0, page.open(\"收藏\").size());\n        assertEquals(0, FavoritesList.rows(emptyTitles).size());"
+    },
+    "final_review": {
+      "approved": true,
+      "reason": "通过。验收规格与原始需求一致。HomePage.java 的 HomePage.open 直接返回 FavoritesList.rows(savedTitles)，符合 FAV-01。候选版本的 4 个 JVM 用例全部通过，绑定到同一生产代码树的 SDK 35 设备测试也验证了点击「收藏」后的标题顺序和可见空态。",
+      "test_brief": [],
+      "standards_met": true,
+      "checks": [
+        {
+          "id": "AC-01",
+          "passed": true,
+          "reason": "HomePage.tabs() 的完整序列断言通过。两个设备场景均在首页读到「首页」「发现」「我的」「收藏」四个按钮，顺序与断言一致。"
+        },
+        {
+          "id": "AC-02",
+          "passed": true,
+          "reason": "按公开契约分别传入两名用户的收藏后，JVM 用例验证当前用户得到 Zebra、Amber、Zebra、Maple，保留了重复标题和原顺序，另一用户独有的 Orchid 只出现在其页面。设备上点击「收藏」后，三行可见文本依次为 Zeta、Alpha、Mango，与输入完全相同。"
+        },
+        {
+          "id": "AC-03",
+          "passed": true,
+          "reason": "空收藏的 JVM 用例断言了零行。设备测试实际点击「收藏」后，断言可见空态文字精确等于「暂无收藏」，并确认适配器条目数为 0、可见条目为空。"
+        },
+        {
+          "id": "AC-04",
+          "passed": true,
+          "reason": "在 HomePage.open 的「收藏」分支，返回值直接来自 FavoritesList.rows(savedTitles)。该方法对空输入返回零行，对非空输入按传入顺序复制标题。MainActivity 将空态文字设为 ListView 的空视图，符合 FAV-01 的职责划分。"
+        },
+        {
+          "id": "AC-05",
+          "passed": true,
+          "reason": "按 Q1、Q3，首页和直接调用方共用 FavoritesList.rows，调整展示行规则只需修改该方法。按 Q2，已执行的断言覆盖空收藏、非排序输入、重复标题和不同用户的输入。按 Q4，改动复用现有方法和 Android 空视图机制。公开签名及原有 Tab 分支得到保留，首页回归用例通过。"
+        },
+        {
+          "id": "AC-06",
+          "passed": true,
+          "reason": "实际 diff 涉及 app/src/main 下的 3 个生产文件和 app/src/test 下的 1 个测试文件，均属于本次变更的 app 模块。共 4 个文件，低于 50 个文件的上限。"
+        },
+        {
+          "id": "AC-07",
+          "passed": true,
+          "reason": "生产补丁与测试补丁分别记录了摘要。Gradle 证据与候选变更标识和代码树匹配，3 个新增用例在基线上均失败，在候选版本上与原有回归用例一同通过，跳过 0 项。设备证据的生产补丁摘要和生产代码树也与本次交付一致。"
+        }
+      ],
+      "change_id": "a87014b3cc13c117f4a763367c565a3b08b64ff754b8aac8fc79685a80d6476f",
+      "evidence_id": "6e779da493f3d33fbff419c649cc8947e832cb8cedd3fce5e0632ce171164017"
+    },
+    "device_observation": "device-observed.json"
+  }
+}

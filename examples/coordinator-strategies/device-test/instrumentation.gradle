@@ -1,0 +1,5 @@
+
+android.defaultConfig.testInstrumentationRunner 'example.probe.FavoritesProbe'
+tasks.matching { it.name == 'assembleDebug' }.configureEach {
+    finalizedBy 'assembleDebugAndroidTest'
+}

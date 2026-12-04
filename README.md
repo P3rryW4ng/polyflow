@@ -111,6 +111,24 @@ python3 manage.py init --workspace "/绝对路径/你的项目" --state "/绝对
 
 初始化一次，日常在它生成的控制台派单。需要时用 `--input-root` 登记需求资料目录、用 `--standards` 指定团队标准。将项目源码、角色私有资料和运行状态放在独立的位置。Git 工程使用干净的已提交基线，普通文件夹使用临时 Git 快照。
 
+### 在主窗口切换协调者
+
+| 在 Codex 项目控制台说 | Polyflow 做什么 |
+| --- | --- |
+| 查看当前协调者的分析方式和可选版本 | 显示本项目配置，旧配置默认使用 `classic-v1` |
+| 把协调者切到「先提取需求、再检查冲突」 | 后续新单使用 `extract-check-v1`。同一岗位、同一模型先按原文摘录，再对照原文检查遗漏与冲突，交回验收条件和问题 |
+| 把协调者切回原版 | 后续新单恢复 `classic-v1`，直接从原文生成规格 |
+
+派单时会记下所选版本；运行中的单、同一单的子任务和重试沿用该单的选择。已有控制台需使用包含这两个工具的 Polyflow 服务。通过 macOS 启动器登记的项目会固定工具包，升级步骤见[启动器说明](macos/README.md)。
+
+```sh
+python3 manage.py --state ../polyflow-state strategy
+python3 manage.py --state ../polyflow-state set-strategy extract-check-v1
+python3 manage.py --state ../polyflow-state set-strategy classic-v1
+```
+
+两种协调者都产出同一格式的规格；有待澄清的问题时，主窗口先收到问题。[三组收藏需求的实测对照](examples/coordinator-strategies/README.md)
+
 - **岗位和模型。** 在窗口说“列出可用的模型和当前四个岗位的配置”，再指定要换的岗位、后端和具体模型。目录反映可选模型，每次作业的回执记录实际使用的模型。
 - **岗位说明。** 仓库中 `private-roles/` 保存四份可公开分发的默认模板。团队内部文档保存在工具及业务仓库之外，用 `--private-root` 绑定包含 `coordinator.md`、`developer.md`、`tester.md`、`reviewer.md` 的独立目录。各角色收到自己的说明和公共标准。
 - **技术栈。** 支持已有测试的无外部依赖 Python `unittest` 与 Node.js `node:test` 项目。Android 适配器处理可静态识别的 Kotlin、Java、布局 XML 与 Gradle 单元测试，需要本机 JDK、Android SDK、匹配的 Gradle 和离线依赖。标准 Go 单模块通过 `--adapter "$PWD/adapters/go_standard.py"` 登记。工具会说明无法执行的项目类型或阶段。
@@ -121,7 +139,7 @@ Android 的同一模块可以同时使用 XML 和 Compose。已登记项目可�
 
 ![Codex 主窗口、调度器、四个岗位和项目工作区的关系](docs/assets/architecture.png)
 
-每次迭代先选定一个可观察的结果。用真实入口或能说明边界的测试验证它，再同步架构图、使用说明和近期目标。近期优先验证**协调者实现可替换**。当前已有按岗位切换说明、模型和后端的能力，按配置替换整套分析逻辑仍在规划中。[当前架构](docs/architecture.md) · [下一步和完成条件](docs/roadmap.md)
+每次迭代先选定一个可观察的结果。用真实入口或能说明边界的测试验证它，再同步架构图、使用说明和近期目标。协调者现在可以按项目切换分析流程。四个岗位仍可分别选择模型、后端和岗位说明。[当前架构](docs/architecture.md) · [近期目标](docs/roadmap.md)
 
 在仓库根目录运行回归：
 

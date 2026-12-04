@@ -1,0 +1,37 @@
+diff --git a/QUALITY.md b/QUALITY.md
+index 17109b6ae4e64c9e6a66e4cc5f3689978845e7ad..8a96d3b89d10e126a8fee724a26c587056247832 100644
+--- a/QUALITY.md
++++ b/QUALITY.md
+@@ -6,3 +6,5 @@
+ - `HomePage` 负责提供 Tab 并处理选择。`HomePage.open` 打开收藏时调用 `FavoritesList.rows(savedTitles)`，把返回的行交给界面。首页直接复制、筛选或排序标题来生成收藏展示行，会使规则分散到两个入口。
+
+ 本约定约束生成展示行的过程。首页在构造时可以复制传入的集合来保管自己的输入。
++
++现有首页导航从左到右是「首页」「发现」「我的」。
+diff --git a/app/src/main/java/example/favorites/HomePage.java b/app/src/main/java/example/favorites/HomePage.java
+index b44c8a626d62509f86748f8733e2da65eeba4bad..0d8edb3bfd12c488bfb0f240fb2f0b9ce31fbb22 100644
+--- a/app/src/main/java/example/favorites/HomePage.java
++++ b/app/src/main/java/example/favorites/HomePage.java
+@@ -1,6 +1,7 @@
+ package example.favorites;
+
+ import java.util.ArrayList;
++import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.List;
+
+@@ -12,10 +13,13 @@ public final class HomePage {
+     }
+
+     public List<String> tabs() {
+-        return Collections.singletonList("首页");
++        return Collections.unmodifiableList(Arrays.asList("首页", "发现", "我的"));
+     }
+
+     public List<String> open(String tab) {
++        if ("发现".equals(tab) || "我的".equals(tab)) {
++            return Collections.singletonList(tab + "内容");
++        }
+         return Collections.singletonList("首页内容");
+     }
+ }

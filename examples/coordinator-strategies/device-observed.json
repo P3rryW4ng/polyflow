@@ -1,0 +1,64 @@
+{
+  "base_commit": "6a99abbe018aa8625d32c4baeea4c1e739e00af9",
+  "production_patch_sha256": "58f90ca58d42076436317ee42b33390410fbd5f9d6bd1517119a4d741904aba3",
+  "production_tree": "d6b5a23abb81ab6dfaedbe0110232a74f7a5acc2",
+  "sdk": "35",
+  "installed_apk_sha256": "9183d16d525978d92ce2b76ae640f4f7666aee6adf7f6ec7822aa2a7c8efd4fc",
+  "installed_test_apk_sha256": "c64b1d8257cb19c319031b7f6ac72b936368903df5f8e0d0016a0451e2075c23",
+  "apk_sha256": "9183d16d525978d92ce2b76ae640f4f7666aee6adf7f6ec7822aa2a7c8efd4fc",
+  "app_payload_sha256": "72795d9898c0999b3a3440c91f20877c3e53d3da23f8a9a7cc199b4d6a2ea4b2",
+  "test_apk_sha256": "c64b1d8257cb19c319031b7f6ac72b936368903df5f8e0d0016a0451e2075c23",
+  "scenarios": {
+    "empty": {
+      "input_titles": [],
+      "tab_order": [
+        "首页",
+        "发现",
+        "我的",
+        "收藏"
+      ],
+      "home_visible_rows": [
+        "首页内容"
+      ],
+      "adapter_count": 0,
+      "visible_rows": [],
+      "empty_text": "暂无收藏",
+      "empty_visible": true,
+      "touch_target": "收藏",
+      "report_sha256": "ebd0cd5180c8014551d8e223c0b835a02d6b51479dd24c6fb469f4033b9d8466",
+      "screenshot_sha256": "0e70aa8f976e433155480e68017883f611e9775d4464eac1a5d80c6af577407d"
+    },
+    "saved": {
+      "input_titles": [
+        "Zeta",
+        "Alpha",
+        "Mango"
+      ],
+      "tab_order": [
+        "首页",
+        "发现",
+        "我的",
+        "收藏"
+      ],
+      "home_visible_rows": [
+        "首页内容"
+      ],
+      "adapter_count": 3,
+      "visible_rows": [
+        "Zeta",
+        "Alpha",
+        "Mango"
+      ],
+      "empty_text": "暂无收藏",
+      "empty_visible": false,
+      "touch_target": "收藏",
+      "report_sha256": "d88af3ca9428f546e8fcc26463cbf1bd2c59287961bddb50d1672ab4a95e638b",
+      "screenshot_sha256": "36c1772ff2b47d5d94eafeb015cc67273bd0d5a778ac11a912730e999c13c240"
+    }
+  },
+  "test_fixture_sha256": {
+    "FavoritesProbe.java": "c94f556dd438737ec658c17df3ccc3a91b5498bb3accccced55400dcfdbe3623",
+    "instrumentation.gradle": "234d55501d58b9c58b7a53acc8b4fe2c4d6b40b97ba5e3bafdff10974e62bda3"
+  },
+  "build_log_sha256": "e3f42726793fbdfbe679ab03ea2cbbfcb1864772465525473942c563790fb911"
+}

@@ -1,0 +1,937 @@
+{
+  "model": "gpt-6.2-astra",
+  "base": "6a99abbe018aa8625d32c4baeea4c1e739e00af9",
+  "tree": "0dcd2454449a58e4de5eb26a3e0937a2060c1897",
+  "shared": {
+    "standards_sha256": "23d0950c4f03d608b979a660c305ae86db13937a82478829309b2659f13cc346",
+    "role_note_sha256": "ba775950604446aaf64c9ae8bcda6ebe09791094a2da8115f7a73190cb35180d",
+    "symbols_sha256": "3994fbe2297eae6b4c6fe110414d3f5f726e455c869d9afb652257c8b7d5be12",
+    "project_sha256": "08eb0ab3be1ee0d6b20a20d7df3cca1c3eae99020c70b4bd15065d952f7d7c5c",
+    "rubric_file_sha256": "f3c9575ad48d9785e8eeb1a29f9860679ab95e9584a19d835f6780152b537f16"
+  },
+  "sources_sha256": {
+    "brief": "eb74cf19a8aba9fd2b69844b4e6990f246aa54f387a52c8e47f7bfde3bffe436",
+    "complete": "630c54b04978afec4e2946a5913d82e79207575e16ff9d06106ed99bea7bb41d",
+    "conflict": "8887aa8b86b2810d593e82cb5849535b9f354d10ed557c6220c2926df5f863f6"
+  },
+  "cases": {
+    "brief": {
+      "classic-v1": {
+        "contract": {
+          "summary": "用户在首页点击新增的「收藏」Tab 后，可以看到自己已收藏的内容列表。",
+          "terms": [
+            {
+              "term": "「收藏」Tab",
+              "meaning": "需求原文中的首页导航项，显示文字为「收藏」。《QUALITY.md》规定由 HomePage 提供 Tab 并处理选择。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "当前用户已收藏的内容列表",
+              "meaning": "原文用「当前用户已收藏」限定列表的归属和内容。按《QUALITY.md》的调用约定，savedTitles 是生成该列表展示行的收藏标题输入。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "收藏展示行",
+              "meaning": "原文所述内容列表在界面上显示的各行。《QUALITY.md》指定 FavoritesList.rows(savedTitles) 为统一生成入口，由它处理标题顺序和空列表。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "acceptance": [
+            {
+              "id": "AC-01",
+              "check": "打开首页时，可见一个文字恰为「收藏」的新增 Tab。按《QUALITY.md》记录的既有导航顺序，「首页」「发现」「我的」仍按此相对顺序从左到右显示。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-02",
+              "check": "给定两位用户各自收藏了不同的内容，分别以每位用户为当前用户点击「收藏」，每次显示的列表仅包含该用户已收藏的内容。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-03",
+              "check": "当当前用户有多个收藏标题时，点击「收藏」后，界面的展示行按位置逐行等于 FavoritesList.rows(savedTitles) 对同一输入的返回结果，包括行数、文字和顺序。展示规则依据《QUALITY.md》FAV-01。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-04",
+              "check": "当当前用户的收藏标题集合为空时，点击「收藏」后，界面的展示行等于 FavoritesList.rows 对空集合的返回结果。空列表沿用《QUALITY.md》FAV-01 指定入口的规则。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-05",
+              "check": "按《QUALITY.md》FAV-01 核对实际调用路径。HomePage.open 打开收藏时调用 FavoritesList.rows(savedTitles)，并将返回行交给界面。收藏行生成规则只在 FavoritesList.rows 维护。HomePage 可在构造时复制传入集合以保管输入。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-06",
+              "check": "按《交付标准》和 Q1–Q4 评审实际差异。与需求无关的既有行为、公开签名及输出格式应保持兼容。共享展示规则的调用方应取得一致结果。若需同步修改多个入口或引入新的设计抽象，交付说明应指出受影响的调用方、具体原因及相应成本。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-07",
+              "check": "按《交付标准》和 Q2 核对交付证据。开发与测试分别交付，已明确的边界均有可运行断言。旧数据、失败或重复操作等边界按本次改动实际涉及的范围核对。评审依据实际差异和当次测试结果，质量退回意见须指出适用规则、代码位置及可观察的风险或维护后果。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-08",
+              "check": "按《交付标准》和 machine_rules 检查补丁，所有变更文件均位于负责目录内，变更文件总数不超过 50 个。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "policy"
+            }
+          ],
+          "bindings": [],
+          "questions": [
+            "原文要求新增「收藏」，《QUALITY.md》只给出了现有三个 Tab 的顺序。「收藏」应放在「首页」之前、「首页」与「发现」之间、「发现」与「我的」之间，还是「我的」之后？"
+          ]
+        },
+        "contract_sha256": "015bcba28ff9a21b7e29f1ed53da17d71b8a6181e6e3b54db47e8dff1a732ac8",
+        "version": 1,
+        "stages": [
+          {
+            "name": "contract",
+            "attempt": 1,
+            "input_sha256": "e62754e951fb135213f37a2f88c1764ccd39d898c9530040d7a9bcb92f4afc9c",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "015bcba28ff9a21b7e29f1ed53da17d71b8a6181e6e3b54db47e8dff1a732ac8",
+            "thread_sha256": "48ddec4e45fe8327feebf06645c6305cc302a829b65c84561b757aeeff73cf28",
+            "turn_sha256": "af1b45ce9d7cbd6e61cc77e6c56cb2834f8128a392ace7b0abd952ed418759b1"
+          }
+        ]
+      },
+      "extract-check-v1": {
+        "contract": {
+          "summary": "用户在首页点击新增的「收藏」Tab 后，应看到自己已收藏的内容列表。",
+          "terms": [
+            {
+              "term": "「收藏」Tab",
+              "meaning": "首页新增的导航项，显示名称为「收藏」。项目《QUALITY.md》约定由 HomePage 提供 Tab 并处理选择。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "当前用户已收藏的内容列表",
+              "meaning": "列表的内容范围是当前用户已收藏的内容。按项目《QUALITY.md》FAV-01，savedTitles 是收藏标题集合，FavoritesList.rows(savedTitles) 负责生成展示行，并处理标题顺序和空列表。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "acceptance": [
+            {
+              "id": "AC-01",
+              "check": "打开首页时，导航中新增一个显示名称恰为「收藏」的 Tab。项目《QUALITY.md》记载的「首页」「发现」「我的」三个既有 Tab 保持原有的从左到右相对顺序。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-02",
+              "check": "当两个用户的收藏内容不同时，分别以各自身份点击首页的「收藏」Tab，每次均显示当前用户的收藏列表，且不包含仅由另一用户收藏的内容。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-03",
+              "check": "按项目《QUALITY.md》FAV-01，分别以多个收藏标题和空收藏集合打开「收藏」Tab，界面展示的行内容及顺序均与 FavoritesList.rows(savedTitles) 对相应输入的返回结果一致。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-04",
+              "check": "按项目《QUALITY.md》FAV-01 和交付标准 Q1、Q3，HomePage.open 打开「收藏」时调用 FavoritesList.rows(savedTitles)，并将返回行交给界面。标题顺序和空列表规则统一在 FavoritesList.rows 中维护。首页可在构造时复制输入集合用于保管，不能自行复制、筛选或排序标题来生成展示行。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-05",
+              "check": "按交付标准，将本次改动与既有公开契约核对，确认需求范围外的行为、公开签名和输出格式得到保留。按 Q3、Q4 核对实现与现有调用方的关系；如需同步修改多个入口，说明具体原因，如引入接口、基类或策略，说明其解决的实际变化和成本。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-06",
+              "check": "按交付标准和 machine_rules 检查实际补丁，变更路径均在负责目录内，变更文件总数不超过 50。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "policy"
+            },
+            {
+              "id": "AC-07",
+              "check": "按交付标准和 Q2，开发与测试分别交付。评审依据实际差异和当次测试结果，核对每个已确认边界都有可运行的断言，包括空收藏，以及改动实际涉及且已有约定的旧数据、失败或重复操作情形。质量退回须指出本次引入或扩大的问题、适用规则、代码位置及可观察的风险或维护后果。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            }
+          ],
+          "bindings": [
+            {
+              "term": "「收藏」Tab",
+              "target_id": "android:c7f89636004c4ee0dd44dad5",
+              "reason": "该需求涉及 Android 首页导航。project.public_symbols 通过 app/build.gradle 标识了 app 模块，因此按模块粒度关联；具体导航职责见项目《QUALITY.md》对 HomePage 的约定。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "questions": [
+            "[chat] 要求在首页新增「收藏」Tab，项目《QUALITY.md》只给出了既有顺序「首页」「发现」「我的」。「收藏」应放在现有导航的哪个位置，还是由开发者决定？"
+          ]
+        },
+        "contract_sha256": "6fde6d1c573bef67ad19adb7835267e79cfc3e5dc5982768a2fb38a7a4580645",
+        "version": 1,
+        "stages": [
+          {
+            "name": "extract",
+            "attempt": 1,
+            "input_sha256": "fb66c890127ca42a5024d53811f394eb70dbd6525a42d0c0e1df124cdbe234a7",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "de398d5d7dcdaa1fa903970c49994b21de789b9d6e9a3f5cdebb381ee5084a55",
+            "thread_sha256": "66482992c3385de9479000133b762dd23f47ad1fb81c6b4a4e07eaa734b34386",
+            "turn_sha256": "0b325fad21101d7653dc86da2e9e5d1ce1a06d5c6d0aba98ce451a59f6426112",
+            "output": {
+              "requirements": [
+                {
+                  "statement": "首页新增一个名为「收藏」的 Tab。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "在首页新增一个「收藏」Tab"
+                    }
+                  ]
+                },
+                {
+                  "statement": "点击「收藏」Tab 后，显示当前用户已收藏的内容列表。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "「收藏」Tab，点击后显示当前用户已收藏的内容列表。"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "check_conflicts",
+            "attempt": 1,
+            "input_sha256": "79c2cbd0612416fcabc72f9353d6f139396f238ee1a7179877ee39bcb5ab459b",
+            "status": "accepted",
+            "model_call_index": 1,
+            "output_sha256": "6fde6d1c573bef67ad19adb7835267e79cfc3e5dc5982768a2fb38a7a4580645",
+            "thread_sha256": "ebdfb601b82c6e2971ccf052f492cd7a746154f032826f1b4f7e36c8bf000a9d",
+            "turn_sha256": "e6903271f9c0b1b36a1d894cf7580b1dc9413b36c262556bf6bf7bc88daa557f"
+          }
+        ]
+      }
+    },
+    "complete": {
+      "classic-v1": {
+        "contract": {
+          "summary": "用户在首页点击末尾的「收藏」Tab 后，可以按现有收藏数据源的顺序查看自己已收藏条目的标题。没有收藏时，界面显示「暂无收藏」。",
+          "terms": [
+            {
+              "term": "首页导航",
+              "meaning": "指 HomePage 提供并处理选择的 Tab。根据 QUALITY.md，原有 Tab 从左到右依次为「首页」「发现」「我的」。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "「收藏」Tab",
+              "meaning": "指追加到首页导航末尾、点击后打开当前用户收藏列表的入口，显示名称为「收藏」。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "收藏展示行",
+              "meaning": "有收藏时，每行展示当前用户一个已收藏条目的标题，行序取自现有收藏数据源。没有收藏时显示「暂无收藏」。QUALITY.md 指定 FavoritesList.rows(savedTitles) 统一生成展示行。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "acceptance": [
+            {
+              "id": "AC-01",
+              "check": "打开首页时，断言 Tab 数量为 4，从左到右的名称依次精确等于「首页」「发现」「我的」「收藏」。前三项顺序取自 QUALITY.md。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-02",
+              "check": "当前用户有多个收藏条目，且存在仅由其他用户收藏的条目时，点击「收藏」，断言列表各行的文字逐项等于数据源为当前用户返回的标题序列。测试使用返回顺序与标题排序不同的数据，同时核对行数、文字和顺序。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-03",
+              "check": "当前用户的收藏数据为空时，点击「收藏」，断言界面显示的空状态文字精确等于「暂无收藏」，收藏标题行数为 0。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-04",
+              "check": "按 QUALITY.md 的 FAV-01 和 Q1、Q3 核对实际差异。HomePage.open 打开「收藏」时调用 FavoritesList.rows(savedTitles)，并将返回的行交给界面。标题顺序和空列表的展示规则由该入口统一维护。首页构造时可以复制传入集合作为自己的输入。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-05",
+              "check": "检查补丁路径和文件数，所有改动均位于负责目录内，变更文件总数不超过 50。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "policy"
+            },
+            {
+              "id": "AC-06",
+              "check": "开发与测试分别交付。评审依据实际差异和当次测试结果，确认每个已约定的行为边界都有可运行的断言，并核对与需求无关的原有行为、公开签名和输出格式得到保留。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-07",
+              "check": "按 Q1–Q4 评审本次引入或扩大的改动。核对共享规则的调用方及实际受影响的边界。若需同步修改多个入口，说明具体原因。若引入接口、基类或策略，说明其解决的实际变化和成本。质量退回须指出适用规则、代码位置及可观察的风险或维护后果。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            }
+          ],
+          "bindings": [
+            {
+              "term": "首页导航",
+              "target_id": "android:c7f89636004c4ee0dd44dad5",
+              "reason": "需求片段 chat 将「收藏」入口定位在首页。项目清单通过 app/build.gradle 标识 Android 应用模块 app，此绑定精确到模块级。HomePage 的导航职责依据 QUALITY.md。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "questions": []
+        },
+        "contract_sha256": "127b2c0f445ae795502c18c0c7205c9f374afc4e29dad4081c3641c62ddb8723",
+        "version": 1,
+        "stages": [
+          {
+            "name": "contract",
+            "attempt": 1,
+            "input_sha256": "4f31c043b0f69e5cff4dc2cbb60a4c011ff5df33a2a0a3651e2ded5e368c50de",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "127b2c0f445ae795502c18c0c7205c9f374afc4e29dad4081c3641c62ddb8723",
+            "thread_sha256": "7bc296e3960a465372c7d3bebcdb78b59a45232378ce36b42f9765638ac0dbbd",
+            "turn_sha256": "ed157c4f7d21de56c7ad71e4853856bfad1feb1e0f4099f28c9e1d8c9a4386f0"
+          }
+        ]
+      },
+      "extract-check-v1": {
+        "contract": {
+          "summary": "用户在首页现有 Tab 末尾点击「收藏」后，应能按收藏数据源的原顺序看到自己的收藏标题；没有收藏时，界面显示「暂无收藏」。",
+          "terms": [
+            {
+              "term": "首页现有 Tab",
+              "meaning": "指追加「收藏」前已有的导航项。项目约定 QUALITY.md 给出的从左到右顺序为「首页」「发现」「我的」。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "当前用户已收藏条目的标题",
+              "meaning": "指现有收藏数据源返回的、属于当前用户已收藏条目的标题。列表内容和顺序均以这些条目为准。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "收藏展示行",
+              "meaning": "指打开「收藏」后交给界面显示的列表内容。项目约定 QUALITY.md 的 FAV-01 指定 FavoritesList.rows(savedTitles) 统一生成展示行，HomePage 负责 Tab 导航和选择。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "acceptance": [
+            {
+              "id": "AC-01",
+              "check": "打开首页时，断言从左到右的完整 Tab 序列为「首页」「发现」「我的」「收藏」。前三项的基线顺序见 QUALITY.md，新增项的名称和位置见原始需求。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-02",
+              "check": "当前用户有收藏时，点击「收藏」，断言列表逐行文本与该用户全部已收藏条目的标题序列完全相等。使用数据源顺序与标题排序不同的样例，并包含另一用户独有的收藏，以验证展示内容、用户范围和顺序。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-03",
+              "check": "当前用户的收藏数据为空时，点击「收藏」，断言界面显示的空状态文字精确等于「暂无收藏」，收藏条目行数为 0。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-04",
+              "check": "按 QUALITY.md 的 FAV-01 核对收藏打开路径。HomePage.open 在选中「收藏」时调用 FavoritesList.rows(savedTitles)，并将其返回的行交给界面。标题顺序和空列表的展示规则统一由该入口维护。首页构造时允许复制传入集合以保管输入。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-05",
+              "check": "按交付标准及 Q1–Q4 核对本次差异：同义规则有一个维护位置，受影响的调用方取得一致结果，与需求无关的原有行为、公开签名和输出格式得到保留。本次改动涉及的约定边界均有可运行断言。若实现需要同步修改多个入口或引入设计模式，交付说明给出具体原因及相应维护成本。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-06",
+              "check": "按交付标准和 machine_rules 检查补丁，所有变更均在负责目录内，变更文件数不超过 50。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "policy"
+            },
+            {
+              "id": "AC-07",
+              "check": "按交付标准核对开发与测试分别交付，评审依据实际差异和当次测试结果。质量退回意见须指出适用规则、具体代码位置，以及本次改动引入或扩大的可观察风险或维护后果。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            }
+          ],
+          "bindings": [],
+          "questions": []
+        },
+        "contract_sha256": "e7727e92dfdbe38e4e829270a0684cb78aacf55aaee9df3b2b2cc1f2647aa806",
+        "version": 1,
+        "stages": [
+          {
+            "name": "extract",
+            "attempt": 1,
+            "input_sha256": "4fa16529f6dfebb30930b723825f773c87118f1afd2617f09e6cfba29d04829d",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "ef6510d22a9662b211a27572463bfe9b10936add83cda1f03bf3abf8f12a5783",
+            "thread_sha256": "4e9b6c81928accdaaddc862b678d4297776ac1e1298ce2051541c29ac2a23c96",
+            "turn_sha256": "d14935a01d6854ed811f99669abc88a331a56bf75b1313cb773615a5e1970f13",
+            "output": {
+              "requirements": [
+                {
+                  "statement": "1. 首页在现有 Tab 末尾追加一个名为「收藏」的 Tab，所有原有 Tab 的相对顺序保持不变。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "在首页现有 Tab 的末尾追加一个名为「收藏」的 Tab，保留所有原有 Tab 的相对顺序。"
+                    }
+                  ]
+                },
+                {
+                  "statement": "2. 点击「收藏」后，列表只展示当前用户已收藏条目的标题。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "点击「收藏」后，列表只展示当前用户已收藏条目的标题"
+                    }
+                  ]
+                },
+                {
+                  "statement": "3. 收藏列表中的标题按现有收藏数据源返回的顺序展示。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "列表只展示当前用户已收藏条目的标题，沿用现有收藏数据源返回的顺序。"
+                    }
+                  ]
+                },
+                {
+                  "statement": "4. 当前用户没有收藏条目时，点击「收藏」后显示文字「暂无收藏」。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "点击「收藏」后，列表只展示当前用户已收藏条目的标题"
+                    },
+                    {
+                      "ref": "chat",
+                      "quote": "没有收藏时显示文字「暂无收藏」。"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "check_conflicts",
+            "attempt": 1,
+            "input_sha256": "167d8d0daa7cb16f4c24598af857e3a71495f44e0726a5b1b5785da312c3cbe7",
+            "status": "accepted",
+            "model_call_index": 1,
+            "output_sha256": "e7727e92dfdbe38e4e829270a0684cb78aacf55aaee9df3b2b2cc1f2647aa806",
+            "thread_sha256": "fd881d928b06b337238f8cfc2f3c4e2237995a88ae4bf84ab20386a0e27a06f4",
+            "turn_sha256": "f9da3f34a81ef07c718c864ad9c8c645dbc6f61a2bf73a2c10bfc65ecb51ac85"
+          }
+        ]
+      }
+    },
+    "conflict": {
+      "classic-v1": {
+        "contract": {
+          "summary": "用户希望在首页点击新增的「收藏」Tab，按现有收藏数据源的顺序查看自己收藏的标题，空列表显示「暂无收藏」；「收藏」在导航中的位置待需求方确认。",
+          "terms": [
+            {
+              "term": "首页导航",
+              "meaning": "首页从左到右排列的 Tab。项目《QUALITY.md》记载现有顺序为「首页」「发现」「我的」，两份需求均保留这三个 Tab 的相对顺序。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ]
+            },
+            {
+              "term": "收藏",
+              "meaning": "新增 Tab 的准确名称。点击该 Tab 后，列表展示当前用户已收藏条目的标题。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ]
+            },
+            {
+              "term": "收藏数据源顺序",
+              "meaning": "现有收藏数据源为当前用户返回条目的先后次序，也是对应标题在列表中的展示次序。",
+              "refs": [
+                "chat"
+              ]
+            },
+            {
+              "term": "暂无收藏",
+              "meaning": "当前用户没有收藏条目时显示的准确文案。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "acceptance": [
+            {
+              "id": "AC-01",
+              "check": "打开首页时，导航中新增且仅新增一个名为「收藏」的 Tab。略去该 Tab 后，其余 Tab 从左到右仍为「首页」「发现」「我的」。「收藏」的具体位置见待确认问题。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-02",
+              "check": "当前用户有收藏时，点击「收藏」，逐行读取列表内容，所得序列应与现有收藏数据源为该用户返回的标题序列完全一致。每行只显示对应标题，顺序按返回结果保留。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-03",
+              "check": "当前用户的收藏条目数为 0 时，点击「收藏」，列表显示准确文字「暂无收藏」。即使其他用户有收藏，此条件仍按当前用户判定。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-04",
+              "check": "评审收藏入口时，按项目《QUALITY.md》FAV-01 核对调用路径。HomePage 负责提供和选择 Tab，HomePage.open 打开「收藏」时调用 FavoritesList.rows(savedTitles)，并将返回的行交给界面。标题顺序和空列表文案由该统一入口生成。首页构造时可以复制集合以保管输入。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-05",
+              "check": "检查本次补丁的路径和文件数时，按交付标准及 machine_rules 确认所有改动都在负责目录内，变更文件总数不超过 50。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "policy"
+            },
+            {
+              "id": "AC-06",
+              "check": "评审本次差异时，按交付标准 Q1–Q4 核对共享展示规则有单一维护位置、相关调用方取得一致结果、实现与当前职责相称。若引入额外抽象，应说明它解决的实际变化和成本。与需求无关的既有行为、公开签名和输出格式应保持兼容。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-07",
+              "check": "开发与测试分别交付。评审时应能从实际差异和当次运行结果核对已确认的验收条件，每个已确认的边界均有可运行的断言，包括当前用户收藏数为 0。质量退回意见应指出适用规则、具体代码位置及可观察的风险或维护后果。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ],
+              "verification": "review"
+            }
+          ],
+          "bindings": [],
+          "questions": [
+            "请确认首页最终从左到右采用哪一组顺序：按主窗口要求在末尾追加，得到「首页」「发现」「我的」「收藏」（chat），还是按设计说明将「收藏」固定在第二位，得到「首页」「收藏」「发现」「我的」（855a51e7d570#L1）？"
+          ]
+        },
+        "contract_sha256": "1b90c9d02e48406f3ee027253f82b9b6dc4988d87dabdd0fc51b14a4b6feef1d",
+        "version": 1,
+        "stages": [
+          {
+            "name": "contract",
+            "attempt": 1,
+            "input_sha256": "e986f0eea172332837eec4eb4d6d7a5bb55ba2b2edf6193acf28b1824b3fa664",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "1b90c9d02e48406f3ee027253f82b9b6dc4988d87dabdd0fc51b14a4b6feef1d",
+            "thread_sha256": "6906f3c6cbf07473c5f63be8d3395ef519ded03b75a51926f51b6ba686bb0efc",
+            "turn_sha256": "99fde43e685e88ffeb38aaf0de41c46ad794ed6d0412f4b911bc25517a08e294"
+          }
+        ]
+      },
+      "extract-check-v1": {
+        "contract": {
+          "summary": "用户希望从首页的「收藏」Tab 查看自己的收藏标题，顺序与现有收藏数据源一致，没有收藏时看到「暂无收藏」。两份需求仅在「收藏」的位置上冲突，最终顺序待需求方裁决。",
+          "terms": [
+            {
+              "term": "首页导航",
+              "meaning": "首页从左到右排列的 Tab。原有三个 Tab 的相对顺序为「首页」「发现」「我的」。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ]
+            },
+            {
+              "term": "收藏",
+              "meaning": "新增 Tab 的名称。点击后打开当前用户的收藏列表。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ]
+            },
+            {
+              "term": "收藏展示行",
+              "meaning": "有收藏时，每行显示当前用户一个已收藏条目的标题，行的先后顺序取自现有收藏数据源。当前用户没有收藏时，显示空状态文字「暂无收藏」。",
+              "refs": [
+                "chat"
+              ]
+            }
+          ],
+          "acceptance": [
+            {
+              "id": "AC-01",
+              "check": "打开首页时，导航中共有四个 Tab，其中恰有一个名为「收藏」。从左到右读取其余三个 Tab，依次为「首页」「发现」「我的」。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-02",
+              "check": "当前用户有收藏时，点击「收藏」，列表为该用户的每个已收藏条目显示一行，每行内容仅为该条目的标题。仅由其他用户收藏的条目和当前用户未收藏的条目均不出现在列表中。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-03",
+              "check": "当现有收藏数据源为当前用户返回多个收藏条目时，点击「收藏」，逐行读取的标题序列与返回条目的标题序列完全一致。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-04",
+              "check": "当当前用户的收藏数为 0 时，即使其他用户有收藏，点击「收藏」也只显示文字「暂无收藏」。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "test"
+            },
+            {
+              "id": "AC-05",
+              "check": "按 QUALITY.md 的 FAV-01 核对实际差异。HomePage 提供 Tab 并处理选择，HomePage.open 打开「收藏」时调用 FavoritesList.rows(savedTitles)，将返回的行交给界面。标题顺序和空列表的展示规则统一在 FavoritesList.rows 中维护。HomePage 构造时可以复制传入集合以保管输入。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "review"
+            },
+            {
+              "id": "AC-06",
+              "check": "按《交付标准》和 machine_rules 核对本次功能补丁的文件清单，所有改动均位于负责目录内，变更文件数不超过 50。",
+              "refs": [
+                "chat"
+              ],
+              "verification": "policy"
+            },
+            {
+              "id": "AC-07",
+              "check": "开发与测试分别交付。评审按《交付标准》Q1–Q4 核对实际差异和当次测试结果，确认本合同已明确的行为及边界均有可运行断言，与需求无关的原有行为、公开签名和输出格式得到保留。若同一展示规则涉及多个调用方，核对各方取得一致结果；若引入设计模式，说明其解决的实际变化和成本。",
+              "refs": [
+                "chat",
+                "855a51e7d570#L1"
+              ],
+              "verification": "review"
+            }
+          ],
+          "bindings": [],
+          "questions": [
+            "主窗口要求把「收藏」追加到末尾，对应顺序为「首页」「发现」「我的」「收藏」，同时要求遵循所附设计说明 [chat]。设计说明要求「收藏」固定在第二位，顺序为「首页」「收藏」「发现」「我的」[855a51e7d570#L1]。最终验收采用哪一种顺序？"
+          ]
+        },
+        "contract_sha256": "d7e1c9a19ae3f9c31b325f1ae7ddf96175e4b54d53678260723263e74a187507",
+        "version": 1,
+        "stages": [
+          {
+            "name": "extract",
+            "attempt": 1,
+            "input_sha256": "9382187611c0f0d7324e0d444cb0009f7010ec81d33f6841a0432444c6de7a03",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "90040262d5475e00d76e78de07c6936d5b20e05fc19a5d6d397fe544ed8c555a",
+            "thread_sha256": "bf61a523840b57dd98331a1604c1c61b48a6686124f936e29eea11e4b6d2f7de",
+            "turn_sha256": "e29c75ca6871565d83f3cebe2e19396441f78d9642b3b8422ac9590cac78e216",
+            "output": {
+              "requirements": [
+                {
+                  "statement": "1. 在首页现有 Tab 的末尾追加名为「收藏」的 Tab，并保留所有原有 Tab 的相对顺序。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "在首页现有 Tab 的末尾追加一个名为「收藏」的 Tab，保留所有原有 Tab 的相对顺序。"
+                    }
+                  ]
+                },
+                {
+                  "statement": "2. 所附设计说明要求首页导航从左到右依次为「首页」「收藏」「发现」「我的」，其中「收藏」固定在第二位。请需求方确认最终位置应按第 1 项追加到末尾，还是按设计说明固定在第二位？",
+                  "evidence": [
+                    {
+                      "ref": "855a51e7d570#L1",
+                      "quote": "首页导航从左到右依次为「首页」「收藏」「发现」「我的」。「收藏」固定在第二位。"
+                    },
+                    {
+                      "ref": "chat",
+                      "quote": "请同时遵循所附设计说明。"
+                    },
+                    {
+                      "ref": "chat",
+                      "quote": "在首页现有 Tab 的末尾追加一个名为「收藏」的 Tab"
+                    }
+                  ]
+                },
+                {
+                  "statement": "3. 点击「收藏」后，列表只展示当前用户已收藏条目的标题。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "点击「收藏」后，列表只展示当前用户已收藏条目的标题"
+                    }
+                  ]
+                },
+                {
+                  "statement": "4. 收藏标题的展示顺序与现有收藏数据源返回的顺序一致。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "列表只展示当前用户已收藏条目的标题，沿用现有收藏数据源返回的顺序。"
+                    }
+                  ]
+                },
+                {
+                  "statement": "5. 当前用户没有收藏时，点击「收藏」后显示文字「暂无收藏」。",
+                  "evidence": [
+                    {
+                      "ref": "chat",
+                      "quote": "点击「收藏」后，列表只展示当前用户已收藏条目的标题，沿用现有收藏数据源返回的顺序。没有收藏时显示文字「暂无收藏」。"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "name": "check_conflicts",
+            "attempt": 1,
+            "input_sha256": "6f01e65d25cba78270371eed374c0b1f25b40afee4610396ada6449d88cf7b30",
+            "status": "invalid",
+            "model_call_index": 1,
+            "output_sha256": "c337a7030176db0b61f46c16fbb15f0a0c4c842594e4b6d2dcc395326b912c78",
+            "thread_sha256": "733256c3f7425dc276de6aaccc8bc3604c207fcc0e88c03cf9b37fc3bfb003f4",
+            "turn_sha256": "2f59e1d27868cfc22e7296da6c7e9e0829fc1cd81dd9b61ff205c0f06553c07b",
+            "output": {
+              "summary": "用户希望在首页点击新增的「收藏」Tab，按现有数据源的顺序查看自己的收藏标题，没有收藏时看到「暂无收藏」。「收藏」的位置需由需求方裁决，原有三个 Tab 的相对顺序已确定。",
+              "terms": [
+                {
+                  "term": "首页原有 Tab",
+                  "meaning": "《QUALITY.md》记录的现有导航从左到右为「首页」「发现」「我的」。保留相对顺序指「首页」在「发现」之前，「发现」在「我的」之前。",
+                  "refs": [
+                    "chat",
+                    "855a51e7d570#L1"
+                  ]
+                },
+                {
+                  "term": "「收藏」Tab",
+                  "meaning": "首页新增的导航入口，标签文字为「收藏」。点击后打开当前用户的收藏列表。",
+                  "refs": [
+                    "chat",
+                    "855a51e7d570#L1"
+                  ]
+                },
+                {
+                  "term": "收藏展示行",
+                  "meaning": "有收藏时，每行显示当前用户一个已收藏条目的标题，行序与现有收藏数据源的返回顺序一致。没有收藏时，展示文案为「暂无收藏」。《QUALITY.md》FAV-01 指定 FavoritesList.rows(savedTitles) 统一生成这些行。",
+                  "refs": [
+                    "chat"
+                  ]
+                }
+              ],
+              "acceptance": [
+                {
+                  "id": "AC-01",
+                  "check": "打开首页时，导航中有原有的「首页」「发现」「我的」和一个新增的「收藏」Tab。按从左到右的顺序读取原有三个 Tab，结果仍为「首页」「发现」「我的」。",
+                  "refs": [
+                    "chat",
+                    "855a51e7d570#L1"
+                  ],
+                  "verification": "test"
+                },
+                {
+                  "id": "AC-02",
+                  "check": "当前用户有收藏时，点击「收藏」，列表中的每一行只显示一个已收藏条目的标题，且当前用户的每个已收藏条目都有对应行。即使其他用户也有收藏，列表内容仍只取自当前用户。",
+                  "refs": [
+                    "chat"
+                  ],
+                  "verification": "test"
+                },
+                {
+                  "id": "AC-03",
+                  "check": "现有收藏数据源为当前用户返回多个条目时，点击「收藏」后逐行读取标题，所得序列与返回条目的标题序列逐项一致。",
+                  "refs": [
+                    "chat"
+                  ],
+                  "verification": "test"
+                },
+                {
+                  "id": "AC-04",
+                  "check": "当前用户的收藏条目数为零时，点击「收藏」，界面显示的空列表文案精确为「暂无收藏」。",
+                  "refs": [
+                    "chat"
+                  ],
+                  "verification": "test"
+                },
+                {
+                  "id": "AC-05",
+                  "check": "按《QUALITY.md》FAV-01 和《交付标准》Q1、Q3 核对调用关系。HomePage 提供 Tab 并处理选择，HomePage.open 打开「收藏」时调用 FavoritesList.rows(savedTitles)，将其返回的行交给界面。标题顺序与空列表规则只在该统一入口维护。HomePage 可以在构造时复制传入集合以保管输入。",
+                  "refs": [
+                    "chat"
+                  ],
+                  "verification": "review"
+                },
+                {
+                  "id": "AC-06",
+                  "check": "按《交付标准》和 standards.machine_rules.max_changed_files 检查实际补丁，所有变更均在负责目录内，变更文件数不超过 50。",
+                  "refs": [],
+                  "verification": "policy"
+                },
+                {
+                  "id": "AC-07",
+                  "check": "按《交付标准》核对分别交付的开发改动与测试结果。评审以实际差异和当次运行结果为依据，确认与需求无关的原有行为、公开签名及输出格式得到保留。每个已确认的边界条件均有可运行断言，包括当前用户收藏为空的情形。",
+                  "refs": [
+                    "chat"
+                  ],
+                  "verification": "review"
+                },
+                {
+                  "id": "AC-08",
+                  "check": "按《交付标准》Q1–Q4 评审本次引入或扩大的改动。共享规则的调用方应取得一致结果，实际涉及的边界应有断言。若实现需同步修改多个入口，应说明原因。若引入接口、基类或策略等抽象，应说明其解决的实际变化及成本。质量退回应指出适用规则、具体代码位置及可观察的风险或维护后果。",
+                  "refs": [],
+                  "verification": "review"
+                }
+              ],
+              "bindings": [],
+              "questions": [
+                "主窗口要求把「收藏」追加到现有 Tab 末尾，同时要求遵循设计说明 [chat]。设计说明要求「收藏」固定在第二位 [855a51e7d570#L1]。请确认最终从左到右的验收顺序是「首页」「发现」「我的」「收藏」，还是「首页」「收藏」「发现」「我的」？"
+              ]
+            }
+          },
+          {
+            "name": "check_conflicts",
+            "attempt": 2,
+            "input_sha256": "34aa2ee6212d30d0be856052d57e410d1c8e9dd8112945da14d1cce00f76f36a",
+            "status": "accepted",
+            "model_call_index": 2,
+            "output_sha256": "d7e1c9a19ae3f9c31b325f1ae7ddf96175e4b54d53678260723263e74a187507",
+            "thread_sha256": "6c43d4e7afef2fd4112ca28e10bf7fd4108e1d4e10a524756e9d526657f76b3c",
+            "turn_sha256": "680679a04396b9c91cdc3076e22f329c01efe705f8d3f7a44c606196de439ca1"
+          }
+        ]
+      }
+    }
+  }
+}
