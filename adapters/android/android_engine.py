@@ -546,7 +546,7 @@ def create_patch(scratch, baseline, changes):
 
 def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_id=None, *,
                 dispatch, before_review=None, review_dispatch=None, test_acceptance_ids=None, bound_paths=()):
-    from android_discovery import DiscoveryError, discover
+    from android_discovery import discover
 
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -586,13 +586,7 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["stages"][stage] = "passed"
 
         stage = "discovery"
-        try:
-            plan = discover(trusted_repo, base, requirement, acceptance)
-        except DiscoveryError as error:
-            # If the request has no module match, try physical locations of its validated symbol bindings.
-            if not error.candidates or not bound_paths:
-                raise
-            plan = discover(trusted_repo, base, requirement, [*acceptance, *bound_paths])
+        plan = discover(trusted_repo, base, requirement, acceptance, bound_paths=bound_paths)
         broker.check_public(plan)
         records, direct = task_plan(plan)
         originals, proots, troots, contexts = snapshot(trusted_repo, base, plan)

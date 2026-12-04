@@ -177,6 +177,19 @@ class BridgeTest(unittest.TestCase):
         self.assertIn("Math.max", (self.repo / JAVA).read_text())
         self.assertTrue((self.repo / JTEST).is_file())
 
+    def test_only_the_owning_module_is_selected_from_a_bound_symbol_path(self):
+        from adapters.android.android_discovery import choose_modules
+        directories = {":app": "features/app", ":parent": "features", ":core": "core"}
+        sources = {module: set() for module in directories}
+        docs = {module: "" for module in directories}
+        bound = "features/app/src/main/java/sample/core/Favorites.java"
+        selected, reasons = choose_modules("请处理", [], directories, sources, docs, bound_paths=[bound])
+        self.assertEqual(selected, [":app"])
+        self.assertIn(bound, reasons[0])
+        selected, reasons = choose_modules("调整 :core", [], directories, sources, docs, bound_paths=[bound])
+        self.assertEqual(selected, [":core"])
+        self.assertNotIn(bound, str(reasons))
+
     def test_android_refuses_test_without_a_matching_behavior(self):
         self.fixture("android")
         def unrelated(backend, model, role, docs, schema):

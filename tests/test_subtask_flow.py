@@ -33,6 +33,8 @@ class SubtaskTests(test_archive.ArchiveFixture):
         self.broken_implementation = False
 
     def role(self, backend, model, role, doc, schema):
+        if role in ("coordinator", "reviewer"):
+            self.assertEqual(doc["requirement_sources"][0]["parent_request_background"], self.title)
         if role == "coordinator":
             step = len(self.coordinated)
             self.assertLess(step, len(self.titles))
@@ -82,6 +84,28 @@ class SubtaskTests(test_archive.ArchiveFixture):
     def run_batch(self):
         with patch("providers.call_role", side_effect=self.role):
             return subtask_flow.run_subtasks(self.job, self.flow.config, self.title, self.documents, self.titles)
+
+    def test_parent_goal_cannot_authorize_another_subtasks_feature(self):
+        scope = "在首页显示收藏数量。"
+        request = read(self.job / "request.json")
+        request["subtasks"] = [scope]
+        save(self.job / "request.json", request)
+        roles = []
+        def from_parent(backend, model, role, docs, schema):
+            roles.append(role)
+            self.assertEqual(role, "coordinator")
+            source = docs["requirement_sources"][0]
+            self.assertEqual(source["parent_request_background"], "新增收藏 Tab")
+            self.assertEqual(source["segments"], [{"id": "chat", "text": scope}])
+            return {"summary": self.title, "terms": [], "bindings": [], "questions": [], "acceptance": [{
+                "id": "A", "verification": "test", "verification_hint": self.title,
+                "evidence": [{"ref": "chat", "quote": self.title}]}]}, {"fixture": True}
+        with patch("providers.call_role", side_effect=from_parent):
+            server.work(self.run_id)
+        result = server.status(self.run_id)["result"]
+        self.assertEqual(result["status"], "blocked", result)
+        self.assertIn("连续原文", result["reason"])
+        self.assertEqual(roles, ["coordinator", "coordinator"])
 
     def test_reviewed_chain_regression_and_release_archive(self):
         server.set_coordinator_strategy("extract-check-v1")

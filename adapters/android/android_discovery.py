@@ -227,7 +227,7 @@ def semantic_evidence(text, docs):
     return out
 
 
-def choose_modules(requirement, acceptance, directories, source_index, docs):
+def choose_modules(requirement, acceptance, directories, source_index, docs, *, bound_paths=()):
     text = "\n".join([requirement, *acceptance])
     explicit = []
     for name, directory in directories.items():
@@ -253,6 +253,14 @@ def choose_modules(requirement, acceptance, directories, source_index, docs):
         if navigation_request(requirement):
             reasons[next(iter(directories))].append("唯一已注册的业务模块，继续按导航入口定位源码")
     if not reasons:
+        # A symbol path belongs to its deepest enclosing Gradle module.
+        for bound in bound_paths:
+            path = PurePosixPath(bound)
+            owners = [name for name, directory in directories.items() if path.is_relative_to(directory)]
+            if owners:
+                owner = max(owners, key=lambda name: len(PurePosixPath(directories[name]).parts))
+                reasons[owner].append("已绑定公开符号的所属模块 " + bound)
+    if not reasons:
         candidates = sorted({m for owners in by_symbol.values() for m in owners}) or sorted(directories)
         options = [{"module": n, "symbols": sorted(source_index[n] - {"androidmanifest"})[:8]}
                    for n in candidates[:12]]
@@ -272,7 +280,7 @@ def closure(seeds, edges):
     return result
 
 
-def discover(repo, base, requirement, acceptance):
+def discover(repo, base, requirement, acceptance, *, bound_paths=()):
     if not isinstance(base,str) or not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", base):
         fail("模块发现需要已解析的 Git 提交编号。")
     rows = git(repo,"ls-tree","-r","-l","-z",base).split(b"\0")
@@ -355,7 +363,8 @@ def discover(repo, base, requirement, acceptance):
         symbol_index[name] = symbols
     if not types:
         fail("未发现具备可识别构建描述的模块。")
-    direct, reasons = choose_modules(requirement, acceptance, {k: dirs[k] for k in types}, symbol_index, docs)
+    direct, reasons = choose_modules(requirement, acceptance, {k: dirs[k] for k in types}, symbol_index, docs,
+                                     bound_paths=bound_paths)
     if "android" not in types.values():
         fail("项目需要至少一个已识别的 Android 应用或库模块。")
     reverse = defaultdict(set)

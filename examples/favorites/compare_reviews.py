@@ -18,7 +18,9 @@ def deliveries(model, duplicate):
     def reply(backend, selected, role, docs, schema):
         if role == "coordinator":
             contract = {"summary": REQUEST, "terms": [], "questions": [], "bindings": [],
-                        "acceptance": [{"id": "B1", "check": REQUEST, "verification": "test", "refs": ["chat"]}]}
+                        "acceptance": [{"id": "B1", "verification": "test",
+                                        "evidence": [{"ref": "chat", "quote": REQUEST}],
+                                        "verification_hint": "依次打开首页和收藏，核对原内容及收藏标题顺序。"}]}
             return contract, {"role": role, "source": "public scripted example"}
         answer, receipt = fixed_roles(backend, selected, role, docs, schema)
         if role == "developer" and duplicate:

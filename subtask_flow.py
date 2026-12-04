@@ -252,9 +252,8 @@ def run_subtasks(job, config, title, files, subtasks, *, meter=None):
                     "status": "running", "coordinator_strategy": strategy}
             progress["steps"].append(step)
             save(journal, progress)
-            prompt = f"总需求（背景）：{title}\n本轮仅实现子任务 {index}/{len(subtasks)}：{task}"
-            child_docs = [{"name": "主窗口", "sha256": sha(prompt.encode()),
-                           "segments": [{"id": "chat", "text": prompt}], "warnings": []}, *attachments]
+            child_docs = [{"name": "主窗口", "sha256": sha(task.encode()), "parent_request_background": title,
+                           "segments": [{"id": "chat", "text": task}], "warnings": []}, *attachments]
 
             def checkpoint(base_commit, patch, postimages):
                 if base_commit != parent or "commit" in step:
@@ -269,8 +268,7 @@ def run_subtasks(job, config, title, files, subtasks, *, meter=None):
 
             if meter is not None:
                 meter.step = index
-            report = workflow.run_job(child_config, prompt, [], folder, checkpoint=checkpoint, source_docs=child_docs,
-                                      scope_request=task, meter=meter)
+            report = workflow.run_job(child_config, task, [], folder, checkpoint=checkpoint, source_docs=child_docs, meter=meter)
             report_bytes = (folder / "report.json").read_bytes()
             if json.loads(report_bytes) != report:
                 raise WorkflowError("子任务报告与执行返回的版本不一致。")
