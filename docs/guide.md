@@ -1,0 +1,112 @@
+# 项目配置与交付
+
+[返回快速入门](../README.md) · [English](guide.en.md)
+
+## 用自带项目试跑
+
+在 Polyflow 根目录运行以下命令，选择一个全新的示例目录。这个 Python 示例只使用标准库。PDF 附件需要 Poppler 的 `pdfinfo` 和 `pdftotext`，可以用 `brew install poppler` 安装。
+
+```sh
+mkdir ../polyflow-demo && cp -R sample-project ../polyflow-demo/project
+python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sample-inputs \
+  --standards ./standards.md --policy ./sample-policy.json --require-red --state ../polyflow-demo/state
+```
+
+在 Codex 中打开并信任输出的 `console` 目录，发送“请按《01-配送提示.md》《02-边界验收.xlsx》《03-界面显示.pdf》实现配送倒计时，给我看测试和评审”。`--require-red` 要求新增测试先在旧代码上失败。收到工单号后可以查用量，验收后再确认写回。[指标与排查](architecture.md#工单用量)
+
+## 一个需求按子任务提交
+
+把控制台绑定到一个有干净基线的 Git 项目后，可以直接在同一个 Codex 窗口说：
+
+> 新增收藏 Tab，请分两次提交。第一步按数据源顺序展示我的收藏标题，无收藏时显示空列表。第二步在首页原有 Tab 后追加「收藏」，点击进入上一步的列表。每步测试通过再提交，逐笔评审，最后跑整体回归。
+
+主窗口用一次 `start_job` 派单，`subtasks` 数组的顺序就是交付顺序。也可以从终端派同一单。将下方的 `../android-state` 换成绑定该 Git 项目时使用的状态目录。
+
+```sh
+python3 manage.py --state ../android-state run --title '新增收藏 Tab' \
+  --subtask '按数据源顺序展示我的收藏标题，无收藏时显示空列表' \
+  --subtask '保留原首页，在原有 Tab 后追加收藏，点击打开收藏列表'
+```
+
+每步的源码和测试放进同一笔提交。评审通过后下一步从这笔提交开始。最后，Polyflow 对完整版本重新运行项目适配器支持的测试，并检查各步声明的新增用例都实际通过。在窗口说“列出每笔提交的测试、改动和评审意见”，或用 `manage.py status` 查看 `result.steps` 和 `result.final_regression`。在同一个窗口说“打开第 2 笔提交的实际改动”，主窗口会调用 `status(run_id, step=2)`。终端等价命令是 `python3 manage.py --state ../android-state status <任务编号> --step 2`。完整差异也可在业务仓库用 `git show <提交号>` 查看。
+
+交付在业务仓库的本地 `polyflow/<任务编号>` 分支上，由你决定何时合并。子任务测试失败会在提交前停止；评审退回会保留对应提交和原因；最终回归失败时，整单仍待处理。发布后可用包含完整提交链和交付内容的发布版本预览归档。整单补丁模式仍按上面的“查看和写回”操作。
+
+**用自带 Android 项目复现。** 准备示例所需的 Android SDK、JDK 和离线 Gradle 环境后运行下列命令。输出目录须为全新目录。示例固定前三个岗位的交付，以便重复比较；Git 提交和 Gradle 测试均在本机执行。添加 `--live-reviewer 你的Codex模型名` 可以让已登录的评审模型按真实提交评审。[复现环境和命令](../examples/favorites/README.md) · [示例入口](../examples/favorites/run.py)
+
+```sh
+python3 examples/favorites/run.py --output ../favorites-run
+```
+
+## 两种写法都通过测试，评审怎样判断
+
+「首页和个人页都显示收藏数量」有两份可以运行的实现。用同一组测试验证两个页面，再让评审者看实际 diff，按需补读同一版本的调用方。示例把每份补丁、评审意见和改动计数规则的影响放在一起。[收藏数量对照实验](../examples/favorite-count/README.md) · [四条团队质量标准](../standards.md#代码质量)
+
+## 发布后归档一单
+
+可以用「新增收藏 Tab」在独立 Android 仓库里复现一张完整工单，从 Codex 发送需求，经历 Gradle 测试、模型评审、确认写回、Git 发布标签，再预览并确认归档。示例记录了归档后的任务目录和 Git 工作树。[同一张工单的复现步骤与结果](../examples/favorites-lifecycle/README.md)
+
+写回后可继续保留验收材料，直到你确认已发布。届时可在主窗口说“预览归档这单，发布标签是 v1.4.0”。Polyflow 会逐个核对本次改动的文件，要求指定 Git 提交中的源码和测试与已验收的内容完全一致。如果发布前又改过同一个文件，程序会保留这单的材料。发布情况由你确认。使用普通文件夹体验示例时，需要先把交付内容纳入 Git 版本才能归档。
+
+也可在终端操作。将任务编号和版本换成实际值，先预览。
+
+```sh
+run_id='替换为本次任务编号'
+python3 manage.py --state ../polyflow-demo/state archive "$run_id" --revision v1.4.0
+```
+
+核对后，使用预览中的完整提交号确认归档。
+
+```sh
+release_commit='替换为预览返回的完整提交号'
+python3 manage.py --state ../polyflow-demo/state archive "$run_id" --revision "$release_commit" --confirmed
+python3 manage.py --state ../polyflow-demo/state status "$run_id"
+```
+
+确认后，程序清理这单的受管资源。归档完成时会删去需求副本、补丁、测试报告和评审意见，留下一条可按任务编号查询的发布记录。如果清理中断，使用同一个完整提交号再次确认即可继续。[归档流程](../docs/architecture.md#发布后如何归档)
+
+### 让主窗口代管临时 worktree
+
+在 Git 项目的任务中，可以说“给这单创建一个临时工作树，用来做收藏列表，名称用 favorites-list”。主窗口会调用 `create_worktree`，返回路径和起始提交。也可以用同一个任务编号在终端申请：
+
+```sh
+python3 manage.py --state ../polyflow-demo/state worktree "$run_id" --key favorites-list
+```
+
+同一任务用相同名称再次申请，会得到已登记的工作树。发布后预览归档时，可以看到每棵登记工作树的路径、是否可回收及原因。确认时会重新检查。比如本单有两棵，其中一棵有未提交的布局 XML，Polyflow 可以先移除干净的那棵，保留有改动的那棵和本单资料。处理完改动后，用同一发布提交再次确认即可。
+
+新工作树以 detached HEAD 创建。若你在其中提交了子任务，先用本地功能分支保存该提交。即使目录干净，只要仍有提交仅靠这棵工作树保留，Polyflow 也会保留它。锁定的工作树、有未跟踪或被忽略文件的工作树，同样会在预览中说明原因。登记项目需要是 Git 工作区根目录；配置了本地外部内容过滤器时，工具会提示无法安全检查。
+
+只有经此入口创建的工作树能追溯到任务。直接用 `git worktree add` 创建的、你自行维护的以及其他任务的工作树，都由各自的创建者管理。普通文件夹和四个内置岗位仍然可以沿用原有的临时副本流程。
+
+## 换成自己的项目
+
+```sh
+python3 manage.py init --workspace "/绝对路径/你的项目" --state ../polyflow-state
+python3 manage.py --state ../polyflow-state inspect
+python3 manage.py --state ../polyflow-state models
+```
+
+把示例路径换成你的项目根目录，状态目录须位于源码和共享资料目录之外。初始化一次，日常在它生成的控制台派单。需要时用 `--input-root` 登记需求资料目录、用 `--standards` 指定团队标准。Git 工程使用干净的已提交基线，普通文件夹使用临时 Git 快照。若要分配 Claude Code 岗位，还需本机安装 Claude Code，并在模型列表中核对隔离运行环境的登录状态。
+
+### 在主窗口切换协调者
+
+| 在 Codex 项目控制台说 | Polyflow 做什么 |
+| --- | --- |
+| 查看当前协调者的分析方式和可选版本 | 显示本项目配置，旧配置默认使用 `classic-v1` |
+| 把协调者切到「先提取需求、再检查冲突」 | 后续新单使用 `extract-check-v1`。同一岗位、同一模型先按原文摘录，再对照原文检查遗漏与冲突，交回验收条件和问题 |
+| 把协调者切回原版 | 后续新单恢复 `classic-v1`，直接从原文生成规格 |
+
+派单时会记下所选版本；运行中的单、同一单的子任务和重试沿用该单的选择。已有控制台需使用包含这两个工具的 Polyflow 服务。通过 macOS 启动器登记的项目会固定工具包，升级步骤见[启动器说明](../macos/README.md)。
+
+```sh
+python3 manage.py --state ../polyflow-state strategy
+python3 manage.py --state ../polyflow-state set-strategy extract-check-v1
+python3 manage.py --state ../polyflow-state set-strategy classic-v1
+```
+
+两种协调者都产出同一格式的规格；有待澄清的问题时，主窗口先收到问题。[三组收藏需求的实测对照](../examples/coordinator-strategies/README.md)
+
+- **岗位和模型。** 在窗口说“列出可用的模型和当前四个岗位的配置”，再指定要换的岗位、后端和具体模型。目录反映可选模型，每次作业的回执记录实际使用的模型。
+- **岗位说明。** 仓库中 `private-roles/` 保存四份可公开分发的默认模板。团队内部文档保存在工具及业务仓库之外，用 `--private-root` 绑定包含 `coordinator.md`、`developer.md`、`tester.md`、`reviewer.md` 的独立目录。各角色收到自己的说明和公共标准。
+- **技术栈。** 支持已有测试的无外部依赖 Python `unittest` 与 Node.js `node:test` 项目。Android 适配器处理可静态识别的 Kotlin、Java、布局 XML 与 Gradle 单元测试，需要本机 JDK、Android SDK、匹配的 Gradle 和离线依赖。标准 Go 单模块通过 `--adapter "$PWD/adapters/go_standard.py"` 登记。工具会说明无法执行的项目类型或阶段。

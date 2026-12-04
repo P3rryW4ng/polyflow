@@ -1,0 +1,437 @@
+{
+  "plan": {
+    "base": "da6104b7cf20cc24a83b8bea132a4c5ebe71e5c8",
+    "tree": "dad5210846a511bec4597ea23f214e162e90f360",
+    "request_sha256": "d531ad850e88bc277a98fa274f0e7a7f5261bb2e83bb69611273e95b19963363",
+    "holdout_sha256": "db0ba56dd247055e20584acfa89903d09d2187f34e8f0ce2e227236edbe9de58",
+    "rubric_sha256": "a522e842bd7316509c661f869e8ff6d1cf93d320d6b416160232d2ae6acf547a",
+    "roles": "gpt-6.2-sol",
+    "client": "gpt-6.2-sol",
+    "external_reviewer": "gpt-6.2-astra",
+    "coordinator": "extract-check-v1",
+    "order": [
+      "direct",
+      "polyflow"
+    ],
+    "gradle": {
+      "gradle_task": ":app:testDebugUnitTest",
+      "module_dir": "app",
+      "gradle_version": "8.13"
+    },
+    "trials_per_arm": 1
+  },
+  "arms": {
+    "direct": {
+      "accepted": true,
+      "development_elapsed_ms": 51951,
+      "elapsed_ms": 87057,
+      "candidate_tree": "da004830326eae579e996a74c4b8936cfcfbb3b8",
+      "changed_files": [
+        "app/src/main/java/example/favorites/FavoritesList.java",
+        "app/src/main/java/example/favorites/HomePage.java",
+        "app/src/test/java/example/favorites/FavoritesRegressionTest.java"
+      ],
+      "patch_sha256": "2306a54e11ebf53b238d868215c218cf35af50a01e785a86c830068a79200bba",
+      "external_tests": {
+        "baseline": {
+          "status": "tests_failed",
+          "executed": 5,
+          "failures": 3,
+          "skipped": 0
+        },
+        "candidate": {
+          "status": "passed",
+          "executed": 9,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "common_holdout_tests_passed": 4,
+      "gradle_elapsed_ms": 22716,
+      "client": {
+        "model_requested": "gpt-6.2-sol",
+        "elapsed_ms": 51921,
+        "operations": {
+          "agent_message": 2,
+          "command_execution": 8,
+          "file_change": 1
+        },
+        "usage": {
+          "input_tokens": 86783,
+          "output_tokens": 1674,
+          "cached_input_tokens": 78464,
+          "total_tokens": 88457,
+          "cache_write_input_tokens": 0,
+          "reasoning_output_tokens": 105
+        },
+        "exit_code": 0,
+        "coverage": {
+          "turns": 1,
+          "reported_turns": 1,
+          "known_tokens": 88457
+        }
+      },
+      "external_reviewer": {
+        "model_requested": "gpt-6.2-astra",
+        "elapsed_ms": 12053,
+        "operations": {
+          "agent_message": 1
+        },
+        "usage": {
+          "input_tokens": 17352,
+          "output_tokens": 193,
+          "cached_input_tokens": 0,
+          "total_tokens": 17545,
+          "cache_write_input_tokens": 0,
+          "reasoning_output_tokens": 0
+        },
+        "exit_code": 0,
+        "coverage": {
+          "turns": 1,
+          "reported_turns": 1,
+          "known_tokens": 17545
+        }
+      },
+      "review_checks": {
+        "behavior": true,
+        "ownership": true,
+        "tests": true,
+        "scope": true
+      },
+      "total_tokens": 106002,
+      "known_tokens": 106002,
+      "missing_counts": 0
+    },
+    "polyflow": {
+      "accepted": false,
+      "elapsed_ms": 200398,
+      "client": {
+        "model_requested": "gpt-6.2-sol",
+        "elapsed_ms": 49947,
+        "operations": {
+          "agent_message": 2,
+          "mcp_tool_call": 1
+        },
+        "usage": {
+          "input_tokens": 45898,
+          "output_tokens": 192,
+          "cached_input_tokens": 43392,
+          "total_tokens": 46090,
+          "cache_write_input_tokens": 0,
+          "reasoning_output_tokens": 0
+        },
+        "exit_code": 0,
+        "coverage": {
+          "turns": 1,
+          "reported_turns": 1,
+          "known_tokens": 46090
+        }
+      },
+      "external_reviewer": null,
+      "review_checks": null,
+      "total_tokens": 84541,
+      "known_tokens": 84541,
+      "missing_counts": 0,
+      "native_outcome": {
+        "run_id": "a953c0da-7ef2-5c99-a51f-ca6b007cd7c7",
+        "state": "finished",
+        "status": "blocked",
+        "failed_stage": "coordinator",
+        "contract_checks": [
+          {
+            "name": "extract",
+            "attempt": 1,
+            "status": "accepted"
+          },
+          {
+            "name": "check_conflicts",
+            "attempt": 1,
+            "status": "invalid"
+          },
+          {
+            "name": "check_conflicts",
+            "attempt": 2,
+            "status": "invalid"
+          }
+        ]
+      },
+      "validation_diagnostic_source": "later_read_only_get_usage_on_same_job",
+      "native": {
+        "elapsed_ms": 159919,
+        "total": {
+          "calls": 3,
+          "failed_calls": 2,
+          "call_errors": 0,
+          "validation_rejections": 2,
+          "rework_calls": 1,
+          "rework_tokens": 13839,
+          "elapsed_ms": 159718,
+          "total_tokens": 38451,
+          "input_tokens": 31646,
+          "output_tokens": 6805,
+          "cached_input_tokens": 0,
+          "reasoning_output_tokens": 3696,
+          "missing_usage_calls": 0,
+          "issues": {
+            "contract_rejected": 2,
+            "contract_retry": 1,
+            "invalid_source_ref": 1
+          }
+        },
+        "roles": {
+          "coordinator": {
+            "calls": 3,
+            "failed_calls": 2,
+            "call_errors": 0,
+            "validation_rejections": 2,
+            "rework_calls": 1,
+            "rework_tokens": 13839,
+            "elapsed_ms": 159718,
+            "total_tokens": 38451,
+            "input_tokens": 31646,
+            "output_tokens": 6805,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 3696,
+            "missing_usage_calls": 0,
+            "issues": {
+              "contract_rejected": 2,
+              "contract_retry": 1,
+              "invalid_source_ref": 1
+            }
+          },
+          "developer": {
+            "calls": 0,
+            "failed_calls": 0,
+            "call_errors": 0,
+            "validation_rejections": 0,
+            "rework_calls": 0,
+            "rework_tokens": 0,
+            "elapsed_ms": 0,
+            "total_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 0,
+            "missing_usage_calls": 0,
+            "issues": {}
+          },
+          "tester": {
+            "calls": 0,
+            "failed_calls": 0,
+            "call_errors": 0,
+            "validation_rejections": 0,
+            "rework_calls": 0,
+            "rework_tokens": 0,
+            "elapsed_ms": 0,
+            "total_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 0,
+            "missing_usage_calls": 0,
+            "issues": {}
+          },
+          "reviewer": {
+            "calls": 0,
+            "failed_calls": 0,
+            "call_errors": 0,
+            "validation_rejections": 0,
+            "rework_calls": 0,
+            "rework_tokens": 0,
+            "elapsed_ms": 0,
+            "total_tokens": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 0,
+            "missing_usage_calls": 0,
+            "issues": {}
+          }
+        }
+      },
+      "problem": "native_workflow_blocked_before_common_acceptance"
+    }
+  },
+  "speedup_direct_over_polyflow": null,
+  "elapsed_time_saved_percent": null,
+  "follow_up_after_coordinator_repair": {
+    "polyflow": {
+      "accepted": true,
+      "development_elapsed_ms": 334351,
+      "elapsed_ms": 371263,
+      "candidate_tree": "164343a9ee2a721d4efca635cc2570c2e5f660e0",
+      "changed_files": [
+        "app/src/main/java/example/favorites/FavoritesList.java",
+        "app/src/main/java/example/favorites/HomePage.java",
+        "app/src/test/java/example/favorites/FavoritesAcceptanceTest.java"
+      ],
+      "patch_sha256": "17d2785b64d4cd10fb2c47d0131e53404beea95cd60575213c12c31a67cdd544",
+      "external_tests": {
+        "baseline": {
+          "status": "tests_failed",
+          "executed": 8,
+          "failures": 5,
+          "skipped": 0
+        },
+        "candidate": {
+          "status": "passed",
+          "executed": 12,
+          "failures": 0,
+          "skipped": 0
+        }
+      },
+      "common_holdout_tests_passed": 4,
+      "gradle_elapsed_ms": 23306,
+      "client": {
+        "model_requested": "gpt-6.2-sol",
+        "elapsed_ms": 16601,
+        "operations": {
+          "agent_message": 2,
+          "mcp_tool_call": 1
+        },
+        "usage": {
+          "input_tokens": 45991,
+          "output_tokens": 192,
+          "cached_input_tokens": 43392,
+          "total_tokens": 46183,
+          "cache_write_input_tokens": 0,
+          "reasoning_output_tokens": 0
+        },
+        "coverage": {
+          "turns": 1,
+          "reported_turns": 1,
+          "known_tokens": 46183
+        },
+        "exit_code": 0
+      },
+      "external_reviewer": {
+        "model_requested": "gpt-6.2-astra",
+        "elapsed_ms": 13268,
+        "operations": {
+          "agent_message": 1
+        },
+        "usage": {
+          "input_tokens": 18029,
+          "output_tokens": 208,
+          "cached_input_tokens": 0,
+          "total_tokens": 18237,
+          "cache_write_input_tokens": 0,
+          "reasoning_output_tokens": 0
+        },
+        "coverage": {
+          "turns": 1,
+          "reported_turns": 1,
+          "known_tokens": 18237
+        },
+        "exit_code": 0
+      },
+      "review_checks": {
+        "behavior": true,
+        "ownership": true,
+        "tests": true,
+        "scope": true
+      },
+      "total_tokens": 168266,
+      "known_tokens": 168266,
+      "missing_counts": 0,
+      "native_outcome": {
+        "run_id": "0f6d441d-0de8-5348-b8b7-ab4cadacb71f",
+        "state": "finished",
+        "status": "passed",
+        "failed_stage": null
+      },
+      "native": {
+        "elapsed_ms": 322247,
+        "total": {
+          "calls": 5,
+          "failed_calls": 0,
+          "call_errors": 0,
+          "validation_rejections": 0,
+          "rework_calls": 0,
+          "rework_tokens": 0,
+          "elapsed_ms": 297659,
+          "total_tokens": 103846,
+          "input_tokens": 91037,
+          "output_tokens": 12809,
+          "cached_input_tokens": 26368,
+          "reasoning_output_tokens": 7796,
+          "missing_usage_calls": 0,
+          "issues": {}
+        },
+        "roles": {
+          "coordinator": {
+            "calls": 2,
+            "failed_calls": 0,
+            "call_errors": 0,
+            "validation_rejections": 0,
+            "rework_calls": 0,
+            "rework_tokens": 0,
+            "elapsed_ms": 107597,
+            "total_tokens": 25718,
+            "input_tokens": 20953,
+            "output_tokens": 4765,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 3039,
+            "missing_usage_calls": 0,
+            "issues": {}
+          },
+          "developer": {
+            "calls": 1,
+            "failed_calls": 0,
+            "call_errors": 0,
+            "validation_rejections": 0,
+            "rework_calls": 0,
+            "rework_tokens": 0,
+            "elapsed_ms": 54059,
+            "total_tokens": 42972,
+            "input_tokens": 40691,
+            "output_tokens": 2281,
+            "cached_input_tokens": 26368,
+            "reasoning_output_tokens": 1113,
+            "missing_usage_calls": 0,
+            "issues": {}
+          },
+          "tester": {
+            "calls": 1,
+            "failed_calls": 0,
+            "call_errors": 0,
+            "validation_rejections": 0,
+            "rework_calls": 0,
+            "rework_tokens": 0,
+            "elapsed_ms": 54145,
+            "total_tokens": 14675,
+            "input_tokens": 12274,
+            "output_tokens": 2401,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 1376,
+            "missing_usage_calls": 0,
+            "issues": {}
+          },
+          "reviewer": {
+            "calls": 1,
+            "failed_calls": 0,
+            "call_errors": 0,
+            "validation_rejections": 0,
+            "rework_calls": 0,
+            "rework_tokens": 0,
+            "elapsed_ms": 81858,
+            "total_tokens": 20481,
+            "input_tokens": 17119,
+            "output_tokens": 3362,
+            "cached_input_tokens": 0,
+            "reasoning_output_tokens": 2268,
+            "missing_usage_calls": 0,
+            "issues": {}
+          }
+        }
+      },
+      "coordinator_source_sha256": "fd8ba110006df19da8e316bb366c984debe45684093800c39c776d8ee203888a"
+    },
+    "successful_attempt_speedup_direct_over_polyflow": 0.2345,
+    "successful_attempt_elapsed_time_saved_percent": -326.46,
+    "polyflow_active_ms_across_both_attempts": 571661,
+    "polyflow_total_tokens_across_both_attempts": 252807,
+    "polyflow_known_tokens_across_both_attempts": 252807,
+    "active_time_speedup_direct_over_both_attempts": 0.1523
+  }
+}

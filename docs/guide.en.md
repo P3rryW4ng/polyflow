@@ -1,0 +1,104 @@
+# Project setup and delivery
+
+[Quick start](../README.en.md) · [中文](guide.md)
+
+## Try the bundled project
+
+Run these commands from the Polyflow clone with a fresh demo directory. The Python sample uses the standard library. Its PDF attachment needs Poppler's `pdfinfo` and `pdftotext`, available with `brew install poppler`.
+
+```sh
+mkdir ../polyflow-demo && cp -R sample-project ../polyflow-demo/project
+python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sample-inputs \
+  --standards ./standards.md --policy ./sample-policy.json --require-red --state ../polyflow-demo/state
+```
+
+Open and trust the printed `console` directory in Codex. Ask “Implement the shipping countdown described in 01-配送提示.md, 02-边界验收.xlsx and 03-界面显示.pdf. Show the tests and review.” With `--require-red` a new test must fail on the baseline. Use the job ID to check usage; confirm write-back when satisfied with the result.
+
+## Reading job usage
+
+Use `get_usage` in the project console or `manage.py --state STATE usage RUN_ID`. Role time covers its calls; job time also includes orchestration and local checks such as Gradle. A call is one role invocation. A two-pass coordinator or a reviewer asking for source can make multiple calls without a rework cycle. Record active human time separately if it matters to the comparison.
+
+Check token coverage first. Missing provider reports leave a known subtotal. Cached input is part of input and reasoning tokens are part of output. Use role time and call counts to find slow steps. Compare `call_errors` with `validation_rejections` to distinguish a failed call from a coordinator contract that failed validation. The job's test and review evidence explains candidate rejections. For speed comparisons, use the same starting commit and acceptance gate. Report failures alongside elapsed time for accepted candidates.
+
+## Use your own project
+
+Run this once from the Polyflow directory. Substitute your project path and a separate state directory. Then open the generated console in Codex for everyday use.
+
+```sh
+python3 manage.py init --workspace "/path/to/your/project" --state "../polyflow-state"
+python3 manage.py --state ../polyflow-state inspect
+python3 manage.py --state ../polyflow-state roles
+python3 manage.py --state ../polyflow-state models
+```
+
+- **Project and inputs.** Git projects need a clean, committed baseline. For an ordinary folder, Polyflow creates a temporary Git snapshot. Use `--input-root` for an attachments directory and `--standards` for your team's standards. Keep the state directory outside the project and shared inputs.
+- **Roles and models.** Ask the console to list models and assignments, then name the role, backend and model to change. The model catalog shows choices. A job receipt identifies the model that actually ran.
+- **Private instructions.** The four public templates are in `private-roles/`. To use internal instructions, pass `--private-root` with a separate directory outside the tool and project repositories containing `coordinator.md`, `developer.md`, `tester.md` and `reviewer.md`. Each role receives its own document and the shared standards.
+- **Project support.** Built-in adapters handle dependency-free Python projects using `unittest` and Node.js projects using `node:test`, with existing tests. The Android adapter handles statically discoverable Kotlin, Java and layout XML and runs Gradle unit tests. It needs a JDK, Android SDK, matching Gradle distribution and cached dependencies. For a standard single-module Go project, add `--adapter "$PWD/adapters/go_standard.py"` at initialization.
+
+### Choose how the coordinator analyzes requirements
+
+Ask the console to show the current coordinator strategy. The default `classic-v1` writes the specification directly. With `extract-check-v1`, the same role and model first extract requirements with sources, then check the original brief for omissions and contradictions. Both produce the same contract format. The coordinator returns unresolved questions for clarification.
+
+```sh
+python3 manage.py --state ../polyflow-state strategy
+python3 manage.py --state ../polyflow-state set-strategy extract-check-v1
+python3 manage.py --state ../polyflow-state set-strategy classic-v1
+```
+
+Each job keeps the strategy selected at dispatch through its subtasks and retries. Older configurations default to `classic-v1`. Use a console that points to a version of Polyflow with the strategy tools. Projects registered through the macOS launcher pin their tool version. [Three real comparisons using the same model](../examples/coordinator-strategies/README.md) · [Upgrade a launcher project](../macos/README.md)
+
+## Commit a feature in steps
+
+For a registered Git project with a clean baseline, ask the console to split one feature into ordered subtasks.
+
+> Add a Favorites tab in two commits. First, display my saved titles in source order with an empty list when there are none. Second, append “收藏” after the existing Home tab and open that list on click. Test each step before committing, review each commit, then run the final regression.
+
+The console sends one `start_job` with an ordered `subtasks` array. Here is the equivalent terminal example using the original Chinese fixture.
+
+```sh
+python3 manage.py --state ../android-state run --title '新增收藏 Tab' \
+  --subtask '按数据源顺序展示我的收藏标题，无收藏时显示空列表' \
+  --subtask '保留原首页，在原有 Tab 后追加收藏，点击打开收藏列表'
+```
+
+Each passing step places its code and tests in one commit. The reviewer sees that commit's changes. After approval, the next step starts from that commit. The final regression runs against the complete version and checks that each step's declared new tests actually passed. Ask to see each commit, its tests and the review. The terminal exposes `result.steps` and `result.final_regression`.
+
+```sh
+python3 manage.py --state ../android-state status "$run_id" --step 2
+```
+
+Use `git show <commit>` in the project for the full diff. The commits live on the local `polyflow/<run_id>` branch until you decide to merge. A failed subtask test stops the job before that commit. A rejected review preserves the commit and the reason. A failed final regression leaves the job pending. For archival, choose a release containing the complete commit chain and delivered files.
+
+To try the included Android fixture, prepare its SDK, JDK and offline Gradle environment, choose a fresh output path, then run the command below. The sample fixes the responses for the first three roles for repeatability. It makes real Git commits and runs Gradle locally. Add `--live-reviewer YOUR_CODEX_MODEL` for a live review of each commit. [Environment and example](../examples/favorites/README.md) · [Runner](../examples/favorites/run.py)
+
+```sh
+python3 examples/favorites/run.py --output ../favorites-run
+```
+
+## Archive a released job
+
+Keep the patch and review until you confirm the release. In the console, say “Preview archiving this job against release tag v1.4.0.” Polyflow checks each delivered file against the release commit. If a delivered file has changed again, the job materials stay available. Folder-based projects need a Git release containing the accepted files before archival.
+
+For the CLI, use your job ID and release tag. Read the preview, then confirm with the **full commit ID it returns**.
+
+```sh
+python3 manage.py --state ../polyflow-demo/state archive "$run_id" --revision v1.4.0
+release_commit='replace-with-full-commit-id-from-preview'
+python3 manage.py --state ../polyflow-demo/state archive "$run_id" --revision "$release_commit" --confirmed
+python3 manage.py --state ../polyflow-demo/state status "$run_id"
+```
+
+Confirmation removes job materials, including the requirement copy, patch, test reports and review, and retains a small index linking the job ID to the release commit. If cleanup is interrupted, confirm again with the same full commit ID to continue. The Favorites Tab walkthrough follows a real job from Codex through Gradle, review, write-back, Git release tag and archive. [Full walkthrough and results](../examples/favorites-lifecycle/README.md) · [Archive process](../docs/architecture.md#发布后如何归档)
+
+### Register temporary Git worktrees
+
+Ask “Create a temporary worktree for this job, with the key favorites-list,” or use the command below. `create_worktree` returns a path and base commit. Reusing the same key for the same job returns its registered worktree.
+
+```sh
+python3 manage.py --state ../polyflow-demo/state worktree "$run_id" --key favorites-list
+```
+
+The archive preview lists each registered tree, its proposed action and the reason. Polyflow rechecks at confirmation. It can remove a clean tree while retaining another tree with unsaved work and the job materials. Save the work, then confirm again using the same release commit.
+
+Worktrees start with detached HEAD. Before cleanup, save commits that are reachable only from a worktree on a local branch. Locked trees and trees with untracked or ignored files are retained too. Register the root of a Git worktree as the project. Polyflow reports when external content filters configured in the repository prevent a safe check. Manually created trees and trees belonging to other jobs stay under their respective owners' control. The built-in role workflows can still use their temporary project snapshots.
