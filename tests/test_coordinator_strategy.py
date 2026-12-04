@@ -211,6 +211,73 @@ class CoordinatorStrategyTests(unittest.TestCase):
         self.assertEqual(result["refs"], [segment["id"]])
         self.assertEqual(result["evidence"], [{"ref": segment["id"], "quote": segment["text"], "document": "design.md"}])
 
+    def test_markdown_intake_preserves_chapters_paths_and_original_paragraphs(self):
+        path = self.root / "design.markdown"
+        path.write_bytes(("# 报表\r\n\r\n## 导出 ##\r\n保留表头。\r\n保留列顺序。\r\n\r\n"
+                          "### 文件为空时\r\n跳过。\r\n```md\r\n## 示例标题\r\n```\r\n仍在空文件一节。\r\n"
+                          "## 打印\r\n默认横向。\r\n# 审计\r\n保存日期。\r\n").encode())
+        config = {"workspace": str(self.repo), "input_root": str(self.root), "coordinator_strategy": "markdown-sections-v1"}
+        segments = sources_for(config, "", [path.name])[0]["segments"]
+        by_line = {s["start_line"]: s for s in segments}
+        self.assertEqual(by_line[4]["text"], "保留表头。\r\n保留列顺序。")
+        self.assertEqual((by_line[4]["end_line"], by_line[4]["chapter_line"], by_line[4]["heading_path"]), (5, 3, ["报表", "导出"]))
+        self.assertEqual(by_line[9]["text"], "```md\r\n## 示例标题\r\n```")
+        self.assertEqual(by_line[12]["heading_path"], ["报表", "导出", "文件为空时"])
+        self.assertEqual((by_line[14]["chapter_line"], by_line[14]["heading_path"]), (13, ["报表", "打印"]))
+        self.assertEqual((by_line[16]["chapter_line"], by_line[16]["heading_path"]), (None, ["审计"]))
+        config["coordinator_strategy"] = "classic-v1"
+        original = sources_for(config, "", [path.name])[0]["segments"]
+        self.assertEqual(set(original[0]), {"id", "text"})
+        self.assertIn("保留列顺序。", [s["text"] for s in original])
+
+    def test_markdown_job_checks_citation_paths_on_acceptance_and_clarification(self):
+        path = self.root / "design.md"
+        path.write_text("# 报表\n## 导出\n支持导出。\n保留表头。\n## 通用约束\n为空时跳过。\n")
+        config = {"workspace": str(self.repo), "input_root": str(self.root), "roles": self.roles,
+                  "coordinator_strategy": "markdown-sections-v1"}
+        sources = sources_for(config, "", [path.name])[0]["segments"]
+        first, second = sources[2], sources[4]
+        certain = {"ref": first["id"], "quote": "保留表头。", "heading_path": first["heading_path"]}
+        uncertain = {"ref": second["id"], "quote": second["text"], "heading_path": second["heading_path"]}
+        answer = {"summary": "报表导出", "terms": [], "bindings": [],
+                  "acceptance": [{"id": "AC-1", "evidence": [certain], "verification": "test",
+                                  "verification_hint": "检查报表导出结果包含表头。"}],
+                  "questions": [{"question": "为空时应跳过整份报表还是单个空工作表？", "evidence": [uncertain]}]}
+        cases = [
+            ("acceptance", "heading_path", second["heading_path"], "完整标题路径"),
+            ("questions", "heading_path", first["heading_path"], "完整标题路径"),
+            ("questions", "quote", certain["quote"], "连续原文"),
+        ]
+        for index, (field, key, wrong_value, error) in enumerate(cases):
+            with self.subTest(field=field, key=key):
+                invalid = deepcopy(answer)
+                invalid[field][0]["evidence"][0][key] = wrong_value
+                out = self.root / f"job-{index}"
+                sent = []
+
+                def model(backend, selected, role, docs, schema):
+                    self.assertEqual(role, "coordinator")
+                    sent.append(docs)
+                    self.assertEqual(schema["properties"]["questions"]["items"]["type"], "object")
+                    return deepcopy(invalid if len(sent) == 1 else answer), {"model": selected}
+
+                with patch("providers.call_role", side_effect=model):
+                    report = run_job(config, "", [path.name], out)
+                self.assertEqual(report["status"], "needs_clarification", report)
+                self.assertIn(f"{field}[0].evidence", sent[1]["format_feedback"])
+                self.assertIn(error, sent[1]["format_feedback"])
+                contract = read(out / "contract.json")
+                self.assertEqual(contract["acceptance"][0]["evidence"], [dict(certain, document=path.name, start_line=4, end_line=4)])
+                self.assertEqual(contract["questions"], [f"{answer['questions'][0]['question']}（「为空时跳过。」[{second['id']}]）"])
+                self.assertEqual(report["questions"], contract["questions"])
+                self.assertEqual([call["role"] for call in report["model_calls"]], ["coordinator", "coordinator"])
+                self.assertFalse((out / "change.patch").exists())
+
+    def test_markdown_strategy_keeps_the_classic_schema_without_markdown(self):
+        classic, _, sent = self.prepare([self.final])
+        result, _, sent_markdown = self.prepare([self.final], strategy="markdown-sections-v1")
+        self.assertEqual((result, sent_markdown), (classic, sent))
+
     def test_normal_job_records_selected_strategy_and_stops_before_development_on_conflict(self):
         config = {"workspace": str(self.repo), "input_root": str(self.repo), "roles": self.roles,
                   "coordinator_strategy": "extract-check-v1"}

@@ -42,15 +42,16 @@ Codex role calls have a default deadline of 150 seconds. For longer deliveries, 
 
 For an accepted job awaiting archival, ask the console to show each acceptance item alongside its source quote and how to verify it. New jobs expose the quotes and source references in `delivery.acceptance`. Project standards constrain work on the requested behavior. Adding a user-visible feature requires support in the request or its attachments.
 
-Ask the console to show the current coordinator strategy. The default `classic-v1` writes the specification directly. With `extract-check-v1`, the same role and model first extract requirements with sources, then check the original brief for omissions and contradictions. Both produce the same contract format. The coordinator returns unresolved questions for clarification.
+Ask the console to show the current coordinator strategy. The default `classic-v1` writes the specification directly. With `extract-check-v1`, the same role and model first extract requirements with sources, then check the original brief for omissions and contradictions. With `markdown-sections-v1`, the coordinator uses Markdown excerpts, line numbers, and heading paths to combine requirements across `##` sections. All three produce the same contract format. Unresolved questions stop the job before development begins.
 
 ```sh
 python3 manage.py --state ../polyflow-state strategy
 python3 manage.py --state ../polyflow-state set-strategy extract-check-v1
+python3 manage.py --state ../polyflow-state set-strategy markdown-sections-v1
 python3 manage.py --state ../polyflow-state set-strategy classic-v1
 ```
 
-Each job keeps the strategy selected at dispatch through its subtasks and retries. Older configurations default to `classic-v1`. Use a console that points to a version of Polyflow with the strategy tools. Projects registered through the macOS launcher pin their tool version. [Three real comparisons using the same model](../examples/coordinator-strategies/README.md) · [Upgrade a launcher project](../macos/README.md)
+Each job keeps the strategy selected at dispatch through its subtasks and retries. Older configurations default to `classic-v1`. The Markdown strategy uses direct analysis when there is no Markdown attachment. Use a console that points to a version of Polyflow with the strategy tools. Projects registered through the macOS launcher pin their tool version. [Markdown heading comparison](../examples/markdown-sections/README.md) · [Earlier strategy comparisons](../examples/coordinator-strategies/README.md) · [Upgrade a launcher project](../macos/README.md)
 
 ## Commit a feature in steps
 

@@ -99,6 +99,7 @@ python3 manage.py --state ../polyflow-state models
 | --- | --- |
 | 查看当前协调者的分析方式和可选版本 | 显示本项目配置，旧配置默认使用 `classic-v1` |
 | 把协调者切到「先提取需求、再检查冲突」 | 后续新单使用 `extract-check-v1`。同一岗位、同一模型先按原文摘录，再对照原文检查遗漏与冲突，交回验收条件和问题 |
+| 把协调者切到「按 Markdown 章节分析」 | 后续新单使用 `markdown-sections-v1`。按 `##` 分章，结合段落、行号和完整标题路径合并跨章要求，或对仍有多种解释的规则提问 |
 | 把协调者切回原版 | 后续新单恢复 `classic-v1`，直接从原文生成规格 |
 
 派单时会记下所选版本；运行中的单、同一单的子任务和重试沿用该单的选择。已有控制台需使用包含这两个工具的 Polyflow 服务。通过 macOS 启动器登记的项目会固定工具包，升级步骤见[启动器说明](../macos/README.md)。
@@ -106,10 +107,11 @@ python3 manage.py --state ../polyflow-state models
 ```sh
 python3 manage.py --state ../polyflow-state strategy
 python3 manage.py --state ../polyflow-state set-strategy extract-check-v1
+python3 manage.py --state ../polyflow-state set-strategy markdown-sections-v1
 python3 manage.py --state ../polyflow-state set-strategy classic-v1
 ```
 
-两种协调者都产出同一格式的规格；有待澄清的问题时，主窗口先收到问题。[三组收藏需求的实测对照](../examples/coordinator-strategies/README.md)
+所有策略都交回同一格式的验收条件和澄清问题。有待澄清的问题时，工单在派发开发前暂停。Markdown 策略处理 `.md` 和 `.markdown` 的 `#` 至 `######` 标题。没有 Markdown 附件时沿用直接分析。[Markdown 标题对照](../examples/markdown-sections/README.md) · [原有两种策略对照](../examples/coordinator-strategies/README.md)
 
 - **岗位和模型。** 在窗口说“列出可用的模型和当前四个岗位的配置”，再指定要换的岗位、后端和具体模型。目录反映可选模型，每次作业的回执记录实际使用的模型。
 - **岗位说明。** 仓库中 `private-roles/` 保存四份可公开分发的默认模板。团队内部文档保存在工具及业务仓库之外，用 `--private-root` 绑定包含 `coordinator.md`、`developer.md`、`tester.md`、`reviewer.md` 的独立目录。各角色收到自己的说明和公共标准。

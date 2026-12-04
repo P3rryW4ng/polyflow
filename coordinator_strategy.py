@@ -43,6 +43,14 @@ CHECK_GUIDE = """这是一个独立的冲突核对回合。请重读原始需求
 每个已摘录来源须出现在验收引文、术语或绑定的 refs，或在待澄清问题中用 [片段ID] 标明。核对每个来源的含义及边界。
 无需用户决定的设计选择留给开发者；以原始来源为准，输出完整的最终合同。"""
 
+MARKDOWN_GUIDE = """Markdown 的 chapter_line 指向本章的二级标题行，空值表示在二级标题之外。heading_path 按由外到内排列，
+表示该片段所在的完整标题路径。结合各章正文和路径判断标题限定的对象、条件和适用范围，核对是否有跨章的同一事项。
+同一功能的明确行为和另一章明确指向它的条件或例外，合并到同一验收项，分别引用两处正文，保留各自的标题路径，
+在 verification_hint 中写出条件如何作用于该功能。其他独立的行为仍需各自验收。标题本身表达要求时也可引用标题原文。
+归类用的宽泛标题不能单独确定范围。条件的对象若仍有多种合理解释，在 questions 的 question 中明确说出待确认的条件与候选范围，
+在该问题的 evidence 中引用含糊规则及相关来源。未确认的条件只进入问题，保留不受它影响的明确行为。
+验收项与问题的每条 evidence 同时逐字提供 ref、连续原文 quote 和该出处完整的 heading_path。无标题路径的出处用空数组。"""
+
 
 class _SourceRefError(WorkflowError):
     """The coordinator returned an invalid reference to its public source material."""
@@ -64,19 +72,33 @@ def _check_refs(refs, known, field):
         raise _SourceRefError(f"{field} {problem}。可用 ID（共 {len(known)} 个，至多列 5 个）：" + hint)
 
 
-def _acceptance_evidence(row, sources, index):
-    field = f"acceptance[{index}].evidence"
-    evidence = row.get("evidence")
+def _sources(docs):
+    return {s["id"]: (d["name"], s) for d in docs for s in d["segments"]}
+
+
+def _checked_evidence(evidence, sources, field):
     if not isinstance(evidence, list) or not all(isinstance(item, dict) for item in evidence):
         raise _SourceRefError(f"{field} 需要非空的原文引用数组。")
     refs = [item.get("ref") for item in evidence]
     _check_refs(refs, sources, field)
     for item in evidence:
         quote = item.get("quote")
-        document, text = sources[item["ref"]]
+        document, segment = sources[item["ref"]]
+        text = segment["text"]
         if not isinstance(quote, str) or not quote.strip() or quote not in text:
             raise _SourceRefError(f"{field} 的每段引文必须是对应需求片段中的连续原文。")
         item["document"] = document
+        path = segment.get("heading_path", [])
+        if item.get("heading_path", []) != path:
+            raise _SourceRefError(f"{field} 的完整标题路径必须逐字来自该引文所在片段的 heading_path。")
+        if "start_line" in segment:
+            prefix = text[:text.index(quote)]
+            # Appending a character lets splitlines count a final line break in the prefix.
+            start = segment["start_line"] + len((prefix + " ").splitlines()) - 1
+            item["start_line"] = start
+            item["end_line"] = start + len(quote.splitlines()) - 1
+        else:
+            item.pop("heading_path", None)
     return list(dict.fromkeys(refs)), "\n".join(item["quote"] for item in evidence)
 
 
@@ -108,9 +130,9 @@ def validate_contract(contract, docs, *, check_partial=False):
 def _checked_contract(contract, docs, symbols):
     from semantics import validate_bindings
     result = deepcopy(contract)
-    sources = {s["id"]: (d["name"], s["text"]) for d in docs for s in d["segments"]}
+    sources = _sources(docs)
     for index, row in enumerate(result["acceptance"]):
-        row["refs"], row["check"] = _acceptance_evidence(row, sources, index)
+        row["refs"], row["check"] = _checked_evidence(row.get("evidence"), sources, f"acceptance[{index}].evidence")
         if not isinstance(row.get("verification_hint"), str) or not row["verification_hint"].strip():
             raise WorkflowError(f"acceptance[{index}].verification_hint 需要写明如何核验该行为。")
     validate_contract(result, docs, check_partial=True)
@@ -166,10 +188,35 @@ def _extract_check(call, payload, schema, validate):
     return call("check_conflicts", final_payload, schema, check_final)
 
 
+def _markdown_sections(call, payload, schema, validate):
+    sources = _sources(payload["requirement_sources"])
+    if not any("heading_path" in segment for _, segment in sources.values()):
+        return _classic(call, payload, schema, validate)
+
+    evidence = schema["properties"]["acceptance"]["items"]["properties"]["evidence"]
+    fields = evidence["items"]["properties"]
+    evidence["items"] = obj({**fields, "heading_path": array(STR)})
+    schema["properties"]["questions"] = array(obj({"question": STR, "evidence": evidence}))
+
+    def check(result):
+        questions = []
+        for index, row in enumerate(deepcopy(result["questions"])):
+            if not row["question"].strip():
+                raise WorkflowError("澄清问题须写明用户需要决定的事项。")
+            _checked_evidence(row["evidence"], sources, f"questions[{index}].evidence")
+            citations = "；".join(f"「{item['quote']}」[{item['ref']}]" for item in row["evidence"])
+            questions.append(f"{row['question'].strip()}（{citations}）")
+        return validate({**result, "questions": questions})
+
+    return call("contract", {**payload, "role_contract": COORD_GUIDE + "\n" + MARKDOWN_GUIDE}, schema, check)
+
+
 DEFAULT_STRATEGY = "classic-v1"
+MARKDOWN_SECTIONS = "markdown-sections-v1"
 STRATEGIES = {
     "classic-v1": {"version": 1, "stages": ("contract",), "run": _classic},
     "extract-check-v1": {"version": 1, "stages": ("extract", "check_conflicts"), "run": _extract_check},
+    MARKDOWN_SECTIONS: {"version": 1, "stages": ("contract",), "run": _markdown_sections},
 }
 
 

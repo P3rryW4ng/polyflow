@@ -15,7 +15,7 @@ from workspace import view
 from project import inspect_project, run_checks
 from policy import load_policy, enforce
 from semantics import public_index
-from coordinator_strategy import COORD_GUIDE, configured_strategy, contract_schema, prepare_contract, validate_contract
+from coordinator_strategy import COORD_GUIDE, MARKDOWN_SECTIONS, configured_strategy, contract_schema, prepare_contract, validate_contract
 
 SCOPE_GUIDE="""合同 acceptance 中每条 evidence 的需求原文界定本单交付的行为。verification_hint、摘要、符号与公开文档用于理解原文。项目标准约束已涉及的实现和质量；其中举例的页面、API 或边界本身不构成本单新增行为。"""
 DEV_GUIDE=SCOPE_GUIDE+"实现引文要求的最小变更，保留已有行为和消费者。files 是完整文件内容与相对路径；保留测试、构建配置和不相关行为。"
@@ -33,6 +33,7 @@ def sources_for(config,title,files):
     if not isinstance(files,list) or len(files)>12 or not isinstance(title,str) or len(title)>12000:
         raise WorkflowError("需求支持一段描述及最多 12 份附件。")
     docs=[]; identifiers=set()
+    markdown_sections = configured_strategy(config) == MARKDOWN_SECTIONS
     if title.strip():
         docs.append({"name":"主窗口","sha256":sha(title.encode()),"segments":[{"id":"chat","text":title}],"warnings":[]})
     roots=list(dict.fromkeys(Path(p).expanduser().resolve(strict=True) for p in [config["workspace"],config["input_root"]]))
@@ -51,7 +52,7 @@ def sources_for(config,title,files):
                     raise WorkflowError("需求附件须为独立文件，不能经过符号链接或硬链接。")
                 matches.append((candidate,root))
         if len({str(p) for p,_ in matches})!=1: raise WorkflowError("附件不存在、位置有歧义或不在已登记的资料目录。")
-        doc=read_requirement(*matches[0])
+        doc=read_requirement(*matches[0], markdown_sections=markdown_sections)
         if doc["sha256"] in identifiers: raise WorkflowError("同一附件重复提交。")
         identifiers.add(doc["sha256"]);docs.append(doc)
     if not docs or len(canonical(docs))>190000: raise WorkflowError("请提供需求，或将资料拆分至单次输入容量以内。")

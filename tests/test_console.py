@@ -130,7 +130,8 @@ class TestConsole(unittest.TestCase):
         config.write_text(json.dumps(stored))
         options=self.tool("get_coordinator_strategy")
         self.assertEqual(options["coordinator_strategy"],"classic-v1")
-        self.assertEqual({row["strategy"] for row in options["available"]},{"classic-v1","extract-check-v1"})
+        self.assertEqual({row["strategy"] for row in options["available"]},
+                         {"classic-v1","extract-check-v1","markdown-sections-v1"})
         original=self.tool("start_job",{"title":"旧版正常派单","request_id":"classic"})
         self.assertEqual(original["coordinator_strategy"],"classic-v1")
         self.tool("set_coordinator_strategy",{"strategy":"future"},error=True)
@@ -153,6 +154,8 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(request["config"],{**stored,"coordinator_strategy":"extract-check-v1"})
         classic=self.tool("status",{"run_id":original["run_id"],"wait_seconds":5})
         self.assertEqual(classic["result"]["received_strategy"],"classic-v1")
+        self.assertEqual(self.cli("set-strategy", "markdown-sections-v1")["coordinator_strategy"], "markdown-sections-v1")
+        self.assertEqual(self.tool("get_roles")["roles"], stored["roles"])
 
     def test_worker_replays_pre_upgrade_request_using_original_default(self):
         import uuid

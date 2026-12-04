@@ -1,0 +1,500 @@
+{
+  "strategy": "markdown-sections-v1",
+  "cases": {
+    "A": {
+      "run_id": "8c44aadb-6924-53a3-a97b-bb134b60cc35",
+      "request": {
+        "title": "请根据附件整理验收条件",
+        "files": [
+          "A.md"
+        ]
+      },
+      "state": "finished",
+      "outcome": "passed",
+      "attachment": {
+        "name": "A.md",
+        "sha256": "0b3749862603ceaaebbc49278d84dd36f34c8c9007dc2222d51d0ff2e5c2b46e",
+        "segments": [
+          {
+            "id": "0b3749862603#L1",
+            "text": "# 首页需求",
+            "chapter_line": null,
+            "heading_path": [
+              "首页需求"
+            ],
+            "start_line": 1,
+            "end_line": 1
+          },
+          {
+            "id": "0b3749862603#L3",
+            "text": "## 首页展示",
+            "chapter_line": 3,
+            "heading_path": [
+              "首页需求",
+              "首页展示"
+            ],
+            "start_line": 3,
+            "end_line": 3
+          },
+          {
+            "id": "0b3749862603#L4",
+            "text": "首页显示收藏数量。\n首页显示消息数量。",
+            "chapter_line": 3,
+            "heading_path": [
+              "首页需求",
+              "首页展示"
+            ],
+            "start_line": 4,
+            "end_line": 5
+          },
+          {
+            "id": "0b3749862603#L7",
+            "text": "## 收藏数量",
+            "chapter_line": 7,
+            "heading_path": [
+              "首页需求",
+              "收藏数量"
+            ],
+            "start_line": 7,
+            "end_line": 7
+          },
+          {
+            "id": "0b3749862603#L8",
+            "text": "### 空状态",
+            "chapter_line": 7,
+            "heading_path": [
+              "首页需求",
+              "收藏数量",
+              "空状态"
+            ],
+            "start_line": 8,
+            "end_line": 8
+          },
+          {
+            "id": "0b3749862603#L9",
+            "text": "零条时隐藏。",
+            "chapter_line": 7,
+            "heading_path": [
+              "首页需求",
+              "收藏数量",
+              "空状态"
+            ],
+            "start_line": 9,
+            "end_line": 9
+          }
+        ],
+        "warnings": []
+      },
+      "contract": {
+        "summary": "用户查看首页时，首页显示消息数量，并在有收藏时显示收藏数量；收藏为零条时隐藏收藏数量。",
+        "terms": [
+          {
+            "term": "收藏数量",
+            "meaning": "首页展示的收藏条数，零条时隐藏。",
+            "refs": [
+              "0b3749862603#L4",
+              "0b3749862603#L9"
+            ]
+          },
+          {
+            "term": "消息数量",
+            "meaning": "首页展示的消息条数。",
+            "refs": [
+              "0b3749862603#L4"
+            ]
+          }
+        ],
+        "acceptance": [
+          {
+            "id": "AC-01",
+            "evidence": [
+              {
+                "ref": "0b3749862603#L4",
+                "quote": "首页显示收藏数量。",
+                "heading_path": [
+                  "首页需求",
+                  "首页展示"
+                ],
+                "document": "A.md",
+                "start_line": 4,
+                "end_line": 4
+              },
+              {
+                "ref": "0b3749862603#L9",
+                "quote": "零条时隐藏。",
+                "heading_path": [
+                  "首页需求",
+                  "收藏数量",
+                  "空状态"
+                ],
+                "document": "A.md",
+                "start_line": 9,
+                "end_line": 9
+              }
+            ],
+            "verification_hint": "分别在收藏为 0 条和 1 条时打开首页，验证前者隐藏收藏数量，后者显示收藏数量且数值为 1。",
+            "verification": "test",
+            "refs": [
+              "0b3749862603#L4",
+              "0b3749862603#L9"
+            ],
+            "check": "首页显示收藏数量。\n零条时隐藏。"
+          },
+          {
+            "id": "AC-02",
+            "evidence": [
+              {
+                "ref": "0b3749862603#L4",
+                "quote": "首页显示消息数量。",
+                "heading_path": [
+                  "首页需求",
+                  "首页展示"
+                ],
+                "document": "A.md",
+                "start_line": 5,
+                "end_line": 5
+              }
+            ],
+            "verification_hint": "分别在消息为 0 条和 1 条时打开首页，验证首页均显示消息数量，且数值分别为 0 和 1。",
+            "verification": "test",
+            "refs": [
+              "0b3749862603#L4"
+            ],
+            "check": "首页显示消息数量。"
+          }
+        ],
+        "bindings": [
+          {
+            "term": "收藏数量",
+            "target_id": "python:8e3d7c59f787a93f26d73e5b",
+            "reason": "home.summary.home_lines 的首页摘要输出涉及收藏数量的显示及零条时的隐藏。",
+            "refs": [
+              "0b3749862603#L4",
+              "0b3749862603#L9"
+            ]
+          },
+          {
+            "term": "消息数量",
+            "target_id": "python:8e3d7c59f787a93f26d73e5b",
+            "reason": "home.summary.home_lines 的首页摘要输出涉及消息数量的显示。",
+            "refs": [
+              "0b3749862603#L4"
+            ]
+          }
+        ],
+        "questions": []
+      },
+      "coordinator_run": {
+        "strategy": "markdown-sections-v1",
+        "version": 1,
+        "stages": [
+          {
+            "name": "contract",
+            "attempt": 1,
+            "input_sha256": "9f4e9b74e5194fa64d2a4d01ba63c4acb55763680503b6f3e41c17e622033e6d",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "718abe6f10006673ce940b3f87d9bab15e49b77168df9f199c8c72167f597c99"
+          }
+        ],
+        "contract_sha256": "e7675eaee4821897c259ea1957fcb3debf85dd5b1d7b43cea55a9935d11ef886"
+      },
+      "model_receipts": [
+        {
+          "role": "coordinator",
+          "backend": "codex",
+          "model": "gpt-6.2-astra",
+          "model_source": "thread/start.model",
+          "usage": {
+            "input_tokens": 11332,
+            "output_tokens": 593,
+            "total_tokens": 11925,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "reasoning_output_tokens": 0
+          },
+          "thread_sha256": "bab300486069651984b1105df2339730f0e4e2bc2dca9d4a47e6e72ae98eacdb"
+        },
+        {
+          "role": "developer",
+          "backend": "codex",
+          "model": "gpt-6.2-sol",
+          "model_source": "thread/start.model",
+          "usage": {
+            "input_tokens": 21233,
+            "output_tokens": 440,
+            "total_tokens": 21673,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "reasoning_output_tokens": 235
+          },
+          "thread_sha256": "ddf1098210f95ebdb55b8dd830425079341e500192bbdf9431b4fc396913ebaa"
+        },
+        {
+          "role": "tester",
+          "backend": "codex",
+          "model": "gpt-6.2-sol",
+          "model_source": "thread/start.model",
+          "usage": {
+            "input_tokens": 10551,
+            "output_tokens": 3540,
+            "total_tokens": 14091,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "reasoning_output_tokens": 2824
+          },
+          "thread_sha256": "153f636bbcf441509475281a32f94392171894bc456682143974cbb6546e4fa5"
+        },
+        {
+          "role": "reviewer",
+          "backend": "codex",
+          "model": "gpt-6.2-astra",
+          "model_source": "thread/start.model",
+          "usage": {
+            "input_tokens": 13979,
+            "output_tokens": 533,
+            "total_tokens": 14512,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "reasoning_output_tokens": 34
+          },
+          "thread_sha256": "3ea61d4c595d023afb9548c51d6c4de48ecea4cec943510501ec5087656bb790"
+        }
+      ],
+      "checks": {
+        "baseline": {
+          "status": "tests_failed",
+          "executed": 5,
+          "failures": 3,
+          "skipped": 0
+        },
+        "candidate": {
+          "status": "passed",
+          "executed": 5,
+          "failures": 0,
+          "skipped": 0
+        },
+        "review": {
+          "approved": true,
+          "standards_met": true,
+          "checks": [
+            {
+              "id": "AC-01",
+              "passed": true,
+              "reason": "A.md 第 4 行要求显示收藏数量，第 9 行在「收藏数量」的空状态下要求零条隐藏。home_lines 仅在 saved_count > 0 时添加收藏数量行。测试分别将消息数设为 0 和 3，均验证了收藏为 0 时隐藏数量、为 1 时显示数量 1。两个用例在候选版本均通过。"
+            },
+            {
+              "id": "AC-02",
+              "passed": true,
+              "reason": "A.md 第 5 行要求首页显示消息数量。home_lines 在收藏判断结束后始终添加消息数量行。测试分别将收藏数设为 0 和 2，均验证了消息为 0 时显示数量 0、为 1 时显示数量 1。两个用例在基线均失败，在候选版本均通过。"
+            }
+          ]
+        }
+      },
+      "patch_sha256": "19aeb990ce0bb8fae6fdf71ed81457fe2204b48126b8fbc0ed4c75f03044d7b4"
+    },
+    "B": {
+      "run_id": "e0c67503-54c5-531b-aa80-4e09b16c8c3b",
+      "request": {
+        "title": "请根据附件整理验收条件",
+        "files": [
+          "B.md"
+        ]
+      },
+      "state": "finished",
+      "outcome": "needs_clarification",
+      "attachment": {
+        "name": "B.md",
+        "sha256": "b4cf5508b3809975c5bca8d6b427f322e1fa71e271f60cf36cec4c12cddf79ee",
+        "segments": [
+          {
+            "id": "b4cf5508b380#L1",
+            "text": "# 首页需求",
+            "chapter_line": null,
+            "heading_path": [
+              "首页需求"
+            ],
+            "start_line": 1,
+            "end_line": 1
+          },
+          {
+            "id": "b4cf5508b380#L3",
+            "text": "## 首页展示",
+            "chapter_line": 3,
+            "heading_path": [
+              "首页需求",
+              "首页展示"
+            ],
+            "start_line": 3,
+            "end_line": 3
+          },
+          {
+            "id": "b4cf5508b380#L4",
+            "text": "首页显示收藏数量。\n首页显示消息数量。",
+            "chapter_line": 3,
+            "heading_path": [
+              "首页需求",
+              "首页展示"
+            ],
+            "start_line": 4,
+            "end_line": 5
+          },
+          {
+            "id": "b4cf5508b380#L7",
+            "text": "## 通用规则",
+            "chapter_line": 7,
+            "heading_path": [
+              "首页需求",
+              "通用规则"
+            ],
+            "start_line": 7,
+            "end_line": 7
+          },
+          {
+            "id": "b4cf5508b380#L8",
+            "text": "### 空状态",
+            "chapter_line": 7,
+            "heading_path": [
+              "首页需求",
+              "通用规则",
+              "空状态"
+            ],
+            "start_line": 8,
+            "end_line": 8
+          },
+          {
+            "id": "b4cf5508b380#L9",
+            "text": "零条时隐藏。",
+            "chapter_line": 7,
+            "heading_path": [
+              "首页需求",
+              "通用规则",
+              "空状态"
+            ],
+            "start_line": 9,
+            "end_line": 9
+          }
+        ],
+        "warnings": []
+      },
+      "contract": {
+        "summary": "用户打开首页时，希望看到收藏数量和消息数量；数量为零时应隐藏哪一项，需由需求方确认。",
+        "terms": [
+          {
+            "term": "收藏数量",
+            "meaning": "首页展示的收藏条数。",
+            "refs": [
+              "b4cf5508b380#L4"
+            ]
+          },
+          {
+            "term": "消息数量",
+            "meaning": "首页展示的消息条数。",
+            "refs": [
+              "b4cf5508b380#L4"
+            ]
+          }
+        ],
+        "acceptance": [
+          {
+            "id": "AC-01",
+            "evidence": [
+              {
+                "ref": "b4cf5508b380#L4",
+                "quote": "首页显示收藏数量。",
+                "heading_path": [
+                  "首页需求",
+                  "首页展示"
+                ],
+                "document": "B.md",
+                "start_line": 4,
+                "end_line": 4
+              }
+            ],
+            "verification_hint": "准备 2 条收藏和 3 条消息，打开首页，核对首页显示的收藏数量为 2。",
+            "verification": "test",
+            "refs": [
+              "b4cf5508b380#L4"
+            ],
+            "check": "首页显示收藏数量。"
+          },
+          {
+            "id": "AC-02",
+            "evidence": [
+              {
+                "ref": "b4cf5508b380#L4",
+                "quote": "首页显示消息数量。",
+                "heading_path": [
+                  "首页需求",
+                  "首页展示"
+                ],
+                "document": "B.md",
+                "start_line": 5,
+                "end_line": 5
+              }
+            ],
+            "verification_hint": "准备 2 条收藏和 3 条消息，打开首页，核对首页显示的消息数量为 3。",
+            "verification": "test",
+            "refs": [
+              "b4cf5508b380#L4"
+            ],
+            "check": "首页显示消息数量。"
+          }
+        ],
+        "bindings": [
+          {
+            "term": "收藏数量",
+            "target_id": "python:8e3d7c59f787a93f26d73e5b",
+            "reason": "收藏数量属于 home.summary.home_lines 涉及的首页展示内容。",
+            "refs": [
+              "b4cf5508b380#L4"
+            ]
+          },
+          {
+            "term": "消息数量",
+            "target_id": "python:8e3d7c59f787a93f26d73e5b",
+            "reason": "消息数量属于 home.summary.home_lines 涉及的首页展示内容。",
+            "refs": [
+              "b4cf5508b380#L4"
+            ]
+          }
+        ],
+        "questions": [
+          "“零条时隐藏。”仅适用于收藏数量、仅适用于消息数量，还是两项分别在各自为零时隐藏？（「零条时隐藏。」[b4cf5508b380#L9]；「首页显示收藏数量。\n首页显示消息数量。」[b4cf5508b380#L4]）"
+        ]
+      },
+      "coordinator_run": {
+        "strategy": "markdown-sections-v1",
+        "version": 1,
+        "stages": [
+          {
+            "name": "contract",
+            "attempt": 1,
+            "input_sha256": "bb0bd393094bb335c4510a87c192d6d9436e4456553ed5dc7cf802bb6b5e347e",
+            "status": "accepted",
+            "model_call_index": 0,
+            "output_sha256": "cdb18463205871c18010547ab3570fdb631e9841a91991a97dc390ef45078791"
+          }
+        ],
+        "contract_sha256": "4718240b6a835cd684408945cd7e12fc49241c9360c7ef2bfffe55735702a3e4"
+      },
+      "model_receipts": [
+        {
+          "role": "coordinator",
+          "backend": "codex",
+          "model": "gpt-6.2-astra",
+          "model_source": "thread/start.model",
+          "usage": {
+            "input_tokens": 11366,
+            "output_tokens": 653,
+            "total_tokens": 12019,
+            "cached_input_tokens": 0,
+            "cache_write_input_tokens": 0,
+            "reasoning_output_tokens": 0
+          },
+          "thread_sha256": "749f570a50dd3adc8844c6e3be6d91c2f01d2545bff7193283b45a8882145170"
+        }
+      ]
+    }
+  }
+}
