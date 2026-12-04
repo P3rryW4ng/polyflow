@@ -1,0 +1,163 @@
+diff --git a/app/src/main/java/example/favorites/FavoritesStore.java b/app/src/main/java/example/favorites/FavoritesStore.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..7abe49f1c893880dbf94cf0e5aee58f74022a8a9
+--- /dev/null
++++ b/app/src/main/java/example/favorites/FavoritesStore.java
+@@ -0,0 +1,98 @@
++package example.favorites;
++
++import android.content.Context;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
++import android.util.JsonReader;
++import android.util.JsonToken;
++import android.util.JsonWriter;
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStreamReader;
++import java.io.OutputStreamWriter;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Objects;
++
++public final class FavoritesStore {
++    private final Context context;
++
++    public FavoritesStore(Context context) {
++        this.context = context;
++    }
++
++    public List<String> readTitles() throws IOException {
++        File file = favoritesFile();
++        try {
++            Os.stat(file.getPath());
++        } catch (ErrnoException error) {
++            if (error.errno == OsConstants.ENOENT) {
++                return new ArrayList<>();
++            }
++            throw new IOException("Unable to access favorites file", error);
++        }
++
++        try (JsonReader reader = new JsonReader(new InputStreamReader(
++                new FileInputStream(file), StandardCharsets.UTF_8.newDecoder()))) {
++            if (reader.peek() != JsonToken.BEGIN_ARRAY) {
++                throw new IOException("Favorites must be a JSON array of strings");
++            }
++            List<String> titles = new ArrayList<>();
++            reader.beginArray();
++            while (reader.hasNext()) {
++                if (reader.peek() != JsonToken.STRING) {
++                    throw new IOException("Favorite titles must be JSON strings");
++                }
++                titles.add(reader.nextString());
++            }
++            reader.endArray();
++            if (reader.peek() != JsonToken.END_DOCUMENT) {
++                throw new IOException("Unexpected data after favorites array");
++            }
++            return titles;
++        } catch (IllegalStateException | NumberFormatException error) {
++            throw new IOException("Invalid favorites JSON", error);
++        }
++    }
++
++    public void replaceTitles(List<String> titles) throws IOException {
++        Objects.requireNonNull(titles, "titles");
++        File file = favoritesFile();
++        File pending = File.createTempFile("favorites-", ".tmp", file.getParentFile());
++        boolean committed = false;
++        try {
++            try (FileOutputStream output = new FileOutputStream(pending);
++                    JsonWriter writer = new JsonWriter(new OutputStreamWriter(
++                            output, StandardCharsets.UTF_8.newEncoder()))) {
++                writer.beginArray();
++                for (String title : titles) {
++                    writer.value(Objects.requireNonNull(title, "Favorite title"));
++                }
++                writer.endArray();
++                writer.flush();
++                output.getFD().sync();
++            }
++            // Rename within the same directory to publish the complete array atomically.
++            Os.rename(pending.getPath(), file.getPath());
++            committed = true;
++        } catch (ErrnoException error) {
++            throw new IOException("Unable to replace favorites file", error);
++        } finally {
++            if (!committed) {
++                pending.delete();
++            }
++        }
++    }
++
++    private File favoritesFile() throws IOException {
++        File directory = context.getFilesDir();
++        if (directory == null) {
++            throw new IOException("App files directory is unavailable");
++        }
++        return new File(directory, "favorites.json");
++    }
++}
+diff --git a/app/src/main/java/example/favorites/MainActivity.java b/app/src/main/java/example/favorites/MainActivity.java
+index a42c862ab3a9b73e49a12745dcbee4c0383981a3..f4534134063c3613910d1b1e09b9906b5dbcc263 100644
+--- a/app/src/main/java/example/favorites/MainActivity.java
++++ b/app/src/main/java/example/favorites/MainActivity.java
+@@ -2,19 +2,23 @@ package example.favorites;
+ 
+ import android.app.Activity;
+ import android.os.Bundle;
++import android.util.Log;
+ import android.widget.ArrayAdapter;
+ import android.widget.Button;
+ import android.widget.LinearLayout;
+ import android.widget.ListView;
+-import java.util.Arrays;
++import java.io.IOException;
++import java.util.Collections;
+ import java.util.List;
+ 
+ public class MainActivity extends Activity {
+-    private final HomePage page = new HomePage(Arrays.asList("山海集", "星图"));
++    private HomePage page = new HomePage(Collections.emptyList());
++    private FavoritesStore favoritesStore;
+     private ListView list;
+ 
+     @Override public void onCreate(Bundle state) {
+         super.onCreate(state);
++        favoritesStore = new FavoritesStore(this);
+         LinearLayout root = new LinearLayout(this);
+         root.setFitsSystemWindows(true);
+         root.setOrientation(LinearLayout.VERTICAL);
+@@ -25,11 +29,26 @@ public class MainActivity extends Activity {
+         for (String title : page.tabs()) {
+             Button button = new Button(this);
+             button.setText(title);
+-            button.setOnClickListener(v -> show(page.open(title)));
++            button.setOnClickListener(v -> open(title));
+             tabs.addView(button);
+         }
+         setContentView(root);
+-        show(page.open("首页"));
++        open("首页");
++    }
++
++    @Override protected void onResume() {
++        super.onResume();
++        open("首页");
++    }
++
++    private void open(String tab) {
++        try {
++            page = new HomePage(favoritesStore.readTitles());
++        } catch (IOException error) {
++            // Keep the last successfully loaded page, or the initial empty page.
++            Log.w("MainActivity", "Unable to read favorites");
++        }
++        show(page.open(tab));
+     }
+ 
+     private void show(List<String> rows) {

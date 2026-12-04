@@ -1,0 +1,5 @@
+
+android.defaultConfig.testInstrumentationRunner 'example.probe.StoreProbe'
+tasks.matching { it.name == 'assembleDebug' }.configureEach {
+    finalizedBy 'assembleDebugAndroidTest'
+}

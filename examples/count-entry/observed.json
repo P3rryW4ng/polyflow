@@ -1,0 +1,281 @@
+{
+  "request": "打开首页时，有收藏就在「首页内容」下一行显示「已收藏 N 项」，每项计一次；没有收藏时只显示原来的一行。收藏来自示例本地持久库，只接读写接口，不加界面。",
+  "red": {
+    "commit": "787b202297b0ba9385255ecca004106293023d27",
+    "tree": "5830dc2e0fcbfca7edf3e4e8033a54b874179b49",
+    "apk_sha256": "d30e19e4d86bf8e35d01ba53c8e5e5d17cb1710be3e6425b467f2e960ddf44ee",
+    "tester_sha256": "41f826ff69c3aa5d4b447e1d07e7881bff8c96427c6176c95036cae7c2f5403f",
+    "sdk": "35",
+    "passed": false,
+    "scenarios": {
+      "fresh": {
+        "seed_titles": null,
+        "activity": "example.favorites.MainActivity",
+        "visible_rows": [
+          "首页内容",
+          "已收藏 2 项"
+        ],
+        "tabs": [
+          "首页"
+        ],
+        "passed": false,
+        "xml_sha256": "72e43672647f58cc9526cb63b044d43dd065451dc7720437bba733958089f021",
+        "png_sha256": "1d740002026c057f6deee2be15222163b8822dc022a566bace1bbdbdb1098f61",
+        "storage_sha256": null
+      },
+      "empty": {
+        "seed_titles": [],
+        "activity": "example.favorites.MainActivity",
+        "visible_rows": [
+          "首页内容",
+          "已收藏 2 项"
+        ],
+        "tabs": [
+          "首页"
+        ],
+        "passed": false,
+        "xml_sha256": "72e43672647f58cc9526cb63b044d43dd065451dc7720437bba733958089f021",
+        "png_sha256": "68238e31a46612327432d9e0e0faa3fab3b17e472659e26e558f0cfac5569d9b",
+        "storage_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "saved": {
+        "seed_titles": [
+          "浮桥",
+          "夜行",
+          "浮桥"
+        ],
+        "activity": "example.favorites.MainActivity",
+        "visible_rows": [
+          "首页内容",
+          "已收藏 2 项"
+        ],
+        "tabs": [
+          "首页"
+        ],
+        "passed": false,
+        "xml_sha256": "72e43672647f58cc9526cb63b044d43dd065451dc7720437bba733958089f021",
+        "png_sha256": "68238e31a46612327432d9e0e0faa3fab3b17e472659e26e558f0cfac5569d9b",
+        "storage_sha256": "b4534f1265d12f47baf6ab6f668c437319c368c3b95792782b683f8cb10d17b6"
+      }
+    }
+  },
+  "green": {
+    "commit": "27ec6d1e100aee88f30e2ed8ebbb41b7ed8f7547",
+    "tree": "a0f2895cc65488eba836d640559fae3b416f0db0",
+    "apk_sha256": "a8c01ff5a87ed246d3e9c39f7ac6fbc31d483b660545aee643e069f0ddb3b0de",
+    "tester_sha256": "41f826ff69c3aa5d4b447e1d07e7881bff8c96427c6176c95036cae7c2f5403f",
+    "sdk": "35",
+    "passed": true,
+    "scenarios": {
+      "fresh": {
+        "seed_titles": null,
+        "activity": "example.favorites.MainActivity",
+        "visible_rows": [
+          "首页内容"
+        ],
+        "tabs": [
+          "首页"
+        ],
+        "passed": true,
+        "xml_sha256": "57b09b12448fc381ea146c102319ecba9ca561b124503cb295cb999913baa591",
+        "png_sha256": "66f65a2ceaeaba631d9ae68b9f570e937b80d2c99712a83344165f2cc6c6465e",
+        "storage_sha256": null
+      },
+      "empty": {
+        "seed_titles": [],
+        "activity": "example.favorites.MainActivity",
+        "visible_rows": [
+          "首页内容"
+        ],
+        "tabs": [
+          "首页"
+        ],
+        "passed": true,
+        "xml_sha256": "57b09b12448fc381ea146c102319ecba9ca561b124503cb295cb999913baa591",
+        "png_sha256": "66f65a2ceaeaba631d9ae68b9f570e937b80d2c99712a83344165f2cc6c6465e",
+        "storage_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "saved": {
+        "seed_titles": [
+          "浮桥",
+          "夜行",
+          "浮桥"
+        ],
+        "activity": "example.favorites.MainActivity",
+        "visible_rows": [
+          "首页内容",
+          "已收藏 3 项"
+        ],
+        "tabs": [
+          "首页"
+        ],
+        "passed": true,
+        "xml_sha256": "49b0bd0e63f61eafd57d87fe926b86de16ba43b23db52b734e15d17796de5f5b",
+        "png_sha256": "a86a7b1b71ddc5dbca03cba56499a25c679258ceb79276158aacd50daa77463f",
+        "storage_sha256": "b4534f1265d12f47baf6ab6f668c437319c368c3b95792782b683f8cb10d17b6"
+      }
+    }
+  },
+  "store_api": {
+    "saved": {
+      "seed_titles": [
+        "浮桥",
+        "夜行",
+        "浮桥"
+      ],
+      "activity": "example.favorites.MainActivity",
+      "visible_rows": [
+        "首页内容",
+        "已收藏 3 项"
+      ],
+      "tabs": [
+        "首页"
+      ],
+      "passed": true,
+      "xml_sha256": "49b0bd0e63f61eafd57d87fe926b86de16ba43b23db52b734e15d17796de5f5b",
+      "png_sha256": "72109cd574e9b4f756a339c2d0d07af5332f551425a8c3b767947e6ebaf9493b",
+      "storage_sha256": "1ed0e97ab71d121a7ce3ab5c1b2473a6f9260d2faa8c1a24431a8274d6908787",
+      "writer_sha256": "9629f37d013e23e7eda18efdb2ad27bec05a5bb9818cdb2fa1ca8f50846c6c03",
+      "reader_sha256": "9629f37d013e23e7eda18efdb2ad27bec05a5bb9818cdb2fa1ca8f50846c6c03",
+      "stored_titles_after_restart": [
+        "浮桥",
+        "夜行",
+        "浮桥"
+      ]
+    },
+    "empty": {
+      "seed_titles": [],
+      "activity": "example.favorites.MainActivity",
+      "visible_rows": [
+        "首页内容"
+      ],
+      "tabs": [
+        "首页"
+      ],
+      "passed": true,
+      "xml_sha256": "57b09b12448fc381ea146c102319ecba9ca561b124503cb295cb999913baa591",
+      "png_sha256": "752ec1aabce5397d091c15e1c5edcb285a3ecb8d728d3d0cf4c6b095b782b63e",
+      "storage_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "writer_sha256": "ac4d6db9363eb00b0bf405cb4a247138c2e2f67206dbf88e52a42d2059f15c15",
+      "reader_sha256": "ac4d6db9363eb00b0bf405cb4a247138c2e2f67206dbf88e52a42d2059f15c15",
+      "stored_titles_after_restart": []
+    }
+  },
+  "jvm": {
+    "task": ":app:testDebugUnitTest",
+    "status": "passed",
+    "executed": 5,
+    "failures": 0,
+    "skipped": 0
+  },
+  "review": {
+    "base": "787b202297b0ba9385255ecca004106293023d27",
+    "commit": "27ec6d1e100aee88f30e2ed8ebbb41b7ed8f7547",
+    "tree": "a0f2895cc65488eba836d640559fae3b416f0db0",
+    "patch_sha256": "f802ed9252aa0a333d1bb3d9833cf8665341522fadae3253a819a84ce3ea7eaf",
+    "developer": {
+      "mode": "live",
+      "model": "gpt-6.2-sol",
+      "accepted_call_usage": {
+        "input_tokens": 14681,
+        "output_tokens": 1611,
+        "total_tokens": 16292,
+        "cached_input_tokens": 0,
+        "cache_write_input_tokens": 0,
+        "reasoning_output_tokens": 261
+      },
+      "prior_transport_errors": [],
+      "input_sha256": "4d078d5d79e7e8576e05a81ac1773d5c121bea2fd63fbb78523c5e95ea73053d",
+      "red_apk_sha256": "d30e19e4d86bf8e35d01ba53c8e5e5d17cb1710be3e6425b467f2e960ddf44ee",
+      "started": "2026-12-04T08:03:42.540319+00:00",
+      "finished": "2026-12-04T08:04:22.337117+00:00"
+    },
+    "apk_sha256": "a8c01ff5a87ed246d3e9c39f7ac6fbc31d483b660545aee643e069f0ddb3b0de",
+    "suite_sha256": "41f826ff69c3aa5d4b447e1d07e7881bff8c96427c6176c95036cae7c2f5403f",
+    "change_id": "c7a42738f5528ae56ac766735978cce87fc979e67cec3fdca2e70d90024ec82f",
+    "evidence_id": "87ab022d5c8839e218bd1b037e7d499c04a70ccfc600ded905f70185af681abd",
+    "review_input_sha256": "88c25b5cd818fc1a6968c8e0c003a46ebe934d36ed6e9a1706f78c73633285ad",
+    "approved": true,
+    "model": "gpt-6.2-sol",
+    "accepted_call_usage": {
+      "input_tokens": 20046,
+      "output_tokens": 3202,
+      "total_tokens": 23248,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "reasoning_output_tokens": 2454
+    },
+    "prior_transport_errors": [],
+    "checks": [
+      {
+        "id": "DATA",
+        "passed": true,
+        "reason": "DATA 原文「收藏来自示例本地持久库，只接读写接口」。MainActivity.open() 通过 FavoritesStore.readTitles() 读取应用私有收藏。设备用例通过公开写入接口先保存三项，再覆盖为空。两次重启后均读到对应数据，真实首页分别显示三项计数和原有的一行。"
+      },
+      {
+        "id": "EMPTY",
+        "passed": true,
+        "reason": "EMPTY 原文「没有收藏时只显示原来的一行」。设备记录覆盖无收藏文件、已保存空列表和通过写入接口清空后重启，真实首页每次都只有「首页内容」。"
+      },
+      {
+        "id": "COUNT",
+        "passed": true,
+        "reason": "COUNT 原文「在『首页内容』下一行显示『已收藏 N 项』，每项计一次」。HomePage.open() 按条目数计数。设备保存「浮桥」「夜行」「浮桥」后，真实首页依次显示「首页内容」与「已收藏 3 项」。JVM 用例还断言了一项和两项时的完整行序与文案。"
+      },
+      {
+        "id": "TABS",
+        "passed": true,
+        "reason": "TABS 原文「不加界面」。MainActivity 沿用原有按钮容器和列表，HomePage.tabs() 只返回「首页」。设备在空库、有收藏及写入后重启的场景中均只观测到「首页」导航按钮。"
+      }
+    ],
+    "reason": "候选提交通过评审。MainActivity.onCreate() 只调用一次 open()，原「首页」按钮也调用该方法，恢复前台时的额外加载入口已移除。两个入口共用 HomePage.open() 的计数和文案，符合 Q1、Q3。FAV-01 约定的收藏展示行仍由 FavoritesList.rows() 负责，首页计数直接使用收藏条目数。Q2 的 SDK 35 设备记录绑定本候选，安装 APK 与构建 APK 摘要一致。损坏数据时读取调用报告失败，原数据保留，冷启动只显示「首页内容」。替换受阻时接口报告失败，原数据保留，重启后读回原三项，首页显示「已收藏 3 项」。Q4 由具体的 FavoritesStore 集中承担读写，完整写入后通过同目录重命名发布。补丁限于应用源码，测试单独交付，原有公开签名和输出保留。"
+  },
+  "prior_review": {
+    "commit": "16fbd7ca28b0ea34f3acbb5e749787076e37acec",
+    "approved": false,
+    "patch_sha256": "a0f282cadf8f41aa38be836a710d10737fada2b1763db17c941d3c24c189d893",
+    "reason": "退回。四项验收的正常场景均有候选版本的运行证据。MainActivity.onResume() 会在已经打开的首页恢复前台时再次读库并替换列表适配器，也会在冷启动时重复 onCreate() 的加载。原文要求打开首页时显示收藏数，应移除恢复前台时的额外刷新。Q2 已覆盖无文件、空集合、同名条目和覆盖为空，缺少读取失败以及替换失败后旧收藏仍可读的执行断言。Q1 和 Q3 的计数及文案集中在 HomePage.open()，启动与首页按钮共用该入口。FAV-01 约束收藏展示行，本次首页提示直接按条目计数。Q4 的持久化读写由单个 FavoritesStore 承担，启动时的重复加载应随额外刷新一并移除。补丁限于应用源码，测试单独交付，现有公开签名与首页首行保留。"
+  },
+  "failure_paths": {
+    "corrupt_read": {
+      "activity": "example.favorites.MainActivity",
+      "visible_rows": [
+        "首页内容"
+      ],
+      "tabs": [
+        "首页"
+      ],
+      "xml_sha256": "57b09b12448fc381ea146c102319ecba9ca561b124503cb295cb999913baa591",
+      "png_sha256": "fd5d24e91813ff7e504bf3a6df3eeb203780bd93ea2791459e54556cbda7b264",
+      "operation": "readTitles",
+      "error": "java.lang.reflect.InvocationTargetException",
+      "bytes_unchanged": true,
+      "malformed_bytes_sha256": "26d90c4cc422c2d9d44479ebdb10264c917b8637f546fe3d313ec8bac274bcfe"
+    },
+    "failed_replace": {
+      "activity": "example.favorites.MainActivity",
+      "visible_rows": [
+        "首页内容",
+        "已收藏 3 项"
+      ],
+      "tabs": [
+        "首页"
+      ],
+      "xml_sha256": "49b0bd0e63f61eafd57d87fe926b86de16ba43b23db52b734e15d17796de5f5b",
+      "png_sha256": "384dd00a9e5896b3cdb79bb2d293f9f91afa648694b28284eade1f5c7a4ae603",
+      "operation": "replaceTitles",
+      "replacement": [
+        "新条目"
+      ],
+      "error": "java.lang.reflect.InvocationTargetException",
+      "bytes_unchanged": true,
+      "original_bytes_sha256": "1ed0e97ab71d121a7ce3ab5c1b2473a6f9260d2faa8c1a24431a8274d6908787",
+      "restored_titles_after_restart": [
+        "浮桥",
+        "夜行",
+        "浮桥"
+      ],
+      "directory_mode_during_write": "500"
+    }
+  }
+}

@@ -28,7 +28,7 @@ flowchart TD
     U -->|"确认已通过的版本"| A["Polyflow · 校验并写回工作区"]
 ```
 
-例如你要求「首页增加收藏 Tab」。协调者把可观察的行为写成验收项。若文字说放在末尾，而设计说明说放在第二位，工作停在需求澄清阶段。等位置确定后，开发者可以交回修改过的 Kotlin 文件。测试者根据已确认的行为写用例。Android 适配器在临时副本运行 Gradle 单元测试。要证明用户点击后确实看到收藏页面，还需在真实 App 或模拟器上验证。当前 Android 流程收集 Gradle 单测及 JUnit 结果。[Android 执行器](../adapters/android/android_engine.py)
+例如你要求「首页增加收藏 Tab」。协调者把可观察的行为写成验收项。若文字说放在末尾，而设计说明说放在第二位，工作停在需求澄清阶段。等位置确定后，开发者可以交回修改过的 Kotlin 文件。测试者根据已确认的行为写用例。Android 适配器在临时副本运行 Gradle 单元测试。要证明用户点击后确实看到收藏页面，还需在真实 App 或模拟器上验证。普通 Android 工单收集 Gradle 单测及 JUnit 结果。首页收藏计数的入口验收示例还会在专用模拟器上强停应用、从系统启动器打开页面，并把实际可见的行、Tab 和安装的 APK 摘要交给评审者。[Android 执行器](../adapters/android/android_engine.py) · [首页入口验收与复现](../examples/count-entry/README.md)
 
 ## 工单用量
 

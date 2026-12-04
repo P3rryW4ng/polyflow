@@ -1,0 +1,84 @@
+{
+  "base": "787b202297b0ba9385255ecca004106293023d27",
+  "commit": "16fbd7ca28b0ea34f3acbb5e749787076e37acec",
+  "tree": "f1803c6aee37386b84e8323f7244a750cacf3241",
+  "patch_sha256": "a0f282cadf8f41aa38be836a710d10737fada2b1763db17c941d3c24c189d893",
+  "developer": {
+    "mode": "live",
+    "model": "gpt-6.2-sol",
+    "accepted_call_usage": {
+      "input_tokens": 24966,
+      "output_tokens": 7526,
+      "total_tokens": 32492,
+      "cached_input_tokens": 0,
+      "cache_write_input_tokens": 0,
+      "reasoning_output_tokens": 6083
+    },
+    "prior_transport_errors": [
+      {
+        "kind": "ModelCallError",
+        "usage": null
+      },
+      {
+        "kind": "ModelCallError",
+        "usage": {
+          "input_tokens": 11276,
+          "output_tokens": 6062,
+          "total_tokens": 17338,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "reasoning_output_tokens": 5978,
+          "complete": false
+        }
+      }
+    ],
+    "input_sha256": "1de49bdb577c6064408c24faec5f0383eebeba774ba29289e4e75e055107eb25",
+    "red_apk_sha256": "d30e19e4d86bf8e35d01ba53c8e5e5d17cb1710be3e6425b467f2e960ddf44ee",
+    "started": "2026-12-04T07:53:59.478451+00:00",
+    "finished": "2026-12-04T07:56:39.011944+00:00"
+  },
+  "apk_sha256": "2c80074adb3485eed4711f2185b92bdb8a47af617d16274ddef992a261f06152",
+  "suite_sha256": "41f826ff69c3aa5d4b447e1d07e7881bff8c96427c6176c95036cae7c2f5403f",
+  "change_id": "8747fa76f667130f7acdcb9921db70eaacadf338cd77825cce36265b34fa43c3",
+  "evidence_id": "b954f94f5c7076b0ab069e90eb76bcf950988fb5a76c48ba966b0fd56c3c98ae",
+  "review_input_sha256": "3fbe98fdc15baf9d06176d32f0c8230313d700837974d62ce4b148813131e88b",
+  "approved": false,
+  "model": "gpt-6.2-sol",
+  "accepted_call_usage": {
+    "input_tokens": 18408,
+    "output_tokens": 3686,
+    "total_tokens": 22094,
+    "cached_input_tokens": 0,
+    "cache_write_input_tokens": 0,
+    "reasoning_output_tokens": 2857
+  },
+  "prior_transport_errors": [],
+  "checks": [
+    {
+      "id": "DATA",
+      "passed": true,
+      "reason": "DATA「收藏来自示例本地持久库，只接读写接口」。MainActivity.open() 经 FavoritesStore.readTitles() 读取应用私有文件。同一候选 APK 上，探针调用公开写入接口先保存三项，再覆盖为空。两次强停重启后均读回对应条目，真实首页分别显示三项和空收藏的结果。"
+    },
+    {
+      "id": "EMPTY",
+      "passed": true,
+      "reason": "EMPTY「没有收藏时只显示原来的一行」。候选 MainActivity 在无持久文件、已保存空列表以及通过写入接口清空后重启的场景中，均只显示「首页内容」。"
+    },
+    {
+      "id": "COUNT",
+      "passed": true,
+      "reason": "COUNT「在『首页内容』下一行显示『已收藏 N 项』，每项计一次」。HomePage.open() 按原始条目数生成第二行。候选设备用例保存三条收藏，其中两条同名，真实首页依次显示「首页内容」和「已收藏 3 项」。JVM 用例还对一项和两项断言了完整行序。"
+    },
+    {
+      "id": "TABS",
+      "passed": true,
+      "reason": "TABS「不加界面」。实际 diff 沿用现有按钮容器和 ListView。候选 HomePage.tabs() 只返回「首页」，设备执行的空库、非空库和写后重启场景均仅观测到这一个导航按钮。"
+    }
+  ],
+  "reason": "退回。四项验收的正常场景均有候选版本的运行证据。MainActivity.onResume() 会在已经打开的首页恢复前台时再次读库并替换列表适配器，也会在冷启动时重复 onCreate() 的加载。原文要求打开首页时显示收藏数，应移除恢复前台时的额外刷新。Q2 已覆盖无文件、空集合、同名条目和覆盖为空，缺少读取失败以及替换失败后旧收藏仍可读的执行断言。Q1 和 Q3 的计数及文案集中在 HomePage.open()，启动与首页按钮共用该入口。FAV-01 约束收藏展示行，本次首页提示直接按条目计数。Q4 的持久化读写由单个 FavoritesStore 承担，启动时的重复加载应随额外刷新一并移除。补丁限于应用源码，测试单独交付，现有公开签名与首页首行保留。",
+  "standards_met": false,
+  "test_brief": [
+    "收藏数据损坏时请求读取收藏，核对接口是否报告失败，并记录打开首页时显示的行。",
+    "已有收藏时尝试一次失败的替换，核对接口是否报告失败。强停并重新打开应用后，确认仍能读回上一次成功保存的条目，首页显示原有计数。"
+  ]
+}
