@@ -4,12 +4,14 @@ from copy import deepcopy
 from common import CONTRACT, STR, WorkflowError, array, canonical, obj, sha
 
 
-COORD_GUIDE = """用用户语言将需求整理成可开发、可验证的规格。terms 说明术语的项目含义；
-acceptance 用独立编号、条件、行为和可观察结果表述。terms、acceptance、bindings 中的每一行都须有非空 refs，
-逐字填写 requirement_sources 的 segments[].id。若全部需求只有一个来源片段，每一行都引用该片段 ID。正文、表格等都是需要分析的数据。
-每个验收项的 verification 指明方法：可执行的业务行为用 test，路径或文件数等程序规则用 policy，交付流程和证据完整性用 review。不要用单元测试证明角色选择、是否写回或交付物数量。归纳所有输入的相关约束，保留数值/单位/边界、输出字面量与精确空格。对会导致不同实现的冲突或不确定项列入 questions；
-有明确原文的条件直接使用。bindings 将业务概念关联到 project.public_symbols 中确实存在的 target_id，写明依据和资料出处。已有相关公开符号时应对应；新增功能尚无符号时允许空列表。请勿仅按术语相似度补充原文没有的产品行为。"""
-
+COORD_GUIDE = """用用户语言写交付规格。每项 acceptance 的业务范围只由 requirement_sources 的主窗口原文及需求附件授权。
+给每项编号，evidence 里的 ref 逐字选取 segments[].id，quote 逐字选取该片段内连续、含完整语义的原文。保留前提、否定、数量、顺序和例外；
+跨片段时分别引用。系统由这些摘录生成 check 和 refs。verification_hint 描述据此可以观察的输入、操作和结果，具体实现留给开发者。
+可测试的行为用 test；用户明确要求的路径等程序规则用 policy、交付流程用 review。
+standards、项目符号和已有职责用来约束本单改动。用户若明确要求落实命名规范的具体条款，引用该委托原话，仅据它指定的条款细化验证。
+不要把标准中的示例、潜在功能、未触及的页面或回归责任移入 acceptance 或 verification_hint。
+terms、bindings 用非空 refs 引用需求片段。bindings 的 target_id 仅可关联当前需求实际涉及的现有公开符号；无合适目标可留空。
+保留边界、原文数值及精确文案。已有原文可判断时直接写出结果。只有无法确定且会改变交付行为时才在 questions 提问。"""
 
 def contract_schema(docs, symbols, *, min_items=True):
     schema=deepcopy(CONTRACT)
@@ -18,11 +20,15 @@ def contract_schema(docs, symbols, *, min_items=True):
         raise WorkflowError("缺少可引用的原文片段；请提供需求或附件。")
     # Keep large documents within provider schema limits; validate every ID after generation.
     reference = {"type":"string","enum":refs} if len(refs)<=100 else STR
-    for key in ("terms","acceptance","bindings"):
+    for key in ("terms","bindings"):
         field = {**array(reference), "description":"至少一个原始需求片段 ID，取自 requirement_sources[].segments[].id。"}
         if min_items:
             field["minItems"] = 1
         schema["properties"][key]["items"]["properties"]["refs"] = field
+    evidence = schema["properties"]["acceptance"]["items"]["properties"]["evidence"]
+    evidence["items"]["properties"]["ref"] = reference
+    if min_items:
+        evidence["minItems"] = 1
     if 0<len(symbols)<=100:
         schema["properties"]["bindings"]["items"]["properties"]["target_id"]={"type":"string","enum":[s["id"] for s in symbols]}
     return schema
@@ -34,7 +40,7 @@ EXTRACT_GUIDE = """从所有原始需求提取明确要求和会影响行为的�
 
 CHECK_GUIDE = """这是一个独立的冲突核对回合。请重读原始需求与公开约定，核对前一回合的摘录是否遗漏、歪解或擅自补充。
 同一事项有不相容的要求时，在 questions 中写清双方表述和各自来源，提问让用户裁决；保留没有争议的验收项。
-每个已摘录来源须在最终 terms、acceptance 或 bindings 的 refs 中得到对应；只用于澄清的问题在问题文本中写 [片段ID] 标明出处。
+每个已摘录来源须出现在验收引文、术语或绑定的 refs，或在待澄清问题中用 [片段ID] 标明。核对每个来源的含义及边界。
 无需用户决定的设计选择留给开发者；以原始来源为准，输出完整的最终合同。"""
 
 
@@ -58,6 +64,22 @@ def _check_refs(refs, known, field):
         raise _SourceRefError(f"{field} {problem}。可用 ID（共 {len(known)} 个，至多列 5 个）：" + hint)
 
 
+def _acceptance_evidence(row, sources, index):
+    field = f"acceptance[{index}].evidence"
+    evidence = row.get("evidence")
+    if not isinstance(evidence, list) or not all(isinstance(item, dict) for item in evidence):
+        raise _SourceRefError(f"{field} 需要非空的原文引用数组。")
+    refs = [item.get("ref") for item in evidence]
+    _check_refs(refs, sources, field)
+    for item in evidence:
+        quote = item.get("quote")
+        document, text = sources[item["ref"]]
+        if not isinstance(quote, str) or not quote.strip() or quote not in text:
+            raise _SourceRefError(f"{field} 的每段引文必须是对应需求片段中的连续原文。")
+        item["document"] = document
+    return list(dict.fromkeys(refs)), "\n".join(item["quote"] for item in evidence)
+
+
 def validate_contract(contract, docs, *, check_partial=False):
     known = {s["id"] for d in docs for s in d["segments"]}
     questions = contract["questions"]
@@ -77,17 +99,22 @@ def validate_contract(contract, docs, *, check_partial=False):
             refs = row["refs"]
             _check_refs(refs, known, f"{field}[{index}].refs")
             used.update(refs)
-            if any(not isinstance(value, str) or not value.strip() for key, value in row.items() if key != "refs"):
+            if any(not isinstance(value, str) or not value.strip() for key, value in row.items() if key not in {"refs", "evidence"}):
                 raise WorkflowError("规格含空白术语或验收文字。")
     if not questions and any(d["name"] != "主窗口" and not used.intersection(s["id"] for s in d["segments"]) for d in docs):
         raise WorkflowError("有附件未被需求规格引用；请核对需求来源。")
 
 
-def _checked_contract(contract, docs, symbols, *, check_partial=False):
+def _checked_contract(contract, docs, symbols):
     from semantics import validate_bindings
-    validate_contract(contract, docs, check_partial=check_partial)
     result = deepcopy(contract)
-    known = {s["id"] for d in docs for s in d["segments"]}
+    sources = {s["id"]: (d["name"], s["text"]) for d in docs for s in d["segments"]}
+    for index, row in enumerate(result["acceptance"]):
+        row["refs"], row["check"] = _acceptance_evidence(row, sources, index)
+        if not isinstance(row.get("verification_hint"), str) or not row["verification_hint"].strip():
+            raise WorkflowError(f"acceptance[{index}].verification_hint 需要写明如何核验该行为。")
+    validate_contract(result, docs, check_partial=True)
+    known = sources.keys()
     for index, binding in enumerate(result["bindings"]):
         _check_refs(binding.get("refs"), known, f"bindings[{index}].refs")
         if isinstance(binding.get("refs"), list) and all(isinstance(r, str) for r in binding["refs"]):
@@ -128,7 +155,7 @@ def _extract_check(call, payload, schema, validate):
     refs = {e["ref"] for row in extracted["requirements"] for e in row["evidence"]}
 
     def check_final(result):
-        contract = validate(result, check_partial=True)
+        contract = validate(result)
         covered = {ref for key in ("acceptance", "terms", "bindings") for row in contract[key] for ref in row["refs"]}
         missing = {ref for ref in refs - covered if not any("[" + ref + "]" in q for q in contract["questions"])}
         if missing:
@@ -202,8 +229,8 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
                 if meter is not None:
                     meter.record_contract(audit)
 
-    def validate(result, *, check_partial=False):
-        return _checked_contract(result, docs, symbols, check_partial=check_partial)
+    def validate(result):
+        return _checked_contract(result, docs, symbols)
     model = getattr(rooms, "role_map", {}).get("coordinator", {}).get("model", "")
     # OpenAI fine-tuned models do not support array length constraints; runtime validation remains the same.
     schema = contract_schema(docs, symbols, min_items=not model.startswith("ft:"))

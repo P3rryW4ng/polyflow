@@ -40,6 +40,13 @@ class RulesTests(unittest.TestCase):
         with self.assertRaises(WorkflowError):check_review(v,c,"x","new")
         with self.assertRaises(WorkflowError):expected_cases({"cases":[{"source":"tests/t.py","method_name":"test_x","acceptance_ids":["Z"]}]},{"tests/t.py":"x"},c["acceptance"])
 
+    def test_new_test_may_not_claim_a_project_rule_as_its_only_behavior(self):
+        requirements = [{"id":"B", "verification":"test"}, {"id":"R", "verification":"review"}]
+        cases = [{"source":"tests/t.py", "method_name":"test_expected", "acceptance_ids":["B"]},
+                 {"source":"tests/t.py", "method_name":"test_extra_feature", "acceptance_ids":["R"]}]
+        with self.assertRaises(WorkflowError):
+            expected_cases({"cases":cases}, {"tests/t.py":"x"}, requirements)
+
     def test_protected_paths_and_test_ownership(self):
         with self.assertRaises(WorkflowError):enforce({"protected_paths":["src/locked/*"],"max_changed_files":2},["src/locked/a.py"])
         plan={"production_roots":["."],"test_roots":["tests"],"production_files":["m.py"],"test_files":["tests/test_old.py"],"profile":"python-unittest"}
@@ -50,7 +57,7 @@ class RulesTests(unittest.TestCase):
         path="src/dispatch/labels.py"; test="tests/test_today.py"
         def call(backend,model,role,doc,schema):
             if role=="coordinator":
-                val=dict(summary="0 显示今天",terms=[],questions=[],bindings=[],acceptance=[dict(id="A",check="0 显示今天",refs=["chat"])])
+                val=dict(summary="0 显示今天",terms=[],questions=[],bindings=[],acceptance=[dict(id="A",verification="test",verification_hint="0 显示今天",evidence=[dict(ref="chat",quote="0 显示今天")])])
             elif role=="developer":
                 val=dict(files=[dict(path=path,content='def shipping_label(days: int) -> str:\n    return "今天" if days == 0 else "已过期" if days < 0 else f"{days} 天后"\n')])
             elif role=="tester":
@@ -130,6 +137,7 @@ class RulesTests(unittest.TestCase):
         self.assertIsNone(counts["total_tokens"])
         self.assertEqual([len(calls[r]) for r in ROLES],[1,2,2,2])
         contract=read(self.out/"contract.json")
+        self.assertEqual(contract["acceptance"][0]["evidence"], [{"ref":"chat","quote":"0 显示今天","document":"主窗口"}])
         for role in ("developer","tester","reviewer"):
             self.assertTrue(all(payload["contract"]==contract for payload in calls[role]))
         self.assertEqual(calls["developer"][1]["public_review_feedback"],reason)

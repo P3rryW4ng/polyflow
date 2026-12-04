@@ -269,7 +269,8 @@ def run_subtasks(job, config, title, files, subtasks, *, meter=None):
 
             if meter is not None:
                 meter.step = index
-            report = workflow.run_job(child_config, prompt, [], folder, checkpoint=checkpoint, source_docs=child_docs, meter=meter)
+            report = workflow.run_job(child_config, prompt, [], folder, checkpoint=checkpoint, source_docs=child_docs,
+                                      scope_request=task, meter=meter)
             report_bytes = (folder / "report.json").read_bytes()
             if json.loads(report_bytes) != report:
                 raise WorkflowError("子任务报告与执行返回的版本不一致。")

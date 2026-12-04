@@ -17,11 +17,12 @@ from policy import load_policy, enforce
 from semantics import public_index
 from coordinator_strategy import COORD_GUIDE, configured_strategy, contract_schema, prepare_contract, validate_contract
 
-DEV_GUIDE="严格根据公开合同和标准编辑给定范围内的生产源码。files 是完整文件内容与相对路径；保留测试、构建配置和不相关行为。"
-TEST_GUIDE="""独立根据合同和公开 API 新增测试文件，保留所有已有测试。每个 cases 条目写明新增文件 source、测试方法 method_name 和验收编号 acceptance_ids。
+SCOPE_GUIDE="""合同 acceptance 中每条 evidence 的需求原文界定本单交付的行为。verification_hint、摘要、符号与公开文档用于理解原文。项目标准约束已涉及的实现和质量；其中举例的页面、API 或边界本身不构成本单新增行为。"""
+DEV_GUIDE=SCOPE_GUIDE+"实现引文要求的最小变更，保留已有行为和消费者。files 是完整文件内容与相对路径；保留测试、构建配置和不相关行为。"
+TEST_GUIDE=SCOPE_GUIDE+"""独立根据合同原文和公开 API 新增测试文件，保留所有已有测试。新用例的期望须由所链条款的引文支持，或验证本次变更涉及的已有行为；无需为未交付的功能另立用例。每个 cases 条目写明新增文件 source、测试方法 method_name 和验收编号 acceptance_ids。
 覆盖所有 verification=test 的验收项；policy 与 review 由调度程序和评审验证。unittest 使用文件 test_*.py、普通 unittest.TestCase 方法；Node 用 *.test.js/mjs/cjs 和独立的 node:test 用例标题。
 用仓库已有测试相同的导入习惯。不要读实现、修改生产代码、自定命令或声称运行成功。"""
-REVIEW_GUIDE="""请对照原始需求片段，检查规格是否误解、遗漏来源或冲突。根据真实 diff 与实际执行的用例，逐项核对每个验收编号及所有共享标准。checks 每项必须引用原编号并给具体依据。
+REVIEW_GUIDE=SCOPE_GUIDE+"""请逐项核对引用的需求原文、实际改动和测试断言。若发现无原文支持的新行为或断言，指出差异并要求移除；不能要求为这项额外功能补测或补实现。适用的项目质量约束及已受影响的既有行为仍需核对。根据真实 diff 与实际执行的用例，逐项核对每个验收编号及所有共享标准。checks 每项必须引用原编号并给具体依据。
 有实质问题请退回；test_brief 仅列需要测试者复核的公开行为（输入、可观察输出或缺少的验收项），不得包含实现、实际补丁或开发者材料。无需补测时返回空数组。回传输入提供的 change_id/evidence_id。收到 commit 时，按父提交与这个提交之间的实际 diff 评审，并原样回传 commit。"""
 GUIDES=dict(coordinator=COORD_GUIDE,developer=DEV_GUIDE,tester=TEST_GUIDE,reviewer=REVIEW_GUIDE)
 
@@ -85,11 +86,11 @@ def changes_for(response,role,plan,original):
 
 
 def expected_cases(response,tests,requirements):
-    ids={r["id"] for r in requirements}; required={r["id"] for r in requirements if r.get("verification","test")=="test"}; covered=set(); checks={}
+    required={r["id"] for r in requirements if r.get("verification","test")=="test"}; covered=set(); checks={}
     if not required:raise WorkflowError("开发任务至少需要一个可执行的行为验收项。")
     for c in response["cases"]:
         key=(c["source"],c["method_name"]); links=set(c["acceptance_ids"])
-        if key in checks or key[0] not in tests or not key[1].strip() or not links or not links<=ids:
+        if key in checks or key[0] not in tests or not key[1].strip() or not links or not links<=required:
             raise WorkflowError("测试者声明的用例、来源或验收编号无效。")
         covered.update(links);checks[key]=sorted(links)
     if required-covered: raise WorkflowError("独立测试缺少行为验收项："+", ".join(sorted(required-covered)))
@@ -235,7 +236,7 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
                 reason=review["reason"] if not approved else ("" if gate else "实际测试未满足验收门槛。"))
 
 
-def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None):
+def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,scope_request=None,meter=None):
     out=Path(out).resolve()
     if out.exists() and any(out.iterdir()):raise WorkflowError("作业目录需为空。")
     out.mkdir(parents=True,exist_ok=True)
@@ -280,7 +281,7 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
                 if android:
                     from android_bridge import run_android_job
                     result=run_android_job(repo,base,rooms,contract,standards,out,config,before_review=before_review,
-                                           scope_request=title)
+                                           scope_request=title if scope_request is None else scope_request, symbols=symbols)
                 else:
                     result=run_generic(repo,base,plan,rooms,contract,standards,out,config,extension,before_review=before_review)
                     if result["status"]=="needs_changes" and before_review is None:

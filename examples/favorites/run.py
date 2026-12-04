@@ -41,7 +41,8 @@ def role_player(review_model):
             text = docs["requirement_sources"][0]["segments"][0]["text"]
             step = next(step for step in STEPS if step in text)
             return {"summary": step, "terms": [], "questions": [], "bindings": [], "acceptance": [
-                {"id": "A1" if step == LIST else "B1", "check": step, "verification": "test", "refs": ["chat"]}]}, receipt
+                {"id": "A1" if step == LIST else "B1", "verification_hint": step, "verification": "test",
+                 "evidence": [{"ref": docs["requirement_sources"][0]["segments"][0]["id"], "quote": step}]}]}, receipt
         step = docs["contract"]["summary"]
         if role == "developer":
             name = "FavoritesList.java" if step == LIST else "HomePage.java"
@@ -50,7 +51,8 @@ def role_player(review_model):
         if role == "tester":
             return {"files": [delivery(test_class + ".java", TEST)], "gradle_tasks": [TASK],
                     "expected_tests": [{"task": TASK, "class_name": "example.favorites." + test_class,
-                                        "method_name": method} for method in methods]}, receipt
+                                        "method_name": method, "acceptance_ids": [docs["contract"]["acceptance"][0]["id"]]}
+                                       for method in methods]}, receipt
 
         commit = docs["commit"]
         print(f"Review {commit} ({'Codex ' + review_model if review_model else 'scripted replay'})", flush=True)

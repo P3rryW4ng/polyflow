@@ -138,7 +138,8 @@ BOOL={"type":"boolean"}
 REFS=array(STR)
 FILES=array(obj({"path":STR,"content":STR}))
 CONTRACT=obj({"summary":STR,"terms":array(obj({"term":STR,"meaning":STR,"refs":REFS})),
-              "acceptance":array(obj({"id":STR,"check":STR,"refs":REFS,"verification":{"type":"string","enum":["test","policy","review"]}})),
+              "acceptance":array(obj({"id":STR,"evidence":array(obj({"ref":STR,"quote":STR})),"verification_hint":STR,
+                                      "verification":{"type":"string","enum":["test","policy","review"]}})),
               "bindings":array(obj({"term":STR,"target_id":STR,"reason":STR,"refs":REFS})),"questions":REFS})
 DEV=obj({"files":FILES})
 TESTER=obj({"files":FILES,"cases":array(obj({"source":STR,"method_name":STR,"acceptance_ids":REFS}))})

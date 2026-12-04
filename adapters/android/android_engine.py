@@ -358,15 +358,37 @@ def edits(value, roots, originals, role):
     return result
 
 
-def expected_methods(value, edited, originals, direct):
+def test_delivery_schema(acceptance_ids):
+    if acceptance_ids is None:
+        return TEST_SCHEMA
+    if not acceptance_ids:
+        raise WorkflowError("开发任务至少需要一个可执行的行为验收项。")
+    schema = deepcopy(TEST_SCHEMA)
+    case = schema["properties"]["expected_tests"]["items"]
+    case["properties"]["acceptance_ids"] = {"type": "array", "items": {"type": "string", "enum": acceptance_ids}}
+    case["required"].append("acceptance_ids")
+    return schema
+
+
+def expected_methods(value, edited, originals, direct, acceptance_ids=None):
     declared = value.get("expected_tests")
     if not isinstance(declared, list) or not 1 <= len(declared) <= 100:
         raise WorkflowError("测试者须标明实际请求执行的测试类和方法。")
     requested = {t: set() for t in direct}
     new = {t: set() for t in direct}
+    fields = {"task", "class_name", "method_name"}
+    required = set(acceptance_ids or ())
+    covered = set()
+    if acceptance_ids is not None:
+        fields.add("acceptance_ids")
     for item in declared:
-        if not isinstance(item, dict) or set(item) != {"task", "class_name", "method_name"}:
+        if not isinstance(item, dict) or set(item) != fields:
             raise WorkflowError("测试身份字段缺失。")
+        if acceptance_ids is not None:
+            links = item["acceptance_ids"]
+            if not isinstance(links, list) or not links or any(not isinstance(i, str) or i not in required for i in links):
+                raise WorkflowError("新增测试须关联本单可执行行为的验收编号。")
+            covered.update(links)
         task = item["task"]
         if not isinstance(task, str) or task not in direct:
             raise WorkflowError("测试用例没有绑定到直接变更模块的任务。")
@@ -389,6 +411,8 @@ def expected_methods(value, edited, originals, direct):
         requested[task].add(key)
         if not re.search(signature, originals.get(source, (b"",))[0].decode()):
             new[task].add(key)
+    if covered != required:
+        raise WorkflowError("独立测试缺少行为验收项：" + ", ".join(sorted(required - covered)))
     if not all(new.values()):
         raise WorkflowError("每个直接变更模块均需新增一个可由该模块 JUnit XML 识别的测试方法。")
     return requested, new
@@ -521,8 +545,8 @@ def create_patch(scratch, baseline, changes):
 
 
 def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_id=None, *,
-                dispatch, before_review=None, review_dispatch=None):
-    from android_discovery import discover
+                dispatch, before_review=None, review_dispatch=None, test_acceptance_ids=None, bound_paths=()):
+    from android_discovery import DiscoveryError, discover
 
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -562,7 +586,13 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["stages"][stage] = "passed"
 
         stage = "discovery"
-        plan = discover(trusted_repo, base, requirement, acceptance)
+        try:
+            plan = discover(trusted_repo, base, requirement, acceptance)
+        except DiscoveryError as error:
+            # If the request has no module match, try physical locations of its validated symbol bindings.
+            if not error.candidates or not bound_paths:
+                raise
+            plan = discover(trusted_repo, base, requirement, [*acceptance, *bound_paths])
         broker.check_public(plan)
         records, direct = task_plan(plan)
         originals, proots, troots, contexts = snapshot(trusted_repo, base, plan)
@@ -589,14 +619,14 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
 
         stage = "tester"
         delivery = broker.call(stage, {"existing_tests":texts(originals, [p for p in originals if allowed_edit(p, troots, stage)]),
-                                      "owned_roots":troots, "gradle_tasks":list(direct.values())}, TEST_SCHEMA,
+                                      "owned_roots":troots, "gradle_tasks":list(direct.values())}, test_delivery_schema(test_acceptance_ids),
                                models[stage], mode, report)
         requested_tasks = delivery["gradle_tasks"]
         if (not isinstance(requested_tasks, list) or not all(isinstance(t, str) for t in requested_tasks)
                 or sorted(requested_tasks) != sorted(direct)):
             raise WorkflowError("测试者请求的 Gradle 任务须恰好覆盖所有直接变更模块。")
         tests = edits(delivery, troots, originals, stage)
-        requested, new_tests = expected_methods(delivery, tests, originals, direct)
+        requested, new_tests = expected_methods(delivery, tests, originals, direct, test_acceptance_ids)
         report["stages"][stage] = "requested_gradle"
         combined = {**production, **tests}
         check_aliases(set(originals) | set(combined))
@@ -627,6 +657,8 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["gradle"] = {"passed":gate, "tasks":checks, "require_red":config.get("require_red", False)}
         report["artifacts"]["gradle_tasks"] = artifacts
         evidence = {"base_commit":base, "change_id":change, "tasks":results, "checks":report["gradle"]}
+        if test_acceptance_ids is not None:
+            evidence["tests"] = delivery["expected_tests"]
         evidence_id = sha(canonical(evidence))
         report["evidence_id"] = evidence_id
         save(run_dir / "gradle-evidence.json", evidence)

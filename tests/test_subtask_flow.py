@@ -39,9 +39,10 @@ class SubtaskTests(test_archive.ArchiveFixture):
             self.assertIn(self.titles[step], str(doc["requirement_sources"]))
             self.assertIn("One", str(doc["requirement_sources"]))
             self.coordinated.append(step)
-            refs = [source["segments"][0]["id"] for source in doc["requirement_sources"]]
+            evidence = [{"ref":source["segments"][0]["id"], "quote":source["segments"][0]["text"]}
+                        for source in doc["requirement_sources"]]
             result = dict(summary=self.titles[step], terms=[], questions=[], bindings=[],
-                          acceptance=[dict(id="A", check=self.titles[step], refs=refs)])
+                          acceptance=[dict(id="A", verification="test", verification_hint=self.titles[step], evidence=evidence)])
         else:
             step = self.coordinated[-1]
             name = ["favorites", "open_tab"][step]

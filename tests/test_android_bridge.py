@@ -92,7 +92,8 @@ class BridgeTest(unittest.TestCase):
             target = documents["project"]["public_symbols"][0]["id"]
             summary = "For :app normalize negative counts to zero." if self.variant == "android" else "Normalize negative counts to zero."
             value = {"summary": summary, "terms": [], "questions": [], "acceptance": [
-                {"id": "A1", "check": "Negative inputs return zero", "refs": ["chat"]}],
+                {"id": "A1", "verification": "test", "verification_hint": "Negative inputs return zero",
+                 "evidence": [{"ref": "chat", "quote": "Normalize negative counts to zero."}]}],
                 "bindings": [{"term": "counter", "target_id": target, "reason": "The public counter normalizes counts.", "refs": ["chat"]}]}
         elif role == "developer":
             source = JAVA if self.variant == "android" else SOURCE
@@ -106,7 +107,8 @@ class BridgeTest(unittest.TestCase):
                          "package product;\nimport org.junit.Test;\nimport static org.junit.Assert.assertEquals;\n"
                          "public class NegativeTest { @Test public void negativesToZero() { assertEquals(0, Counter.normalize(-1)); } }\n"}],
                          "gradle_tasks": [":app:testDebugUnitTest"], "expected_tests": [
-                             {"task": ":app:testDebugUnitTest", "class_name": "product.NegativeTest", "method_name": "negativesToZero"}]}
+                             {"task": ":app:testDebugUnitTest", "class_name": "product.NegativeTest", "method_name": "negativesToZero",
+                              "acceptance_ids": ["A1"]}]}
             else:
                 value = {"files": [{"path": NTEST, "content": "import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
                          "import { normalize } from '../src/counter.mjs';\ntest('handles negatives', () => assert.equal(normalize(-1), 0));\n"}],
@@ -153,11 +155,17 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(documents["standards"], self.observed["coordinator"]["standards"])
             for other in set(ROLES) - {role}:
                 self.assertNotIn(self.observed[other]["private_note"]["marker"], json.dumps(documents))
+        contract = read(self.out / "contract.json")
+        for role in ("developer", "tester", "reviewer"):
+            self.assertEqual(self.observed[role]["contract"], contract)
+            self.assertEqual(self.observed[role]["task"]["requirement"], "Normalize negative counts to zero.")
         self.assertEqual(self.observed["reviewer"]["requirement_sources"], self.observed["coordinator"]["requirement_sources"])
         patch_bytes = (self.out / "change.patch").read_bytes()
         self.assertEqual(patch_bytes.decode(), self.observed["reviewer"]["diff"])
         evidence = read(self.out / "evidence.json")
         self.assertEqual(evidence, self.observed["reviewer"]["gradle_evidence"])
+        self.assertEqual(evidence["tests"], [{"task": ":app:testDebugUnitTest", "class_name": "product.NegativeTest",
+                                            "method_name": "negativesToZero", "acceptance_ids": ["A1"]}])
         self.assertEqual(sha(patch_bytes), report["patch_sha256"])
         self.assertEqual(sha(canonical(evidence)), report["evidence_id"])
         self.assertEqual(sha(canonical({"base_commit": self.revision, "patch_sha256": sha(patch_bytes)})), report["change_id"])
@@ -168,6 +176,18 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(apply_job(self.config, self.out)["status"], "applied")
         self.assertIn("Math.max", (self.repo / JAVA).read_text())
         self.assertTrue((self.repo / JTEST).is_file())
+
+    def test_android_refuses_test_without_a_matching_behavior(self):
+        self.fixture("android")
+        def unrelated(backend, model, role, docs, schema):
+            answer, receipt = self.model(backend, model, role, docs, schema)
+            if role == "tester":
+                answer["expected_tests"][0]["acceptance_ids"] = ["QUALITY-EXAMPLE"]
+            return answer, receipt
+        with patch("providers.call_role", side_effect=unrelated), stub_gradle(self.gradle):
+            report = workflow.run_job(self.config, "Normalize negative counts to zero.", [], self.out)
+        self.assertEqual(report["failed_stage"], "tester")
+        self.assertNotIn("reviewer", self.observed)
 
     def exercise_source_review(self, *, checkpoint=False, rejected_path=None, invalid_binding=False):
         self.fixture("android")

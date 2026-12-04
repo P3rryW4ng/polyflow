@@ -29,8 +29,16 @@ class CoordinatorStrategyTests(unittest.TestCase):
             {"statement": "增加入口，在末尾。", "evidence": [{"ref": "chat", "quote": "放在末尾"}]},
             {"statement": "设计稿写第二位。", "evidence": [{"ref": "design#1", "quote": "放在第二位"}]}]}
         self.final = {"summary": "增加收藏入口。", "terms": [], "bindings": [],
-                      "acceptance": [{"id": "A1", "check": "首页有收藏入口。", "verification": "test", "refs": ["chat"]}],
+                      "acceptance": [{"id": "A1", "verification_hint": "首页可打开收藏入口。", "verification": "test",
+                                      "evidence": [{"ref": "chat", "quote": "新增收藏入口"}]}],
                       "questions": ["收藏放在末尾 [chat] 还是放在第二位 [design#1]？"]}
+
+    def expected_contract(self):
+        contract = deepcopy(self.final)
+        row = contract["acceptance"][0]
+        row.update(refs=["chat"], check="新增收藏入口")
+        row["evidence"][0]["document"] = "主窗口"
+        return contract
 
     def prepare(self, answers, **options):
         sent = []
@@ -45,7 +53,7 @@ class CoordinatorStrategyTests(unittest.TestCase):
             result = prepare_contract(self.rooms, self.docs, self.standards, self.plan, [], trace=trace, **options)
         return result, trace, sent
 
-    def test_default_and_explicit_classic_have_the_original_payload_schema_and_one_turn(self):
+    def test_default_and_explicit_classic_have_the_same_payload_schema_and_one_turn(self):
         default, log, sent = self.prepare([self.final])
         explicit, log2, sent2 = self.prepare([self.final], strategy="classic-v1")
         self.assertEqual(default, explicit)
@@ -67,7 +75,7 @@ class CoordinatorStrategyTests(unittest.TestCase):
         self.assertEqual(sent[1][0]["extracted_requirements"], self.extraction)
         self.assertNotIn("private_note", sent[1][0]["extracted_requirements"])
         self.assertEqual(sent[1][1], contract_schema(self.docs, []))
-        self.assertEqual(result, self.final)
+        self.assertEqual(result, self.expected_contract())
         self.assertEqual(trace["contract_sha256"], sha(canonical(result)))
 
     def test_bad_extraction_and_lost_final_reference_retry_only_the_affected_stage(self):
@@ -81,10 +89,49 @@ class CoordinatorStrategyTests(unittest.TestCase):
         self.assertIn("design#1", calls[3][0]["format_feedback"])
         self.assertNotIn("format_feedback", calls[2][0])
 
-    def test_preserve_classic_clarification_compatibility_and_check_partial_refs_in_new_strategy(self):
+    def test_project_rule_cannot_be_cited_as_a_request_or_added_to_the_authorized_check(self):
+        self.docs = [{"name": "主窗口", "segments": [{"id": "chat", "text": "首页只展示收藏数量。"}]}]
+        project_rule = "收藏 Tab 负责展示收藏列表。"
+        self.standards["project"]["QUALITY.md"] = project_rule
+        draft = deepcopy(self.final)
+        draft["questions"] = []
+        row = draft["acceptance"][0]
+        row["evidence"] = [{"ref": "chat", "quote": "首页只展示收藏数量。"}]
+        row["verification_hint"] = "打开首页核对收藏数量。"
+        forged = deepcopy(draft)
+        forged["acceptance"][0]["evidence"][0]["quote"] = project_rule
+        result, audit, calls = self.prepare([forged, draft])
+        self.assertEqual([stage["status"] for stage in audit["stages"]], ["invalid", "accepted"])
+        self.assertEqual(audit["stages"][0]["issue"], "invalid_source_ref")
+        self.assertIn("连续原文", calls[1][0]["format_feedback"])
+        self.assertNotIn(project_rule, calls[1][0]["format_feedback"])
+        self.assertEqual(result["acceptance"][0]["check"], "首页只展示收藏数量。")
+        properties = calls[0][1]["properties"]["acceptance"]["items"]["properties"]
+        self.assertNotIn("check", properties)
+        self.assertNotIn("refs", properties)
+
+    def test_explicit_delegation_and_multiple_source_clauses_preserve_scope_and_provenance(self):
+        self.docs = [{"name": "主窗口", "segments": [{"id": "chat", "text": "请实现规范中的 FAV-01，但不要加 Tab。"}]},
+                     {"name": "验收表.xlsx", "segments": [{"id": "xlsx#C1", "text": "FAV-01：显示收藏数量。"}]}]
+        draft = deepcopy(self.final)
+        draft["questions"] = []
+        row = draft["acceptance"][0]
+        evidence = [{"ref": "chat", "quote": "请实现规范中的 FAV-01，但不要加 Tab。"},
+                    {"ref": "xlsx#C1", "quote": "FAV-01：显示收藏数量。"}]
+        row["evidence"] = evidence
+        row["verification_hint"] = "检查现有页面显示数量，Tab 数量保持原值。"
+        contract, _, _ = self.prepare([draft])
+        accepted = contract["acceptance"][0]
+        self.assertEqual(accepted["check"], "请实现规范中的 FAV-01，但不要加 Tab。\nFAV-01：显示收藏数量。")
+        self.assertEqual(accepted["refs"], ["chat", "xlsx#C1"])
+        self.assertEqual(accepted["evidence"], [dict(evidence[0], document="主窗口"), dict(evidence[1], document="验收表.xlsx")])
+        self.assertEqual(accepted["verification_hint"], row["verification_hint"])
+
+    def test_both_strategies_check_partial_acceptance_sources_before_clarification(self):
         partial = deepcopy(self.final)
-        partial["acceptance"][0]["refs"] = ["unknown"]
-        self.assertEqual(self.prepare([partial])[0], partial)
+        partial["acceptance"][0]["evidence"][0]["ref"] = "unknown"
+        with self.assertRaisesRegex(WorkflowError, "原文片段"):
+            self.prepare([partial, partial])
         with self.assertRaisesRegex(WorkflowError, "原文片段"):
             self.prepare([self.extraction, partial, partial], strategy="extract-check-v1")
         with self.assertRaisesRegex(WorkflowError, "未知协调者实现"):
@@ -96,37 +143,39 @@ class CoordinatorStrategyTests(unittest.TestCase):
         final = deepcopy(self.final)
         final["questions"] = []
         invalid = deepcopy(final)
-        invalid["acceptance"][0]["refs"] = []
+        invalid["acceptance"][0]["evidence"] = []
         result, trace, sent = self.prepare([{"requirements": self.extraction["requirements"][:1]}, invalid, final],
                                            strategy="extract-check-v1")
-        self.assertEqual(result, final)
-        for field in ("acceptance", "terms", "bindings"):
+        self.assertEqual(result, {**self.expected_contract(), "questions": []})
+        evidence = sent[1][1]["properties"]["acceptance"]["items"]["properties"]["evidence"]
+        self.assertEqual((evidence["minItems"], evidence["items"]["properties"]["ref"]["enum"]), (1, ["chat"]))
+        for field in ("terms", "bindings"):
             refs = sent[1][1]["properties"][field]["items"]["properties"]["refs"]
             self.assertEqual((refs["minItems"], refs["items"]["enum"]), (1, ["chat"]))
         self.assertEqual(trace["stages"][1]["issue"], "invalid_source_ref")
         feedback = sent[2][0]["format_feedback"]
-        self.assertIn("acceptance[0].refs", feedback)
+        self.assertIn("acceptance[0].evidence", feedback)
         self.assertIn("非空", feedback)
         self.assertIn("chat", feedback)
         self.roles["coordinator"]["model"] = "ft:custom"
         _, _, calls = self.prepare([invalid, final])
         schema = calls[0][1]
-        self.assertNotIn("minItems", schema["properties"]["acceptance"]["items"]["properties"]["refs"])
-        self.assertIn("acceptance[0].refs", calls[1][0]["format_feedback"])
+        self.assertNotIn("minItems", schema["properties"]["acceptance"]["items"]["properties"]["evidence"])
+        self.assertIn("acceptance[0].evidence", calls[1][0]["format_feedback"])
 
     def test_large_source_errors_name_the_row_with_bounded_public_examples(self):
         self.docs = [{"name":"主窗口", "segments":[{"id":f"segment-{n:03}", "text":"收藏"} for n in range(130)]}]
         invalid = deepcopy(self.final)
         invalid["questions"] = []
-        invalid["acceptance"][0]["refs"] = ["secret reply that must not be echoed"]
+        invalid["acceptance"][0]["evidence"][0]["ref"] = "secret reply that must not be echoed"
         final = deepcopy(invalid)
-        final["acceptance"][0]["refs"] = ["segment-129"]
+        final["acceptance"][0]["evidence"] = [{"ref": "segment-129", "quote": "收藏"}]
         result, trace, sent = self.prepare([invalid, final])
-        self.assertEqual(result, final)
-        refs = sent[0][1]["properties"]["acceptance"]["items"]["properties"]["refs"]
-        self.assertEqual((refs["minItems"], refs["items"]), (1, {"type":"string"}))
+        self.assertEqual(result["acceptance"][0]["refs"], ["segment-129"])
+        evidence = sent[0][1]["properties"]["acceptance"]["items"]["properties"]["evidence"]
+        self.assertEqual((evidence["minItems"], evidence["items"]["properties"]["ref"]), (1, {"type": "string"}))
         feedback = sent[1][0]["format_feedback"]
-        self.assertIn("acceptance[0].refs", feedback)
+        self.assertIn("acceptance[0].evidence", feedback)
         self.assertIn("第 1 项", feedback)
         self.assertIn("segment-000", feedback)
         self.assertNotIn("secret reply", feedback)
@@ -157,8 +206,10 @@ class CoordinatorStrategyTests(unittest.TestCase):
         extracted = {"requirements": [{"statement": segment["text"], "evidence": [{"ref": segment["id"], "quote": segment["text"]}]}]}
         final = deepcopy(self.final)
         final["questions"] = []
-        final["acceptance"][0]["refs"] = [segment["id"]]
-        self.assertEqual(self.prepare([extracted, final], strategy="extract-check-v1")[0], final)
+        final["acceptance"][0]["evidence"] = [{"ref": segment["id"], "quote": segment["text"]}]
+        result = self.prepare([extracted, final], strategy="extract-check-v1")[0]["acceptance"][0]
+        self.assertEqual(result["refs"], [segment["id"]])
+        self.assertEqual(result["evidence"], [{"ref": segment["id"], "quote": segment["text"], "document": "design.md"}])
 
     def test_normal_job_records_selected_strategy_and_stops_before_development_on_conflict(self):
         config = {"workspace": str(self.repo), "input_root": str(self.repo), "roles": self.roles,
@@ -170,9 +221,9 @@ class CoordinatorStrategyTests(unittest.TestCase):
         with patch("providers.call_role", side_effect=model):
             result = run_job(config, "", [], out, source_docs=self.docs)
         self.assertEqual(result["status"], "needs_clarification", result)
-        self.assertEqual(read(out / "contract.json"), self.final)
+        self.assertEqual(read(out / "contract.json"), self.expected_contract())
         self.assertEqual(result["questions"], self.final["questions"])
-        self.assertEqual(result["coordinator_run"]["contract_sha256"], sha(canonical(self.final)))
+        self.assertEqual(result["coordinator_run"]["contract_sha256"], sha(canonical(self.expected_contract())))
         self.assertEqual([c["role"] for c in result["model_calls"]], ["coordinator", "coordinator"])
         self.assertFalse((out / "change.patch").exists())
 

@@ -4,21 +4,21 @@ from pathlib import Path
 import sys
 import tempfile
 from common import HERE, REVIEW, WorkflowError, canonical, git, read, safe_path, save, sha
-from workflow import check_review, review_schema, REVIEW_GUIDE
+from workflow import check_review, review_schema, REVIEW_GUIDE, SCOPE_GUIDE
 from policy import enforce
 
 ANDROID_MODULES = HERE/"adapters/android"
 INSTRUCTIONS = {
-    "developer":"在分配模块内只编辑生产 Java/Kotlin 或 Android layout 资源。files 返回完整文件。",
-    "tester":("你只负责依据本次投递的 public_context、existing_tests 和合同编写测试，用单个 JSON 回传完整文件。"
+    "developer":SCOPE_GUIDE+"落实引文要求的最小变更，保留已有行为。在分配模块内只编辑生产 Java/Kotlin 或 Android layout 资源。files 返回完整文件。",
+    "tester":SCOPE_GUIDE+("只为引文支持的行为和受影响的既有行为新增用例。你只负责依据本次投递的 public_context、existing_tests 和合同编写测试，用单个 JSON 回传完整文件。"
               "按已有测试的 JUnit 版本与公开 API 写可在本地 JVM 执行的新用例。每个直接模块至少一项。"
               "Gradle、Git、终端、设备和文件操作由调度程序执行；本岗位直接返回 JSON，无需调用工具。"
-              "gradle_tasks 回复完整任务路径字符串列表，expected_tests 每项填写 task、class_name（JVM 全名）、method_name。"),
+              "gradle_tasks 回复完整任务路径字符串列表，expected_tests 每项填写 task、class_name（JVM 全名）、method_name、对应 verification=test 的 acceptance_ids。每个编号至少覆盖一次。"),
     "reviewer":REVIEW_GUIDE
 }
 
 
-def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_review=None,scope_request=None):
+def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_review=None,scope_request=None,symbols=()):
     sys.path.insert(0,str(ANDROID_MODULES))
     try:
         from android_engine import WorkflowError as AndroidError, run_android
@@ -68,11 +68,15 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
                 raise AndroidError(str(error)) from None
         settings={key:config[key] for key in ("gradle_version","java_home","sdk_root","gradle_bin","readonly_modules_cache",
                                               "require_red","developer_context_mode","developer_explain") if key in config}
-        settings["developer_context_request"]=scope_request or contract["summary"]
+        bound_ids = {item["target_id"] for item in contract["bindings"]}
+        bound_paths = [symbol["path"] for symbol in symbols if symbol["id"] in bound_ids]
+        behavior_ids = [row["id"] for row in contract["acceptance"] if row.get("verification", "test") == "test"]
+        checks = [row["check"] for row in contract["acceptance"]]
         settings.update(repository=str(repo),models={r:v["model"] for r,v in rooms.role_map.items() if r!="coordinator"},private_documents={})
         with tempfile.TemporaryDirectory(prefix="workflow-android-config-") as tmp:
             path=Path(tmp)/"config.json";save(path,settings)
-            result=run_android(contract["summary"],[v["check"] for v in contract["acceptance"]],path,out/"android",
+            result=run_android(scope_request or checks[0],checks,path,out/"android", test_acceptance_ids=behavior_ids,
+                               bound_paths=bound_paths,
                                dispatch=dispatch,review_dispatch=dispatch,before_review=before_review)
     finally:
         sys.path.remove(str(ANDROID_MODULES))

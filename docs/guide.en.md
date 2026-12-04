@@ -38,6 +38,8 @@ python3 manage.py --state ../polyflow-state models
 
 ### Choose how the coordinator analyzes requirements
 
+For an accepted job awaiting archival, ask the console to show each acceptance item alongside its source quote and how to verify it. New jobs expose the quotes and source references in `delivery.acceptance`. Project standards constrain work on the requested behavior. Adding a user-visible feature requires support in the request or its attachments.
+
 Ask the console to show the current coordinator strategy. The default `classic-v1` writes the specification directly. With `extract-check-v1`, the same role and model first extract requirements with sources, then check the original brief for omissions and contradictions. Both produce the same contract format. The coordinator returns unresolved questions for clarification.
 
 ```sh
