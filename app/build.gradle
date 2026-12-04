@@ -1,0 +1,16 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'example.favorites'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'example.polyflow.favorites'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+    }
+}
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
