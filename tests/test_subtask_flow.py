@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import project
+import server
 import subtask_flow
 import test_archive
 import test_workflow_rules
@@ -81,8 +82,25 @@ class SubtaskTests(test_archive.ArchiveFixture):
             return subtask_flow.run_subtasks(self.job, self.flow.config, self.title, self.documents, self.titles)
 
     def test_reviewed_chain_regression_and_release_archive(self):
-        result = self.run_batch()
+        server.set_coordinator_strategy("extract-check-v1")
+        request = read(self.job / "request.json")
+        request["config"] = server.load_config()
+        save(self.job / "request.json", request)
+
+        def role(backend, model, name, doc, schema):
+            if name == "coordinator" and "requirements" in schema["properties"]:
+                # The next job switches back while the first child is still extracting.
+                if not self.coordinated:
+                    server.set_coordinator_strategy("classic-v1")
+                evidence = [{"ref": source["segments"][0]["id"], "quote": source["segments"][0]["text"]}
+                            for source in doc["requirement_sources"]]
+                return {"requirements": [{"statement": self.title, "evidence": evidence}]}, {"fixture": True}
+            return self.role(backend, model, name, doc, schema)
+
+        with patch("providers.call_role", side_effect=role):
+            result = subtask_flow.run_subtasks(self.job, request["config"], self.title, self.documents, self.titles)
         self.assertEqual(result["status"], "subtasks_passed", result)
+        self.assertEqual(result["coordinator_strategy"], "extract-check-v1")
         first, second = result["steps"]
         self.assertEqual(self.reviewed, [first["commit"], second["commit"]])
         self.assertEqual(self.rev(first["commit"] + "^"), self.base)
@@ -90,6 +108,10 @@ class SubtaskTests(test_archive.ArchiveFixture):
         self.assertEqual(self.rev(result["branch"]), second["commit"])
         self.assertEqual(self.rev("HEAD"), self.base)
         for step in result["steps"]:
+            self.assertEqual(step["coordinator_strategy"], "extract-check-v1")
+            trace = read(self.out / step["artifact_dir"] / "report.json")["coordinator_run"]
+            self.assertEqual((trace["strategy"], [stage["name"] for stage in trace["stages"]]),
+                             ("extract-check-v1", ["extract", "check_conflicts"]))
             self.assertEqual(step["commit"], step["review"]["commit"])
             self.assertEqual(step["tests"]["baseline"], "tests_failed")
             self.assertEqual(step["tests"]["candidate"], "passed")
@@ -111,6 +133,8 @@ class SubtaskTests(test_archive.ArchiveFixture):
         preview = self.archive(second["commit"])
         self.assertIn("artifacts/regression/suite/unittest.json", preview["files"])
         self.assertEqual(self.archive(second["commit"], True)["state"], "archived")
+        self.assertEqual(server.status(self.run_id)["coordinator_strategy"], "extract-check-v1")
+        self.assertEqual(server.start_job(self.title, self.documents, self.request_id, self.titles)["run_id"], self.run_id)
         self.assertEqual(self.rev(result["branch"]), second["commit"])
         self.assertEqual(len(git(self.repo, "worktree", "list", "--porcelain").stdout.split(b"worktree ")) - 1, 1)
 

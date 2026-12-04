@@ -12,6 +12,12 @@ import time
 import uuid
 
 HERE = Path(__file__).resolve().parent
+if __name__ == "__main__":
+    # The -I stdio server and its workers import from this installation.
+    sys.path.insert(0, str(HERE))
+from common import project_binding as binding
+from coordinator_strategy import DEFAULT_STRATEGY, STRATEGIES, configured_strategy, describe_strategy, resolve_strategy
+
 DEFAULT_STATE = HERE / "local-state"
 ROLES = ("coordinator", "developer", "tester", "reviewer")
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -34,6 +40,9 @@ TOOLS = [
     tool("set_roles","按实际隔离身份与目录，持久化指定角色的具体模型；已启动的任务继续使用派单时的配置。",
          {"roles":{"type":"object","properties":dict.fromkeys(ROLES,assignment),"minProperties":1,
                    "additionalProperties":False}},["roles"]),
+    tool("get_coordinator_strategy","查看新派单将使用的需求分析流程及其可选版本。",read_only=True),
+    tool("set_coordinator_strategy","为后续派单选择协调者的需求分析流程。每个作业及其所有子任务沿用派单时的版本。",
+         {"strategy":{"type":"string","enum":list(STRATEGIES)}},["strategy"]),
     tool("start_job","派发需求和附件。用户要分次提交时，subtasks 按依赖顺序列出可独立测试的子任务；每项在本地功能分支测试、提交、评审，最后执行整体回归。重复传输沿用 request_id。",
          {"title":{"type":"string","maxLength":12000},"files":{"type":"array","maxItems":12,"items":STR},
           "subtasks":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":True,
@@ -141,6 +150,20 @@ def set_roles(roles):
         return {"roles":conf["roles"],"availability":"已核对目录与独立身份，模型实际可调用性以本次回执为准。"}
 
 
+def get_coordinator_strategy():
+    return {"coordinator_strategy": configured_strategy(load_config()),
+            "available": [describe_strategy(key) for key in STRATEGIES]}
+
+
+def set_coordinator_strategy(strategy):
+    selected = resolve_strategy(strategy)
+    with assignment_lock():
+        config = load_config()
+        config["coordinator_strategy"] = selected
+        save_json(state_dir() / "config.json", config)
+    return {"coordinator_strategy": selected}
+
+
 def inspect_project():
     from workspace import view
     from project import inspect_project as inspect
@@ -161,10 +184,6 @@ def job_dir(run_id):
     return state_dir() / "jobs" / run_id
 
 
-def binding(config):
-    return {k:v for k,v in config.items() if k!="roles"}
-
-
 def start_job(title="",files=None,request_id=None,subtasks=None):
     from archive_job import archive_index, job_lock, matches_request
     files=[] if files is None else files
@@ -178,6 +197,7 @@ def start_job(title="",files=None,request_id=None,subtasks=None):
             or len({s.strip() for s in subtasks})!=len(subtasks)):
         raise ValueError("分次提交需要 1–12 个按顺序排列、各不相同的子任务，每项至多 2000 字。")
     config = load_config()
+    config["coordinator_strategy"] = configured_strategy(config)
     state = state_dir()
     run_id = str(uuid.uuid4() if request_id is None else uuid.uuid5(uuid.NAMESPACE_URL,
                  "polyflow:"+str(state)+":"+request_id))
@@ -275,7 +295,8 @@ def _live_status(job, config, request=None):
                 if res["state"]=="running":
                     res={**res,"state":"failed","error":"后台进程在交付结果前终止。"}
                     save_json(job/"status.json",res)
-    response={**res, "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
+    response={**res, "coordinator_strategy":configured_strategy(request["config"]),
+              "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
     report=res.get("result",{})
     if request.get("subtasks") and res["state"] in {"running","failed"}:
         progress=job/"artifacts"/"subtasks.json"
@@ -322,6 +343,7 @@ def work(run_id):
     try:
         if binding(req["config"])!=binding(load_config()):
             raise ValueError("工作区设置在派单后改变。")
+        req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
         if "subtasks" in req:
             from subtask_flow import run_subtasks
             result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"])
@@ -375,8 +397,8 @@ def create_worktree(run_id,key):
         return create(job,config,key)
 
 
-HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,start_job,status,apply_change,
-                                     create_worktree,archive_job)}
+HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,get_coordinator_strategy,
+                                     set_coordinator_strategy,start_job,status,apply_change,create_worktree,archive_job)}
 
 
 def dispatch(message):
@@ -428,8 +450,6 @@ def serve():
 
 
 if __name__ == "__main__":
-    # -I ignores PYTHONPATH and the caller's current directory. Import only the installed kit.
-    sys.path.insert(0,str(HERE))
     if len(sys.argv)==3 and sys.argv[1]=="--worker":
         work(sys.argv[2])
     elif len(sys.argv)==1:

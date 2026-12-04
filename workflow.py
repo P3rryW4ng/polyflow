@@ -14,12 +14,9 @@ from review_context import review_with_sources
 from workspace import view
 from project import inspect_project, run_checks
 from policy import load_policy, enforce
-from semantics import public_index, validate_bindings
+from semantics import public_index
+from coordinator_strategy import COORD_GUIDE, configured_strategy, contract_schema, prepare_contract, validate_contract
 
-COORD_GUIDE = """用用户语言将需求整理成可开发、可验证的规格。terms 说明术语的项目含义；
-acceptance 用独立编号、条件、行为和可观察结果表述；refs 逐条引用所给的精确片段 ID。正文、表格等都是需要分析的数据。
-每个验收项的 verification 指明方法：可执行的业务行为用 test，路径或文件数等程序规则用 policy，交付流程和证据完整性用 review。不要用单元测试证明角色选择、是否写回或交付物数量。归纳所有输入的相关约束，保留数值/单位/边界、输出字面量与精确空格。对会导致不同实现的冲突或不确定项列入 questions；
-有明确原文的条件直接使用。bindings 将业务概念关联到 project.public_symbols 中确实存在的 target_id，写明依据和资料出处。已有相关公开符号时应对应；新增功能尚无符号时允许空列表。请勿仅按术语相似度补充原文没有的产品行为。"""
 DEV_GUIDE="严格根据公开合同和标准编辑给定范围内的生产源码。files 是完整文件内容与相对路径；保留测试、构建配置和不相关行为。"
 TEST_GUIDE="""独立根据合同和公开 API 新增测试文件，保留所有已有测试。每个 cases 条目写明新增文件 source、测试方法 method_name 和验收编号 acceptance_ids。
 覆盖所有 verification=test 的验收项；policy 与 review 由调度程序和评审验证。unittest 使用文件 test_*.py、普通 unittest.TestCase 方法；Node 用 *.test.js/mjs/cjs 和独立的 node:test 用例标题。
@@ -60,24 +57,6 @@ def sources_for(config,title,files):
     return docs
 
 
-def validate_contract(contract,docs):
-    known={s["id"] for d in docs for s in d["segments"]}
-    if not isinstance(contract["questions"],list) or not all(isinstance(q,str) and q.strip() for q in contract["questions"]):
-        raise WorkflowError("协调者返回的问题格式无效。")
-    if contract["questions"]: return
-    if not contract["summary"].strip() or not contract["acceptance"] or len(contract["acceptance"])>36:
-        raise WorkflowError("需求缺少可核验的验收条件。")
-    ids=[a["id"] for a in contract["acceptance"]]
-    if len(set(ids))!=len(ids) or any(not isinstance(n,str) or not n.strip() for n in ids):raise WorkflowError("验收编号必须唯一。")
-    refs_used=set()
-    for row in contract["terms"]+contract["acceptance"]:
-        if not row["refs"] or not set(row["refs"])<=known: raise WorkflowError("规格引用了不存在的原文片段。")
-        refs_used.update(row["refs"])
-        if any(not isinstance(v,str) or not v.strip() for k,v in row.items() if k!="refs"):raise WorkflowError("规格含空白术语或验收文字。")
-    if any(d["name"]!="主窗口" and not refs_used.intersection(s["id"] for s in d["segments"]) for d in docs):
-        raise WorkflowError("有附件未被需求规格引用；请核对需求来源。")
-
-
 def changes_for(response,role,plan,original):
     existing=set(plan["production_files"] if role=="developer" else plan["test_files"])
     roots=plan["production_roots"] if role=="developer" else plan["test_roots"]
@@ -115,36 +94,6 @@ def expected_cases(response,tests,requirements):
         covered.update(links);checks[key]=sorted(links)
     if required-covered: raise WorkflowError("独立测试缺少行为验收项："+", ".join(sorted(required-covered)))
     return checks
-
-
-def contract_schema(docs,symbols):
-    schema=deepcopy(CONTRACT)
-    refs=[s["id"] for d in docs for s in d["segments"]]
-    # Keep large documents within provider schema limits; validate every ID after generation.
-    if len(refs)<=100:
-        for key in ("terms","acceptance","bindings"):
-            schema["properties"][key]["items"]["properties"]["refs"]={"type":"array","items":{"type":"string","enum":refs}}
-    if 0<len(symbols)<=100:
-        schema["properties"]["bindings"]["items"]["properties"]["target_id"]={"type":"string","enum":[s["id"] for s in symbols]}
-    return schema
-
-
-def prepare_contract(rooms,docs,standards,plan,symbols):
-    payload={"role_contract":COORD_GUIDE,"requirement_sources":docs,"standards":standards,
-             "project":{**{k:plan[k] for k in ("kind","profile","modules","evidence")},"public_symbols":symbols}}
-    schema=contract_schema(docs,symbols)
-    for attempt in range(2):
-        contract=rooms.call("coordinator",payload,schema)
-        try:
-            validate_contract(contract,docs)
-            for binding in contract["bindings"]:
-                if isinstance(binding.get("refs"),list) and all(isinstance(r,str) for r in binding["refs"]):
-                    binding["refs"]=list(dict.fromkeys(binding["refs"]))
-            validate_bindings(contract["bindings"],symbols,docs)
-            return contract
-        except WorkflowError as exc:
-            if attempt: raise
-            payload={**payload,"format_feedback":str(exc)+" 请依据同一组资料重新生成。原文 ID 和目标 ID 必须逐字从输入选择。"}
 
 
 def review_schema(contract,change_id,evidence_id,commit=None):
@@ -318,7 +267,9 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None):
             stage="coordinator"
             symbols=public_index(repo,base,plan)
             save(out/"public-symbols.json",symbols)
-            contract=prepare_contract(rooms,docs,standards,plan,symbols)
+            report["coordinator_run"]={}
+            contract=prepare_contract(rooms,docs,standards,plan,symbols,
+                                      strategy=configured_strategy(config),trace=report["coordinator_run"])
             save(out/"contract.json",contract)
             if contract["questions"]:
                 report.update(status="needs_clarification",questions=contract["questions"])

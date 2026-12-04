@@ -9,6 +9,7 @@ import uuid
 
 from common import WorkflowError, base_of, blobs, canonical, git, materialize, read, safe_path, save, sha
 from archive_job import job_lock
+from coordinator_strategy import configured_strategy
 import managed_worktrees
 import workflow
 
@@ -220,7 +221,9 @@ def run_subtasks(job, config, title, files, subtasks):
     journal = out / "subtasks.json"
     branch = "polyflow/" + job.name
     repo = Path(config["workspace"]).resolve(strict=True)
-    progress = {"status": "running", "workspace_id": sha(str(repo).encode()), "branch": branch, "steps": []}
+    strategy = configured_strategy(config)
+    progress = {"status": "running", "workspace_id": sha(str(repo).encode()), "branch": branch, "steps": [],
+                "coordinator_strategy": strategy}
     with job_lock(job):
         # A second process can observe the existing job, never repeat a partially
         # completed commit or take over a branch after a crash.
@@ -239,14 +242,14 @@ def run_subtasks(job, config, title, files, subtasks):
         with job_lock(job):
             tree, ref, base = _new_branch(job, config, branch)
         progress.update(base_commit=base, final_commit=base)
-        child_config = {**config, "workspace": str(tree)}
+        child_config = {**config, "workspace": str(tree), "coordinator_strategy": strategy}
         accepted = []
         for index, task in enumerate(subtasks, 1):
             parent = progress["final_commit"]
             _clean_base(tree, ref, parent)
             folder = out / "steps" / f"{index:02d}"
             step = {"title": task, "artifact_dir": str(folder.relative_to(out)), "parent_commit": parent,
-                    "status": "running"}
+                    "status": "running", "coordinator_strategy": strategy}
             progress["steps"].append(step)
             save(journal, progress)
             prompt = f"总需求（背景）：{title}\n本轮仅实现子任务 {index}/{len(subtasks)}：{task}"

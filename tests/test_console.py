@@ -1,5 +1,6 @@
 """Exercise the project console over real stdio and detached worker processes."""
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,18 +33,19 @@ class TestConsole(unittest.TestCase):
         self.workspace.mkdir()
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
-        for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py","AGENTS.md"):
+        for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py",
+                  "coordinator_strategy.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
         (self.package/"workflow.py").write_text(
             "import time\ndef run_job(config,title,files,out):\n    time.sleep(.05)\n"
             "    out.mkdir();(out/'received').write_text(title)\n"
-            "    return {'status':'passed','roles':config['roles'],'files':files}")
+            "    return {'status':'passed','roles':config['roles'],'files':files,'received_strategy':config['coordinator_strategy']}")
         (self.package/"apply_change.py").write_text(
             "def apply_job(config,out):\n    return {'applied':(out/'received').is_file()}")
         (self.package/"subtask_flow.py").write_text(
             "def run_subtasks(job,config,title,files,subtasks):\n"
-            "    return {'status':'subtasks_passed','received':subtasks}")
+            "    return {'status':'subtasks_passed','received':subtasks,'received_strategy':config['coordinator_strategy']}")
         self.env=dict(os.environ,POLYFLOW_STATE=str(self.state))
         self.cli("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
 
@@ -72,7 +74,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
                          {"list_models","get_roles","set_roles","inspect_project","start_job","status",
-                          "apply_change","archive_job","create_worktree"})
+                          "get_coordinator_strategy","set_coordinator_strategy","apply_change","archive_job","create_worktree"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
         before=self.tool("get_roles")["roles"]
@@ -117,6 +119,53 @@ class TestConsole(unittest.TestCase):
         self.assertNotEqual(r.returncode,0)
         self.assertEqual(json.loads((self.state/"config.json").read_text())["workspace"],str(self.workspace))
 
+    def test_strategy_is_a_project_setting_independent_of_models_and_frozen_at_dispatch(self):
+        config=self.state/"config.json"
+        stored=json.loads(config.read_text())
+        stored.pop("coordinator_strategy")
+        config.write_text(json.dumps(stored))
+        options=self.tool("get_coordinator_strategy")
+        self.assertEqual(options["coordinator_strategy"],"classic-v1")
+        self.assertEqual({row["strategy"] for row in options["available"]},{"classic-v1","extract-check-v1"})
+        original=self.tool("start_job",{"title":"旧版正常派单","request_id":"classic"})
+        self.assertEqual(original["coordinator_strategy"],"classic-v1")
+        self.tool("set_coordinator_strategy",{"strategy":"future"},error=True)
+        self.assertEqual(json.loads(config.read_text()),stored)
+
+        self.tool("set_coordinator_strategy",{"strategy":"extract-check-v1"})
+        self.assertEqual(json.loads(config.read_text()),{**stored,"coordinator_strategy":"extract-check-v1"})
+        self.assertEqual(self.cli("strategy")["coordinator_strategy"],"extract-check-v1")
+        self.cli("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
+        batch={"title":"分两步实现","subtasks":["第一项","第二项"],"request_id":"new-batch"}
+        queued=self.tool("start_job",batch)
+        self.cli("set-strategy","classic-v1")
+        run_id=queued["run_id"]
+        done=self.tool("status",{"run_id":run_id,"wait_seconds":5})
+        self.assertEqual((done["coordinator_strategy"],done["result"]["received_strategy"]),
+                         ("extract-check-v1","extract-check-v1"))
+        self.assertEqual(self.tool("start_job",batch)["run_id"],run_id)
+        self.assertEqual(self.tool("start_job",batch)["coordinator_strategy"],"extract-check-v1")
+        request=json.loads((self.state/"jobs"/run_id/"request.json").read_text())
+        self.assertEqual(request["config"],{**stored,"coordinator_strategy":"extract-check-v1"})
+        classic=self.tool("status",{"run_id":original["run_id"],"wait_seconds":5})
+        self.assertEqual(classic["result"]["received_strategy"],"classic-v1")
+
+    def test_worker_replays_pre_upgrade_request_using_original_default(self):
+        import uuid
+        run_id=str(uuid.uuid4())
+        job=self.state/"jobs"/run_id
+        job.mkdir(parents=True)
+        config=json.loads((self.state/"config.json").read_text())
+        config.pop("coordinator_strategy")
+        request={"title":"旧作业","files":[],"config":config}
+        (job/"request.json").write_text(json.dumps(request))
+        self.cli("set-strategy","extract-check-v1")
+        subprocess.run([sys.executable,"-I",str(self.package/"server.py"),"--worker",run_id],
+                       check=True,env=self.env,timeout=10)
+        done=self.tool("status",{"run_id":run_id})
+        self.assertEqual(done["coordinator_strategy"],"classic-v1")
+        self.assertEqual(done["result"]["received_strategy"],"classic-v1")
+
     def test_batch_order_is_frozen_across_cli_and_mcp_retries(self):
         steps=["收藏列表", "首页收藏入口"]
         request={"title":"新增收藏 Tab","request_id":"favorites","subtasks":steps}
@@ -136,11 +185,13 @@ class TestConsole(unittest.TestCase):
         template=(HERE/"AGENTS.md").read_text()
         path=self.state/"console/AGENTS.md"
         args=("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
-        for first_new_line in ("- 发布后，","- 需要临时 Git 工作树","- 用户要求按子任务提交时"):
-            with self.subTest(first_new_line=first_new_line):
-                old,marker,_=template.partition(first_new_line)
-                self.assertTrue(marker)
-                path.write_text(old)
+        historical=(HERE/"tests/fixtures/console-before-strategy.md").read_bytes()
+        self.assertEqual(hashlib.sha256(historical).hexdigest(),
+                         "a424e2c0e4ac60ec92ebadd255edd676ecb5ac902a247929747c16de1c1d491e")
+        for marker in ("- 发布后，","- 需要临时 Git 工作树","- 用户要求按子任务提交时",None):
+            with self.subTest(marker=marker):
+                old=historical if marker is None else historical[:historical.index(marker.encode())]
+                path.write_bytes(old)
                 self.cli(*args)
                 self.assertEqual(path.read_text(),template)
         custom=template+"项目自定义的工作说明\n"

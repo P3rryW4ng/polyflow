@@ -1,0 +1,164 @@
+"""Coordinator implementations share one downstream contract but run different role turns."""
+from copy import deepcopy
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from common import HERE, ROLES, WorkflowError, canonical, read, sha
+from coordinator_strategy import configured_strategy, contract_schema, describe_strategy, prepare_contract
+from rooms import Rooms
+from workflow import run_job, sources_for
+
+
+class CoordinatorStrategyTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.repo = self.root / "project"
+        shutil.copytree(HERE / "sample-project", self.repo, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        self.roles = {r: {"backend": "codex", "model": "unit-model"} for r in ROLES}
+        self.rooms = Rooms(self.repo, self.roles)
+        self.docs = [{"name": "主窗口", "segments": [{"id": "chat", "text": "新增收藏入口，放在末尾。"}]},
+                     {"name": "design.md", "segments": [{"id": "design#1", "text": "收藏入口放在第二位。"}]}]
+        self.standards = {"user": "保留现有行为。", "project": {}}
+        self.plan = {"kind": "python", "profile": "python-unittest", "modules": ["dispatch"], "evidence": ["pyproject.toml"]}
+        self.extraction = {"requirements": [
+            {"statement": "增加入口，在末尾。", "evidence": [{"ref": "chat", "quote": "放在末尾"}]},
+            {"statement": "设计稿写第二位。", "evidence": [{"ref": "design#1", "quote": "放在第二位"}]}]}
+        self.final = {"summary": "增加收藏入口。", "terms": [], "bindings": [],
+                      "acceptance": [{"id": "A1", "check": "首页有收藏入口。", "verification": "test", "refs": ["chat"]}],
+                      "questions": ["收藏放在末尾 [chat] 还是放在第二位 [design#1]？"]}
+
+    def prepare(self, answers, **options):
+        sent = []
+        trace = {}
+        def model(backend, selected, role, docs, schema):
+            sent.append((deepcopy(docs), deepcopy(schema)))
+            self.assertEqual((backend, selected, role), ("codex", "unit-model", "coordinator"))
+            self.assertEqual(docs["private_note"], self.rooms.read_note("coordinator", "coordinator"))
+            self.rooms.check(docs, allow="coordinator")
+            return deepcopy(answers[len(sent)-1]), {"role": role, "model": selected, "thread_id": str(len(sent))}
+        with patch("providers.call_role", side_effect=model):
+            result = prepare_contract(self.rooms, self.docs, self.standards, self.plan, [], trace=trace, **options)
+        return result, trace, sent
+
+    def test_default_and_explicit_classic_have_the_original_payload_schema_and_one_turn(self):
+        default, log, sent = self.prepare([self.final])
+        explicit, log2, sent2 = self.prepare([self.final], strategy="classic-v1")
+        self.assertEqual(default, explicit)
+        self.assertEqual(sent, sent2)
+        self.assertEqual(set(sent[0][0]), {"role_contract", "requirement_sources", "standards", "project", "private_note"})
+        self.assertEqual(sent[0][1], contract_schema(self.docs, []))
+        self.assertEqual(configured_strategy({}), log["strategy"])
+        self.assertEqual((log["version"], [r["name"] for r in log["stages"]]), (1, ["contract"]))
+        self.assertEqual(log["contract_sha256"], log2["contract_sha256"])
+
+    def test_extract_and_check_use_original_sources_and_only_the_coordinator_room(self):
+        result, trace, sent = self.prepare([self.extraction, self.final], strategy="extract-check-v1")
+        self.assertEqual([r["name"] for r in trace["stages"]], ["extract", "check_conflicts"])
+        self.assertEqual([r["model_call_index"] for r in trace["stages"]], [0, 1])
+        self.assertEqual([self.rooms.calls[r["model_call_index"]]["receipt"]["thread_id"] for r in trace["stages"]], ["1", "2"])
+        self.assertEqual([r["output_sha256"] for r in trace["stages"]], [sha(canonical(self.extraction)), sha(canonical(self.final))])
+        self.assertEqual([p["requirement_sources"] for p, _ in sent], [self.docs, self.docs])
+        self.assertNotIn("extracted_requirements", sent[0][0])
+        self.assertEqual(sent[1][0]["extracted_requirements"], self.extraction)
+        self.assertNotIn("private_note", sent[1][0]["extracted_requirements"])
+        self.assertEqual(sent[1][1], contract_schema(self.docs, []))
+        self.assertEqual(result, self.final)
+        self.assertEqual(trace["contract_sha256"], sha(canonical(result)))
+
+    def test_bad_extraction_and_lost_final_reference_retry_only_the_affected_stage(self):
+        invented = deepcopy(self.extraction)
+        invented["requirements"][0]["evidence"][0]["quote"] = "需按日期排序"
+        incomplete = {**self.final, "questions": ["位置需要确认。"]}
+        _, trace, calls = self.prepare([invented, self.extraction, incomplete, self.final], strategy="extract-check-v1")
+        self.assertEqual([(r["name"], r["attempt"], r["status"]) for r in trace["stages"]], [
+            ("extract", 1, "invalid"), ("extract", 2, "accepted"), ("check_conflicts", 1, "invalid"), ("check_conflicts", 2, "accepted")])
+        self.assertIn("连续原文", calls[1][0]["format_feedback"])
+        self.assertIn("design#1", calls[3][0]["format_feedback"])
+        self.assertNotIn("format_feedback", calls[2][0])
+
+    def test_preserve_classic_clarification_compatibility_and_check_partial_refs_in_new_strategy(self):
+        partial = deepcopy(self.final)
+        partial["acceptance"][0]["refs"] = ["unknown"]
+        self.assertEqual(self.prepare([partial])[0], partial)
+        with self.assertRaisesRegex(WorkflowError, "原文片段"):
+            self.prepare([self.extraction, partial, partial], strategy="extract-check-v1")
+        with self.assertRaisesRegex(WorkflowError, "未知协调者实现"):
+            self.prepare([], strategy="unknown")
+        self.assertEqual(describe_strategy("extract-check-v1")["stages"], ["extract", "check_conflicts"])
+
+    def test_conflicting_main_window_and_attachment_both_must_reach_second_stage(self):
+        for keep, missing in ((1, "主窗口"), (0, "design.md")):
+            with self.subTest(omitted=missing):
+                partial = {"requirements": [self.extraction["requirements"][keep]]}
+                _, trace, calls = self.prepare([partial, self.extraction, self.final], strategy="extract-check-v1")
+                self.assertEqual([(r["name"], r["status"]) for r in trace["stages"]],
+                                 [("extract", "invalid"), ("extract", "accepted"), ("check_conflicts", "accepted")])
+                self.assertIn(missing, calls[1][0]["format_feedback"])
+                self.assertEqual(calls[2][0]["extracted_requirements"], self.extraction)
+
+    def test_attachment_only_intake_does_not_require_a_synthetic_chat_reference(self):
+        (self.root / "design.md").write_text("收藏入口放在第二位。")
+        self.docs = sources_for({"workspace": str(self.repo), "input_root": str(self.root)}, "  ", ["design.md"])
+        self.assertEqual([d["name"] for d in self.docs], ["design.md"])
+        segment, = self.docs[0]["segments"]
+        extracted = {"requirements": [{"statement": segment["text"], "evidence": [{"ref": segment["id"], "quote": segment["text"]}]}]}
+        final = deepcopy(self.final)
+        final["questions"] = []
+        final["acceptance"][0]["refs"] = [segment["id"]]
+        self.assertEqual(self.prepare([extracted, final], strategy="extract-check-v1")[0], final)
+
+    def test_normal_job_records_selected_strategy_and_stops_before_development_on_conflict(self):
+        config = {"workspace": str(self.repo), "input_root": str(self.repo), "roles": self.roles,
+                  "coordinator_strategy": "extract-check-v1"}
+        def model(backend, selected, role, docs, schema):
+            self.assertEqual(role, "coordinator")
+            return deepcopy(self.extraction if "requirements" in schema["properties"] else self.final), {"model": selected}
+        out = self.root / "job"
+        with patch("providers.call_role", side_effect=model):
+            result = run_job(config, "", [], out, source_docs=self.docs)
+        self.assertEqual(result["status"], "needs_clarification", result)
+        self.assertEqual(read(out / "contract.json"), self.final)
+        self.assertEqual(result["questions"], self.final["questions"])
+        self.assertEqual(result["coordinator_run"]["contract_sha256"], sha(canonical(self.final)))
+        self.assertEqual([c["role"] for c in result["model_calls"]], ["coordinator", "coordinator"])
+        self.assertFalse((out / "change.patch").exists())
+
+    def test_clean_two_stage_contract_reaches_existing_development_test_and_review(self):
+        import test_workflow_rules as fixture
+        flow = fixture.RulesTests()
+        flow.setUp()
+        self.addCleanup(flow.doCleanups)
+        flow.config["coordinator_strategy"] = "extract-check-v1"
+        def extract_then_contract(role, docs, result):
+            if role == "coordinator" and "extracted_requirements" not in docs:
+                segment = docs["requirement_sources"][0]["segments"][0]
+                return {"requirements": [{"statement": segment["text"],
+                                          "evidence": [{"ref": segment["id"], "quote": segment["text"]}]}]}
+            if role != "coordinator":
+                self.assertNotIn("extracted_requirements", docs)
+                self.assertNotIn("requirements", docs["contract"])
+            return result
+        flow.run_product(extract_then_contract)
+        report = read(flow.out / "report.json")
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual([c["role"] for c in report["model_calls"]],
+                         ["coordinator", "coordinator", "developer", "tester", "reviewer"])
+        self.assertEqual(report["coordinator_run"]["contract_sha256"], sha(canonical(read(flow.out / "contract.json"))))
+
+    def test_other_roles_private_text_cannot_flow_through_extraction_to_conflict_checker(self):
+        leaked = deepcopy(self.extraction)
+        private = self.rooms.read_note("tester", "tester")["text"]
+        leaked["requirements"][0]["statement"] = private
+        trace = {}
+        with patch("providers.call_role", return_value=(leaked, {})) as model:
+            with self.assertRaisesRegex(WorkflowError, "私有"):
+                prepare_contract(self.rooms, self.docs, self.standards, self.plan, [], strategy="extract-check-v1", trace=trace)
+        self.assertEqual(model.call_count, 1)
+        self.assertNotIn(private, str(trace))
+        self.assertEqual(trace["stages"][0]["status"], "failed")
+        self.assertNotIn("contract_sha256", trace)

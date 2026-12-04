@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import stat
 
-from common import WorkflowError, canonical, git, safe_path, sha
+from common import WorkflowError, canonical, git, project_binding, safe_path, sha
+from coordinator_strategy import configured_strategy
 import managed_worktrees
 
 
@@ -29,12 +30,8 @@ def _reject(message):
     raise WorkflowError(message)
 
 
-def _binding(config):
-    return {key: value for key, value in config.items() if key != "roles"}
-
-
 def request_fingerprint(title, files, config, subtasks=None):
-    fields = [title, files, _binding(config)]
+    fields = [title, files, project_binding(config)]
     if subtasks is not None:
         fields.append(subtasks)
     return sha(canonical(fields))
@@ -99,7 +96,7 @@ def _record(job, config):
     record = _json(path)
     if (not isinstance(record, dict) or record.get("run_id") != job.name
             or record.get("phase") not in {"archiving", "archived"}
-            or record.get("binding_sha256") != sha(canonical(_binding(config)))
+            or record.get("binding_sha256") != sha(canonical(project_binding(config)))
             or record.get("workspace_id") != sha(str(Path(config["workspace"]).resolve()).encode())
             or not COMMIT.fullmatch(str(record.get("release_commit")))
             or not SHA256.fullmatch(str(record.get("request_sha256")))
@@ -110,7 +107,8 @@ def _record(job, config):
 
 def _summary(record):
     keys = ("run_id", "workspace_id", "release_commit", "file_count", "byte_count", "worktree_count")
-    return {**{key: record[key] for key in keys if key in record}, "state": record["phase"]}
+    return {**{key: record[key] for key in keys if key in record}, "state": record["phase"],
+            "coordinator_strategy": configured_strategy(record)}
 
 
 def archive_index(job, config):
@@ -190,7 +188,7 @@ def _delivery(job, config, folder, commit):
     request = _json(job / "request.json")
     status = _json(job / "status.json")
     out = job / "artifacts"
-    if _binding(request["config"]) != _binding(config):
+    if project_binding(request["config"]) != project_binding(config):
         _reject("作业所属工作区配置已改变。")
     if status.get("state") != "finished" or status.get("run_id") != job.name:
         _reject("只可归档已结束、通过验收且已写回的作业。")
@@ -521,10 +519,12 @@ def archive(job, config, release, confirmed=False):
         manifest = _inventory(job, allowed)
         files = sorted(name for name, entry in manifest.items() if entry[0] == "file")
         record = {"run_id": job.name, "phase": "archiving", "release_commit": commit,
-                  "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(_binding(config))),
+                  "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(project_binding(config))),
                   "request_sha256": request_fingerprint(request["title"], request["files"], config, request.get("subtasks")),
                   "file_count": len(files), "byte_count": sum(manifest[name][3] for name in files),
                   "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields}
+        if "coordinator_strategy" in request["config"]:
+            record["coordinator_strategy"] = configured_strategy(request["config"])
         _check_stage(job, canonical(record) + b"\n")
         if not confirmed:
             return {**_summary(record), "state": "archive_preview", "files": files, **preview}

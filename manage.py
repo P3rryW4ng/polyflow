@@ -18,6 +18,7 @@ LEGACY_INSTRUCTIONS_SHA256={
     "0461535d7b4c6db5edb998b8389f8249c4816d9c1dfadd3b0607e1dc9837d0a2",
     "8e35ce699d563c69e2e2e66be9bc2c77aa8ae00e31bdb57ffb2e302365801ee1",
     "e584ec6997033eda0b6fad400122e6b447aa8eeb89017bb86db7df42a386d70c",
+    "a424e2c0e4ac60ec92ebadd255edd676ecb5ac902a247929747c16de1c1d491e",
 }
 
 
@@ -76,6 +77,7 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
                 raise ValueError("该状态目录已绑定另一份配置，请为不同项目使用独立的 --state 目录。")
         else:
             conf["roles"]=server.default_roles(server.list_models())
+            conf["coordinator_strategy"]=server.DEFAULT_STRATEGY
             server.save_json(config,conf)
         project.mkdir(mode=0o700,parents=True,exist_ok=True)
         if not (project/".git").exists():
@@ -118,7 +120,9 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
             with tempfile.NamedTemporaryFile(dir=project,delete=False) as draft:
                 draft.write(expected)
             os.replace(draft.name,instructions)
-    return {"console":str(project),"config":str(config),"roles":server.load_config()["roles"],
+    registered=server.load_config()
+    return {"console":str(project),"config":str(config),"roles":registered["roles"],
+            "coordinator_strategy":server.configured_strategy(registered),
             "next":"在 Codex 中打开并信任 console 目录，通过同一聊天发送需求和附件路径。"}
 
 
@@ -138,6 +142,9 @@ def main():
                    help="登记操作者审核过的 Python 适配器绝对路径，可多次提供")
     cmd("models")
     cmd("roles")
+    cmd("strategy")
+    p=cmd("set-strategy")
+    p.add_argument("strategy", choices=list(server.STRATEGIES))
     cmd("inspect")
     p=cmd("set",["set-roles"])
     p.add_argument("role",choices=server.ROLES)
@@ -172,6 +179,10 @@ def main():
             result=server.list_models()
         elif args.action=="roles":
             result=server.get_roles()
+        elif args.action=="strategy":
+            result=server.get_coordinator_strategy()
+        elif args.action=="set-strategy":
+            result=server.set_coordinator_strategy(args.strategy)
         elif args.action=="inspect":
             result=server.inspect_project()
         elif args.action in {"set","set-roles"}:

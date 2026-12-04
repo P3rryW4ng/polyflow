@@ -11,6 +11,11 @@ HERE = Path(__file__).resolve().parent
 ROLES = ("coordinator", "developer", "tester", "reviewer")
 
 
+def project_binding(config):
+    """Identify the registered project independently of its per-job role settings."""
+    return {key: value for key, value in config.items() if key not in {"roles", "coordinator_strategy"}}
+
+
 class WorkflowError(ValueError):
     pass
 
