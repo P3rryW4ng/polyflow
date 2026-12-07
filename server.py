@@ -53,6 +53,8 @@ TOOLS = [
     tool("status","查看本次派单状态、岗位用量与公开产物。step 可读取某笔子任务提交的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
+    tool("answer_job","用用户的答复原话继续同一张等待澄清的双子任务工单。question_id 来自该单当前状态。",
+         dict(RID,question_id=STR,answer={"type":"string","minLength":1,"maxLength":12000}),["run_id","question_id","answer"]),
     tool("apply_change","用户明确确认写回指定作业后调用；只接受已验收通过的版本。",
          dict(RID,confirmed={"type":"boolean","const":True}),["run_id","confirmed"]),
     tool("create_worktree","需要临时 Git 工作树时，为指定作业创建并登记；同一用途重试沿用 key。返回独立的工作树路径。",
@@ -241,14 +243,50 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
                                 and binding(old["config"])==binding(config)):
                             return _live_status(job,config,old)
                     raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
-            try:
-                env={**os.environ,"POLYFLOW_STATE":str(state)}
-                subprocess.Popen([sys.executable,"-I",str(Path(__file__).resolve()),"--worker",run_id],
-                       pass_fds=(active.fileno(),),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL,start_new_session=True)
-            except OSError:
-                initial["_meter"]["elapsed_ms"]=(time.monotonic_ns()-initial["_meter"]["started_ns"])//1_000_000
-                save_json(job/"status.json",{**initial,"state":"failed","error":"未能启动后台进程。"})
+            _launch_worker(job, active, initial)
+    return status(run_id)
+
+
+def _launch_worker(job, active, initial):
+    try:
+        env={**os.environ,"POLYFLOW_STATE":str(job.parent.parent)}
+        subprocess.Popen([sys.executable,"-I",str(Path(__file__).resolve()),"--worker",job.name],
+               pass_fds=(active.fileno(),),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
+               stderr=subprocess.DEVNULL,start_new_session=True)
+    except OSError:
+        initial["_meter"]["elapsed_ms"]=(time.monotonic_ns()-initial["_meter"]["started_ns"])//1_000_000
+        save_json(job/"status.json",{**initial,"state":"failed","error":"未能启动后台进程。"})
+
+
+def answer_job(run_id, question_id, answer):
+    from archive_job import job_lock
+    job = job_dir(run_id)
+    if not isinstance(question_id,str) or not isinstance(answer,str) or not answer.strip() or len(answer)>12000:
+        raise ValueError("需要本单的澄清编号和有效答复原话。")
+    config = load_config()
+    with job_lock(job):
+        request = read_json(job/"request.json")
+        if "subtask_concurrency" not in request or binding(request["config"]) != binding(config):
+            raise ValueError("答复只适用于当前项目的双子任务工单。")
+        reply = {"question_id":question_id,"answer":answer}
+        current = read_json(job/"status.json")
+        result = current.get("result", {})
+        decisions = [*current.get("_previous_answers", []), *result.get("clarifications", [])]
+        if "_answer" in current:
+            decisions.append(current["_answer"])
+        previous = {decision["question_id"]: decision["answer"] for decision in decisions}
+        if question_id in previous:
+            if previous[question_id] != answer:
+                raise ValueError("该澄清问题已收到其他答复。")
+            return _live_status(job,config,request)
+        if current["state"] != "finished" or result.get("status") != "needs_clarification" or result.get("question_id") != question_id:
+            raise ValueError("工单当前没有这个待确认的问题。")
+        with (job/"active.lock").open("r") as active:
+            fcntl.flock(active,fcntl.LOCK_EX)
+            initial = {"state":"running","run_id":run_id,"_meter":current["_meter"],"_answer":reply,
+                       "_previous_answers":[{"question_id":key,"answer":text} for key,text in previous.items()]}
+            save_json(job/"status.json",initial)
+            _launch_worker(job,active,initial)
     return status(run_id)
 
 
@@ -310,6 +348,8 @@ def _live_status(job, config, request=None, *, usage_only=False):
         return {"run_id":job.name, "state":res["state"], "outcome":job_usage.outcome(res),
                 "problem":job_usage.problem(res, usage.get("operations",())), "usage":usage}
     res.pop("_meter", None)
+    res.pop("_answer", None)
+    res.pop("_previous_answers", None)
     response={**res, "usage":usage, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
     report=res.get("result",{})
@@ -380,7 +420,8 @@ def work(run_id):
         req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
         if "subtask_concurrency" in req:
             from dual_subtasks import run_dual_subtasks
-            result=run_dual_subtasks(job,req["config"],req["title"],req["files"],req["subtask_concurrency"],meter=meter)
+            resume = {"answer":running["_answer"]} if "_answer" in running else {}
+            result=run_dual_subtasks(job,req["config"],req["title"],req["files"],req["subtask_concurrency"],meter=meter,**resume)
         elif "subtasks" in req:
             from subtask_flow import run_subtasks
             result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"],meter=meter)
@@ -390,6 +431,8 @@ def work(run_id):
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
+    if "_answer" in running:
+        final.update(_answer=running["_answer"], _previous_answers=running["_previous_answers"])
     if meter is not None:
         meter.finish()
         final["_meter"]=raw
@@ -440,7 +483,7 @@ def create_worktree(run_id,key):
 
 
 HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,get_coordinator_strategy,
-                                     set_coordinator_strategy,start_job,status,get_usage,apply_change,create_worktree,archive_job)}
+                                     set_coordinator_strategy,start_job,status,get_usage,answer_job,apply_change,create_worktree,archive_job)}
 
 
 def dispatch(message):

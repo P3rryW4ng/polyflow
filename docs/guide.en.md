@@ -93,7 +93,13 @@ python3 manage.py --state ../polyflow-state status "$run_id" --wait 10
 python3 manage.py --state ../polyflow-state usage "$run_id"
 ```
 
-Status shows the split, both commits, the merge, regression, and final review. A successful run advances the job's local `polyflow/<run_id>` branch to the reviewed merge. This mode currently has a zero automatic rework limit and does not support release archival. [Matched live runs](../examples/dual-subtasks/README.md)
+Status shows the split, child commits, recovery evidence when applicable, and the final regression and review. A successful run advances the local `polyflow/<run_id>` branch to the reviewed commit. Polyflow can make one technical recovery attempt. Release archival remains unavailable for this mode. [Logistics conflict examples](../examples/dual-conflicts/README.md)
+
+For `needs_clarification`, bring the coordinator's question to the requester. After they respond, call `answer_job` with the same `run_id`, the current `question_id` from status, and their wording in `answer`. Use the same values for a transport retry.
+
+```sh
+python3 manage.py --state ../polyflow-state answer "$run_id" "$question_id" "$answer"
+```
 
 ## Archive a released job
 

@@ -1,4 +1,5 @@
 """Coordinate source-backed requirements, separate workers, real checks and a versioned review."""
+import ast
 from pathlib import Path, PurePosixPath
 from copy import deepcopy
 import json
@@ -59,7 +60,31 @@ def sources_for(config,title,files):
     return docs
 
 
-def changes_for(response,role,plan,original):
+def _extends_python_tests(before, after):
+    """Keep existing Python test definitions and their surrounding statements."""
+    def contains(old, new):
+        remaining = iter(new)
+        for statement in old:
+            for candidate in remaining:
+                if ast.dump(statement) == ast.dump(candidate):
+                    break
+                if isinstance(statement, ast.ClassDef) and isinstance(candidate, ast.ClassDef):
+                    lhs, rhs = deepcopy(statement), deepcopy(candidate)
+                    lhs.body = rhs.body = []
+                    if ast.dump(lhs) == ast.dump(rhs) and contains(statement.body, candidate.body):
+                        break
+            else:
+                return False
+        names = [node.name for node in new if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))]
+        return len(names) == len(set(names))
+
+    try:
+        return contains(ast.parse(before).body, ast.parse(after).body)
+    except (SyntaxError, ValueError):
+        return False
+
+
+def changes_for(response,role,plan,original,*,extend_tests=False):
     existing=set(plan["production_files"] if role=="developer" else plan["test_files"])
     roots=plan["production_roots"] if role=="developer" else plan["test_roots"]
     extensions=set(plan.get("extensions") or ([".py"] if plan["profile"]=="python-unittest" else [".js",".mjs",".cjs"]))
@@ -73,8 +98,10 @@ def changes_for(response,role,plan,original):
         is_test=any(fnmatchcase(pp.name,p) for p in patterns)
         if pp.suffix not in extensions or not (path in existing or any(within(path,r) for r in roots)):
             raise WorkflowError("提交的文件超出该岗位的可写范围。")
-        if role=="tester" and (path in original or not is_test):
-            raise WorkflowError("测试者需创建可被测试框架发现的新文件。")
+        if role=="tester":
+            if not is_test or (path in original and not (extend_tests and path in existing
+                                                         and _extends_python_tests(original[path][0], f["content"]))):
+                raise WorkflowError("测试者须交付可发现的新用例，并保留既有测试定义和语句。")
         if role=="developer" and (is_test or path in plan["test_files"] or
                                   any(within(path,r) for r in plan["test_roots"] if r not in ("",".") and r not in plan["production_roots"]) or
                                   (path in original and path not in existing)):
@@ -162,7 +189,7 @@ def checkpoint_diff(repo, base, commit):
     return diff.decode()
 
 
-def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,*,tester_guidance=""):
+def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,*,tester_guidance="",extend_tests=False):
     original=blobs(repo,base,plan["snapshot_files"])
     public=text_files(original,plan["public_files"])
     shared={"contract":contract,"standards":standards,"public_context":public}
@@ -176,7 +203,7 @@ def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=N
     rooms.stage="tester"
     tester=rooms.call("tester",{**shared,**test_feedback,"role_contract":TEST_GUIDE+tester_guidance,"existing_tests":text_files(original,plan["test_files"]),
                  "owned_roots":plan["test_roots"],"runner":plan["profile"],"test_filename_patterns":plan.get("test_naming",[])},TESTER)
-    tests=changes_for(tester,"tester",plan,original)
+    tests=changes_for(tester,"tester",plan,original,extend_tests=extend_tests)
     expected=expected_cases(tester,tests,contract["acceptance"])
     merged={**production,**tests}
     enforce(standards["machine_rules"],merged)

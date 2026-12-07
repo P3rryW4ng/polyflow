@@ -34,6 +34,7 @@ class Rooms:
         self.role_map=role_map
         self.meter=meter
         self.review_rework=False
+        self.rework_reason=None
         self.calls=[]
         self.notes={}
         self.scope=scope
@@ -82,12 +83,14 @@ class Rooms:
         if self.scope is not None:
             attempt["private_marker_sha256"] = sha(payload["private_note"]["marker"].encode())
         self.calls.append(attempt)
-        rework = None
+        rework = self.rework_reason
         if self.review_rework:
             rework = "review_rework"
         elif role == "coordinator" and "format_feedback" in docs:
             rework = "contract_retry"
         row = self.meter.begin(role, rework, scope=self.scope) if self.meter is not None else None
+        if self.scope is not None and row is not None:
+            attempt["attempt"] = row["attempt"]
         receipt = None
         try:
             result,receipt=call_role(backend,model,role,payload,schema)

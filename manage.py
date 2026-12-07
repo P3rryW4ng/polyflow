@@ -163,6 +163,10 @@ def main():
     p.add_argument("--step",type=int,help="查看一笔子任务提交的 Git 差异、测试和评审")
     p=cmd("usage")
     p.add_argument("run_id")
+    p=cmd("answer")
+    p.add_argument("run_id")
+    p.add_argument("question_id")
+    p.add_argument("answer")
     p=cmd("apply")
     p.add_argument("run_id")
     p.add_argument("--confirmed",action="store_true")
@@ -197,6 +201,8 @@ def main():
             result=server.status(args.run_id,args.wait,args.step)
         elif args.action=="usage":
             result=server.get_usage(args.run_id)
+        elif args.action=="answer":
+            result=server.answer_job(args.run_id,args.question_id,args.answer)
         elif args.action=="apply":
             result=server.apply_change(args.run_id,args.confirmed)
         elif args.action=="worktree":

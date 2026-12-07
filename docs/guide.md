@@ -50,7 +50,13 @@ python3 manage.py --state ../polyflow-state status "$run_id" --wait 10
 python3 manage.py --state ../polyflow-state usage "$run_id"
 ```
 
-`status` 返回实际拆单、子提交、合并提交、整体验收和终审。`--step 1` 或 `--step 2` 可查看子提交差异。`usage` 展开每个岗位实例的尝试和用量。成功后 `polyflow/<run_id>` 指向获准的合并提交，业务分支由你决定何时集成。当前双子任务模式的自动业务返工上限为零，发布归档暂未接入。[匹配实测与复现命令](../examples/dual-subtasks/README.md)
+`status` 返回实际拆单、原尝试、重排或冲突依据、最终提交、整体验收和终审。`--step 1` 或 `--step 2` 可查看子提交差异。`usage` 展开各岗位尝试和用量。成功后 `polyflow/<run_id>` 指向获准的最终提交，业务分支由你决定何时集成。程序可自动尝试一次技术恢复，失败时保留原因和证据。发布归档暂未接入。[冲突实测与复现命令](../examples/dual-conflicts/README.md)
+
+如果状态是 `needs_clarification`，在主窗口逐字转述协调者的问题。收到答复后，调用 `answer_job`，传同一个 `run_id`、当前状态中的 `question_id` 和用户答复原话 `answer`。网络重试沿用同样的编号和原话。
+
+```sh
+python3 manage.py --state ../polyflow-state answer "$run_id" "$question_id" "$answer"
+```
 
 ## 两种写法都通过测试，评审怎样判断
 

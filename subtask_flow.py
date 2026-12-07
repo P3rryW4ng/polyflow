@@ -30,8 +30,7 @@ def _clean_base(tree, ref, parent, *, head=None):
         raise WorkflowError("工作树、暂存区或任务分支已变化，已停止创建后续提交。")
 
 
-def _checkpoint(tree, ref, parent, title, patch, postimages):
-    _clean_base(tree, ref, parent)
+def _patched_tree(tree, parent, patch):
     # The private index never stages the operator's files. Apply the exact tested
     # patch to its original parent and compare every changed blob before publishing.
     with tempfile.TemporaryDirectory(prefix="polyflow-index-") as scratch:
@@ -47,10 +46,20 @@ def _checkpoint(tree, ref, parent, title, patch, postimages):
             return proc.stdout
         index_git("read-tree", parent)
         index_git("apply", "--cached", "--whitespace=nowarn", "-", data=patch)
-        tree_id = index_git("write-tree").decode().strip()
-    oid = _git(tree, "-c", "user.name=Polyflow", "-c", "user.email=polyflow@localhost",
-               "-c", "commit.gpgSign=false", "commit-tree", tree_id, "-p", parent,
-               "-F", "-", data=(title + "\n").encode()).stdout.decode().strip()
+        return index_git("write-tree").decode().strip()
+
+
+def _commit_tree(repo, tree, parents, title):
+    parent_args = [arg for parent in parents for arg in ("-p", parent)]
+    return _git(repo, "-c", "user.name=Polyflow", "-c", "user.email=polyflow@localhost",
+                "-c", "commit.gpgSign=false", "commit-tree", tree, *parent_args,
+                "-F", "-", data=(title + "\n").encode()).stdout.decode().strip()
+
+
+def _checkpoint(tree, ref, parent, title, patch, postimages):
+    _clean_base(tree, ref, parent)
+    tree_id = _patched_tree(tree, parent, patch)
+    oid = _commit_tree(tree, tree_id, [parent], title)
     changed = _git(tree, "diff", "--no-renames", "--name-only", "-z", parent, oid, "--").stdout
     paths = {safe_path(p.decode()) for p in changed.split(b"\0") if p}
     if not paths or paths != set(postimages):
@@ -154,10 +163,10 @@ def _generic_suite(tree, commit, config, out, fixed_test=None):
         yield "suite", runner(work, plan, out / "suite")
 
 
-def _regression(tree, commit, config, accepted, out, profile, *, fixed_test=None):
+def _regression(tree, commit, config, accepted, out, profile, *, fixed_test=None, required_tests=()):
     from rooms import Rooms
     rooms = Rooms(tree, config["roles"], config.get("private_root"))
-    expected = set()
+    expected = {(test["source"], test["method"]) for test in required_tests}
     for evidence in accepted:
         if profile == "android":
             for task in evidence["checks"]["tasks"]:

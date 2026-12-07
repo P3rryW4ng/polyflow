@@ -13,7 +13,8 @@ UNAVAILABLE = {"availability": "unavailable", "elapsed_ms": None}
 def outcome(record):
     value = record.get("result", {}).get("status")
     if value is None or value in {"passed","subtasks_passed","dual_subtasks_passed","needs_changes","needs_clarification","blocked",
-                                  "adapter_needed","regression_failed","merge_conflict","subtask_dependency"}:
+                                  "adapter_needed","regression_failed","merge_conflict","subtask_dependency",
+                                  "dependency_failed","resolution_failed"}:
         return value
     return "other"
 

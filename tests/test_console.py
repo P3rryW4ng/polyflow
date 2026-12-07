@@ -77,7 +77,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
                          {"list_models","get_roles","set_roles","inspect_project","start_job","status","get_usage",
-                          "get_coordinator_strategy","set_coordinator_strategy","apply_change","archive_job","create_worktree"})
+                          "get_coordinator_strategy","set_coordinator_strategy","answer_job","apply_change","archive_job","create_worktree"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
         before=self.tool("get_roles")["roles"]
