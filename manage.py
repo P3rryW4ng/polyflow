@@ -15,6 +15,7 @@ import server
 HERE=Path(__file__).resolve().parent
 # Only update unmodified factory instructions in an existing console.
 LEGACY_INSTRUCTIONS_SHA256={
+    "f678ad4d1a6c964bf5e64136de8dc0c78146e16a2619673b1120615f47b248e3",
     "fb92d269cf6a2571cad5482d5de44a4c6575f660f611868e876a9715a38fbde4",
     "168bb5fc318ac1a145ecdecdeda118744534ebefd3ba15a151668db40adbbd6d",
     "0461535d7b4c6db5edb998b8389f8249c4816d9c1dfadd3b0607e1dc9837d0a2",

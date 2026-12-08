@@ -256,7 +256,7 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
                                 and old.get("subtask_concurrency")==subtask_concurrency
                                 and old.get("android_maintenance")==android_maintenance
                                 and binding(old["config"])==binding(config)):
-                            return _live_status(job,config,old)
+                            return _current_status(job,config)
                     raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
             _launch_worker(job, active, initial)
     return status(run_id)
@@ -346,9 +346,10 @@ def answer_job(run_id, question_id, answer):
 
 def delivery_summary(folder,report):
     """Expose the accepted public evidence to a chat without filesystem permissions."""
-    from common import sha
+    from archive_job import _data
+    from common import canonical, sha
     def verified(name,raw=False):
-        data=(folder/name).read_bytes()
+        data=_data(folder/name)
         if sha(data)!=report["artifact_sha256"][name]:
             raise ValueError("公开交付材料在验收后有变化。")
         return data if raw else json.loads(data)
@@ -365,8 +366,9 @@ def delivery_summary(folder,report):
     if report.get("profile") == "android-maintenance":
         checks = {"regression":evidence["regression"], "device":evidence["device"], "baseline":evidence["baseline"]}
     elif "candidate" in evidence:
-        counts={phase:{k:evidence[phase].get(k) for k in ("status","executed","failures","skipped")}
-                for phase in ("baseline","candidate")}
+        fields=("status","executed","failures","errors","skipped","tested_commit")
+        counts={phase:{k:evidence[phase].get(k) for k in fields}
+                for phase in ("baseline","candidate","targeted") if phase in evidence}
         checks={**counts,"cases":evidence["tests"]}
     else:
         checks={"gradle_tasks":evidence["checks"]["tasks"]}
@@ -374,12 +376,57 @@ def delivery_summary(folder,report):
     delivery = {"summary":contract["summary"],"terms":terms,"acceptance":contract["acceptance"],
             "diff":{"text":patch[:16000],"complete":len(patch)<=16000,"path":"change.patch"},
             "actual_tests":checks,"review":review,"material_files":sorted(report["artifact_sha256"])}
-    if report.get("profile") == "android-maintenance":
-        delivery["candidate_commit"] = report["candidate_commit"]
+    commit = evidence.get("candidate_commit")
+    if report.get("candidate_commit") is not None and commit != report["candidate_commit"]:
+        raise ValueError("候选提交与公开测试证据不一致。")
+    if commit is not None:
+        if review.get("commit") != commit or any(
+            evidence[phase].get("tested_commit") != commit for phase in ("candidate","targeted") if phase in evidence
+        ):
+            raise ValueError("测试或终审提交与候选提交不一致。")
+        if (not review.get("approved") or not review.get("standards_met")
+                or not sha(canonical(evidence)) == review.get("evidence_id") == report.get("evidence_id")
+                or not evidence.get("change_id") == review.get("change_id") == report.get("change_id")
+                or not evidence.get("patch_sha256") == report.get("patch_sha256") == report["artifact_sha256"]["change.patch"]):
+            raise ValueError("终审、测试证据或补丁与该提交的交付记录不一致。")
+        delivery["candidate_commit"] = commit
     if "review-context.json" in report["artifact_sha256"]:
         audit = verified("review-context.json")
         delivery["review_sources"] = {key: audit[key] for key in ("binding", "requests", "deliveries")}
     return delivery
+
+
+def handoff_fields(folder, report, delivery=None):
+    """Compact public facts for the requested candidate, ahead of long diff or logs."""
+    from archive_job import _json
+    writeback = "not_applied"
+    for name, state in (("applied.json", "applied"), ("applying.json", "started_without_completion")):
+        path = folder / name
+        if os.path.lexists(path):
+            try:
+                receipt = _json(path)
+            except (OSError, ValueError):
+                receipt = None
+            digest = report.get("patch_sha256")
+            matches = digest and isinstance(receipt, dict) and receipt.get("patch_sha256") == digest
+            writeback = state if matches else "unverified_receipt"
+            break
+    if delivery is None:
+        return {"writeback": writeback}
+    checks = delivery["actual_tests"]
+    tests = {phase: checks[phase] for phase in ("targeted","candidate","regression") if phase in checks}
+    if "device" in checks:
+        device = checks["device"]
+        cases = device["cases"].values()
+        tests["device"] = {"status":device["status"], "count":len(cases),
+                           "failures":sum(case["status"]=="failed" for case in cases),
+                           "skipped":sum(case["status"]=="skipped" for case in cases)}
+    if "gradle_tasks" in checks:
+        tests["gradle_tasks"] = [{k: task[k] for k in ("task","candidate","passed") if k in task}
+                                 for task in checks["gradle_tasks"]]
+    review = {k:delivery["review"].get(k) for k in ("approved","commit")}
+    return {"candidate_commit":delivery.get("candidate_commit"), "verification":{"tests":tests, "review":review},
+            "writeback":writeback}
 
 
 def _live_status(job, config, request=None, *, usage_only=False):
@@ -410,9 +457,14 @@ def _live_status(job, config, request=None, *, usage_only=False):
     res.pop("_android_attempt", None)
     res.pop("_android_checkpoint", None)
     res.pop("_previous_answers", None)
-    response={**res, "usage":usage, "coordinator_strategy":configured_strategy(request["config"]),
-              "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
     report=res.get("result",{})
+    folder=job/"artifacts"
+    delivery=None
+    if report.get("status")=="passed" and report.get("artifact_sha256"):
+        delivery=delivery_summary(folder,report)
+    response={"run_id":job.name, "state":res["state"], **handoff_fields(folder,report,delivery), **res,
+              "usage":usage, "coordinator_strategy":configured_strategy(request["config"]),
+              "artifacts_dir":str(folder), "status_file":str(job/"status.json")}
     if "android_maintenance" in request:
         progress = job/"artifacts"/"android-maintenance"/"progress.json"
         if progress.is_file() and progress.resolve() == progress:
@@ -420,7 +472,7 @@ def _live_status(job, config, request=None, *, usage_only=False):
             if public.get("status") == "passed" and not (res["state"] == "finished" and report.get("status") == "passed"):
                 public = {"status":res["state"], "phase":"finalizing", "attempt":public["attempt"]}
             response["maintenance"] = public
-            response["maintenance"]["worktree_written_back"] = (job/"artifacts"/"applied.json").is_file()
+            response["maintenance"]["worktree_written_back"] = response["writeback"] == "applied"
     if request.get("subtasks") and res["state"] in {"running","failed"}:
         progress=job/"artifacts"/"subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
@@ -429,8 +481,72 @@ def _live_status(job, config, request=None, *, usage_only=False):
         progress=job/"artifacts"/"dual-subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
             response["subtask_progress"]=read_json(progress)
-    if report.get("status")=="passed" and report.get("artifact_sha256"):
-        response["delivery"]=delivery_summary(job/"artifacts",report)
+    if delivery is not None:
+        response["delivery"]=delivery
+    return response
+
+
+def _revision_numbers(job):
+    """Registered revisions have canonical names revision-v2, revision-v3, ..."""
+    numbers = []
+    for folder in job.glob("revision-v[0-9]*"):
+        suffix = folder.name.removeprefix("revision-v")
+        if not suffix.isascii() or not suffix.isdecimal():
+            continue
+        number = int(suffix)
+        if number < 2 or str(number) != suffix or folder.is_symlink() or not folder.is_dir():
+            raise ValueError("工单的版本目录无效。")
+        numbers.append(number)
+    numbers.sort()
+    if numbers and numbers[-1] != len(numbers) + 1:
+        raise ValueError("工单缺少已登记的中间版本。")
+    return numbers
+
+
+def _current_status(job, config, *, usage_only=False):
+    """Called under the job lock. A historical revision is a read-only handoff."""
+    from archive_job import _json as read_record
+    from common import sha
+    versions = _revision_numbers(job)
+    if not versions:
+        return _live_status(job, config, usage_only=usage_only)
+    if (binding(read_record(job/"request.json")["config"]) != binding(config)
+            or read_record(job/"status.json").get("run_id") != job.name):
+        raise ValueError("版本工单与请求编号或项目配置不一致。")
+    workspace_id = sha(str(Path(config["workspace"]).resolve()).encode())
+    folder = job
+    for version in versions:
+        previous = read_record(folder/"artifacts"/"report.json")
+        folder = job / f"revision-v{version}"
+        registration = read_record(folder/"request.json")
+        if version == 2 and "parent_version" not in registration:
+            parent = (1, registration["v1_commit"], registration["v1_evidence_id"])
+        else:
+            parent = (registration["parent_version"], registration["parent_commit"],
+                      registration["parent_evidence_id"])
+        if (previous.get("status") != "passed" or previous.get("workspace_id") != workspace_id
+                or previous.get("version", 1) != version - 1 or registration["base_commit"] != previous["base_commit"]
+                or parent != (version - 1, previous["candidate_commit"], previous["evidence_id"])):
+            raise ValueError("版本登记与同一工单的上一版本不一致。")
+
+    item = read_record(folder/"status.json")
+    state = item["state"]
+    header = {"run_id": job.name, "version": versions[-1], "state": state}
+    if usage_only:
+        return {**header, "outcome": job_usage.outcome(item), "usage": job_usage.summary(item, details=True)}
+    report = item.get("result", {})
+    artifacts = folder/"artifacts"
+    delivery = None
+    if state == "finished" and report.get("status") == "passed":
+        if (read_record(artifacts/"report.json") != report or report.get("version") != versions[-1]
+                or report.get("base_commit") != registration["base_commit"] or report.get("workspace_id") != workspace_id
+                or not report.get("candidate_commit") or item.get("candidate_commit") != report["candidate_commit"]):
+            raise ValueError("工单版本、候选提交与交付记录不一致。")
+        delivery = delivery_summary(artifacts, report)
+    response = {**header, **handoff_fields(artifacts, report, delivery), "phase": item.get("phase"),
+                "request": registration, "result": report, "usage": job_usage.summary(item)}
+    if delivery is not None:
+        response["delivery"] = delivery
     return response
 
 
@@ -446,7 +562,7 @@ def status(run_id,wait_seconds=0,step=None):
     while True:
         with job_lock(job):
             index=archive_index(job,config)
-            response=index if index is not None else _live_status(job,config)
+            response=index if index is not None else _current_status(job,config)
         if response["state"]!="running" or time.monotonic()>=limit:
             if step is not None and index is None:
                 batch=response.get("subtask_progress",response.get("result",{}))
@@ -472,7 +588,7 @@ def get_usage(run_id):
         index=archive_index(job,config)
         if index is not None:
             return {"run_id":run_id, "state":index["state"], "usage":index.get("usage",dict(job_usage.UNAVAILABLE))}
-        return _live_status(job,config,usage_only=True)
+        return _current_status(job,config,usage_only=True)
 
 
 def work(run_id):
@@ -524,6 +640,8 @@ def apply_change(run_id,confirmed):
     with job_lock(job):
         if archive_index(job,config) is not None:
             raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
+        if _revision_numbers(job):
+            raise ValueError("历史版本工单在此控制台仅支持查询，请使用原版本控制台确认写回。")
         record=_live_status(job,config)
         if record.get("result",{}).get("status") in {"subtasks_passed", "dual_subtasks_passed"}:
             raise ValueError("子任务已经提交到本地功能分支，请按整体回归通过的完整提交号进行合并。")
@@ -536,6 +654,8 @@ def archive_job(run_id,revision,confirmed=False):
     from archive_job import archive, job_lock
     job=job_dir(run_id)
     with job_lock(job):
+        if _revision_numbers(job):
+            raise ValueError("历史版本工单在此控制台仅支持查询，请使用原版本控制台处理归档。")
         if (job/"request.json").is_file() and "subtask_concurrency" in read_json(job/"request.json"):
             raise ValueError("双子任务工单暂不支持通过 archive_job 清理。")
         return archive(job,load_config(),revision,confirmed)
