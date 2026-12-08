@@ -104,19 +104,38 @@ def _record(job, config):
             or not SHA256.fullmatch(str(record.get("request_sha256")))
             or any(type(record.get(key)) is not int or record[key] < 0 for key in ("file_count", "byte_count"))):
         _reject("归档索引无效，或作业属于其他项目。")
+    if "version" in record and (
+            type(record["version"]) is not int or record["version"] < 2
+            or record.get("writeback_state") != "applied"
+            or not config.get("writeback_copy")
+            or record.get("copy_binding_sha256") != sha(canonical(config["writeback_copy"]))
+            or not SHA256.fullmatch(str(record.get("pending_sha256")))
+            or not all(COMMIT.fullmatch(str(record.get(key))) for key in ("candidate_commit", "review_commit", "release_tree"))
+            or record["candidate_commit"] != record["review_commit"]
+            or not SHA256.fullmatch(str(record.get("evidence_id")))):
+        _reject("版本归档索引与当前副本登记不一致。")
     return record
 
 
 def _summary(record):
     from job_usage import UNAVAILABLE
-    keys = ("run_id", "workspace_id", "release_commit", "file_count", "byte_count", "worktree_count")
-    return {**{key: record[key] for key in keys if key in record}, "state": record["phase"],
-            "coordinator_strategy": configured_strategy(record), "usage":record.get("usage",dict(UNAVAILABLE))}
+    keys = ("run_id", "workspace_id", "release_commit", "file_count", "byte_count", "worktree_count",
+            "version", "release_tree", "candidate_commit", "review_commit", "evidence_id", "writeback_state")
+    result = {**{key: record[key] for key in keys if key in record}, "state": record["phase"],
+              "coordinator_strategy": configured_strategy(record), "usage":record.get("usage",dict(UNAVAILABLE))}
+    if "version" in record:
+        result.update(writeback=record["writeback_state"], cleanup_manifest_sha256=record["pending_sha256"])
+    return result
 
 
 def archive_index(job, config):
     record = _record(job, config)
-    return _summary(record) if record is not None else None
+    if record is None:
+        return None
+    result = _summary(record)
+    if "version" in record:
+        result["writeback_target"] = {"kind":"copy", "path":config["writeback_copy"]["path"]}
+    return result
 
 
 def matches_request(job, title, files, config, subtasks=None, android_maintenance=None):
@@ -293,9 +312,9 @@ def _batch_files(job, repo, release, titles, batch):
     return files
 
 
-def _check_outputs(job, prefix, evidence):
+def _check_outputs(job, prefix, evidence, *, phases=PHASES):
     allowed = set()
-    for phase in PHASES:
+    for phase in phases:
         result = evidence[phase]
         phase_dir = prefix / phase
         allowed.add(phase_dir / "checks.json")

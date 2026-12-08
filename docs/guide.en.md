@@ -156,6 +156,21 @@ python3 manage.py --state ../polyflow-demo/state status "$run_id"
 
 Confirmation removes job materials, including the requirement copy, patch, test reports and review, and retains a small index linking the job ID to the release commit. If cleanup is interrupted, confirm again with the same full commit ID to continue. The Favorites Tab walkthrough follows a real job from Codex through Gradle, review, write-back, Git release tag and archive. [Full walkthrough and results](../examples/favorites-lifecycle/README.md) · [Archive process](../docs/architecture.md#发布后如何归档)
 
+### Archive a Python job with revisions after write-back to a copy
+
+Commit the approved source and tests in the project copy. From the console bound to that copy, call `archive_job` with the local release tag as `revision` to preview cleanup. Polyflow checks the latest revision's tests and approval, the write-back receipt for that copy, and the release commit's Git tree. Review the release commit, the cleanup list, and the items marked for retention.
+
+To confirm, set `revision` to the full `release_commit` from the preview. Pass the preview's `cleanup_manifest_sha256` and set `confirmed=true`. If you used a release tag for the preview, pass it as `release_tag` to verify that it still points to the approved commit. Polyflow recomputes the digest under the same job lock. If the digest or release identity changes, confirmation fails and leaves the files and archive index as they were. Run a new preview and review the changes.
+
+```sh
+python3 manage.py --state "$copy_state" archive "$run_id" --revision "$release_tag"
+python3 manage.py --state "$copy_state" archive "$run_id" \
+  --revision "$release_commit" --cleanup-manifest-sha256 "$cleanup_manifest_sha256" \
+  --release-tag "$release_tag" --confirmed
+```
+
+Archival removes the listed job files and the copy's write-back receipts. It retains the source, tests, release commit, tag, all worktrees, and items marked for retention in the preview. If cleanup stops partway through, resume with the same full release commit and approved digest. After archival, open a new chat in the copy's console and send only the job ID. `status` returns `archived`, the revision number, the release commit, and the copy's `applied` write-back state from the archive index.
+
 ### Register temporary Git worktrees
 
 Ask “Create a temporary worktree for this job, with the key favorites-list,” or use the command below. `create_worktree` returns a path and base commit. Reusing the same key for the same job returns its registered worktree.

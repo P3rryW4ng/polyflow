@@ -68,8 +68,9 @@ TOOLS = [
          ["run_id","confirmed"]),
     tool("create_worktree","需要临时 Git 工作树时，为指定作业创建并登记；同一用途重试沿用 key。返回独立的工作树路径。",
          dict(RID,key={"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"}),["run_id","key"]),
-    tool("archive_job","发布后按 Git 提交或标签预览本单文件和登记的工作树，展示各工作树清理或保留的原因。用户确认后传预览的完整提交号和 confirmed=true。有受保护工作树时可稍后用同一提交号继续。",
-         dict(RID,revision=STR,confirmed={"type":"boolean"}),["run_id","revision"]),
+    tool("archive_job","发布后按 Git 提交或标签预览本单的文件和工作树。确认时传完整发布提交号和 confirmed=true。副本版本单还须传用户批准的 cleanup_manifest_sha256，可用 release_tag 同时核对标签。",
+         dict(RID,revision=STR,confirmed={"type":"boolean"},release_tag=STR,
+              cleanup_manifest_sha256={"type":"string","pattern":"^[a-f0-9]{64}$"}),["run_id","revision"]),
 ]
 
 
@@ -697,15 +698,24 @@ def apply_change(run_id,confirmed,candidate_commit=None,evidence_id=None,review_
                    "evidence_id":evidence_id,"review_commit":review_commit})
 
 
-def archive_job(run_id,revision,confirmed=False):
-    from archive_job import archive, job_lock
+def archive_job(run_id,revision,confirmed=False,*,cleanup_manifest_sha256=None,release_tag=None):
+    from archive_job import archive, archive_index, job_lock
     job=job_dir(run_id)
     with job_lock(job):
-        if _revision_numbers(job):
-            raise ValueError("此入口尚不支持归档历史版本工单。")
+        config = load_config()
+        index = archive_index(job, config)
+        versions = _revision_numbers(job) if index is None else []
+        if versions or (index and "version" in index):
+            if "writeback_copy" not in config:
+                raise ValueError("版本工单归档需要独立写回副本。")
+            from revision_archive import archive_copy
+            return archive_copy(job, config, revision, confirmed, versions=versions, current=_current_status,
+                                cleanup_manifest_sha256=cleanup_manifest_sha256, release_tag=release_tag)
+        if cleanup_manifest_sha256 is not None or release_tag is not None:
+            raise ValueError("清单摘要和附加标签校验只适用于独立副本版本单。")
         if (job/"request.json").is_file() and "subtask_concurrency" in read_json(job/"request.json"):
             raise ValueError("双子任务工单暂不支持通过 archive_job 清理。")
-        return archive(job,load_config(),revision,confirmed)
+        return archive(job,config,revision,confirmed)
 
 def create_worktree(run_id,key):
     from archive_job import archive_index, job_lock

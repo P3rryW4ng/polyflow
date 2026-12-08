@@ -125,6 +125,21 @@ python3 manage.py --state ../polyflow-demo/state status "$run_id"
 
 确认后，程序清理这单的受管资源。归档完成时会删去需求副本、补丁、测试报告和评审意见，留下一条可按任务编号查询的发布记录。如果清理中断，使用同一个完整提交号再次确认即可继续。[归档流程](../docs/architecture.md#发布后如何归档)
 
+### 归档已写回业务副本的 Python 版本单
+
+在业务副本中提交获批的源码和测试，然后从绑定该副本的控制台调用 `archive_job`。预览时可把本地发布标签作为 `revision`。Polyflow 核对最新版本的测试和批准、该副本的写回回执，以及发布提交的 Git 树。核对预览中的发布提交、待删清单和保留项。
+
+确认时使用预览返回的完整 `release_commit` 作为 `revision`，原样传入 `cleanup_manifest_sha256`，并设置 `confirmed=true`。如果用标签预览，一并传入 `release_tag` 以核对标签仍指向获批提交。Polyflow 在同一把工单锁内重新计算清单摘要。摘要或发布身份有变化时，确认会被拒绝，文件和归档索引保持原状。请重新预览并核对变化。
+
+```sh
+python3 manage.py --state "$copy_state" archive "$run_id" --revision "$release_tag"
+python3 manage.py --state "$copy_state" archive "$run_id" \
+  --revision "$release_commit" --cleanup-manifest-sha256 "$cleanup_manifest_sha256" \
+  --release-tag "$release_tag" --confirmed
+```
+
+归档只清理清单中的工单文件和副本写回回执。业务副本的源码、测试、发布提交、标签、全部工作树，以及预览列出的保留项都保留。若清理中断，用同一个完整发布提交和已批准的摘要继续。归档后，在该副本控制台的新会话中只发送工单号。`status` 从归档索引返回 `archived`、版本号、发布提交和副本写回状态 `applied`。
+
 ### 让主窗口代管临时 worktree
 
 在 Git 项目的任务中，可以说“给这单创建一个临时工作树，用来做收藏列表，名称用 favorites-list”。主窗口会调用 `create_worktree`，返回路径和起始提交。也可以用同一个任务编号在终端申请：

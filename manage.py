@@ -23,6 +23,7 @@ LEGACY_INSTRUCTIONS_SHA256={
     "8e35ce699d563c69e2e2e66be9bc2c77aa8ae00e31bdb57ffb2e302365801ee1",
     "e584ec6997033eda0b6fad400122e6b447aa8eeb89017bb86db7df42a386d70c",
     "a424e2c0e4ac60ec92ebadd255edd676ecb5ac902a247929747c16de1c1d491e",
+    "8808765086ea9f612bdca093aa9e33e870c810b9f42b914109e19f711b3cfe7e",
 }
 
 
@@ -201,6 +202,8 @@ def main():
     p.add_argument("run_id")
     p.add_argument("--revision",required=True,help="包含本次交付的 Git 提交号或发布标签")
     p.add_argument("--confirmed",action="store_true",help="确认发布并清理预览中的任务材料")
+    p.add_argument("--cleanup-manifest-sha256",help="副本版本单归档预览中的清单摘要")
+    p.add_argument("--release-tag",help="副本版本单确认时一并核对的发布标签")
     args=parser.parse_args()
     if args.state is not None:
         os.environ["POLYFLOW_STATE"]=str(args.state.expanduser().resolve())
@@ -242,7 +245,8 @@ def main():
         elif args.action=="worktree":
             result=server.create_worktree(args.run_id,args.key)
         elif args.action=="archive":
-            result=server.archive_job(args.run_id,args.revision,args.confirmed)
+            result=server.archive_job(args.run_id,args.revision,args.confirmed,
+                                      cleanup_manifest_sha256=args.cleanup_manifest_sha256,release_tag=args.release_tag)
     except (ValueError,OSError,subprocess.SubprocessError,RuntimeError) as exc:
         parser.exit(1,str(exc)+"\n")
     print(json.dumps(result,ensure_ascii=False,indent=2))

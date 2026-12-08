@@ -20,8 +20,8 @@ class AndroidInstallTest(unittest.TestCase):
             for name in KIT_FILES:
                 copy_source(PROJECT / name, kit / name)
             self.assertTrue((kit / "adapters/android/instrumentation.init.gradle").is_file())
-            # The MCP server lazily imports the worker and runner on its first maintenance job.
-            smoke_import = ("import sys; sys.path.insert(0, sys.argv[1]); import android_maintenance; "
+            # Exercise modules the MCP server loads only when the corresponding tool runs.
+            smoke_import = ("import sys; sys.path.insert(0, sys.argv[1]); import android_maintenance, revision_archive; "
                             "from adapters.android.device_runner import resolve_target, run_device, run_regression")
             subprocess.run([sys.executable, "-I", "-c", smoke_import, str(kit)], cwd=temp, check=True, timeout=10)
 
