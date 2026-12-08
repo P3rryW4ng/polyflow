@@ -14,6 +14,24 @@ python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sampl
 
 在 Codex 中打开并信任输出的 `console` 目录，发送“请按《01-配送提示.md》《02-边界验收.xlsx》《03-界面显示.pdf》实现配送倒计时，给我看测试和评审”。`--require-red` 要求新增测试先在旧代码上失败。收到工单号后可以查用量，验收后再确认写回。[指标与排查](architecture.md#工单用量)
 
+## 接手并续修 Android 设备工单
+
+这条流程支持 macOS 上单个 Android library 模块的 Debug 变体。先启动一台测试模拟器，准备工程所需的 JDK、Android SDK、与 Wrapper 匹配的 Gradle 发行版和离线依赖。设备测试使用 AndroidX Test 和 JUnit 4，Compose 测试还需要项目对应的 Compose 测试依赖。随 Polyflow 安装的 Gradle 脚本会配置测试包和 runner。
+
+1. 在生成的控制台描述缺陷，要求“先用设备复现，开发前暂停”。为本单指定允许修改的、已在 Git 跟踪的产品文件。Polyflow 据此识别模块。也可提供只读调用方，或用 `--android-module` 指明模块。下面是等价的终端操作，请替换成自己项目中的文件路径。
+
+   ```sh
+   python3 manage.py --state ../polyflow-state run \
+     --title '评论数为零时只显示图标，正数仍显示计数' \
+     --android-source feature/feed/src/main/java/example/ActionBar.kt
+   ```
+
+2. 独立测试者编写设备用例。原版本实际触发业务断言失败后，状态变为 `paused_before_development`。在**同一个 console 项目**新开聊天，首条只发工单号。它调用 `status` 找回原需求、基线、模块、失败断言和下一步。此时开发者尚未启动。
+3. 回复“继续原单，停在待确认写回”。`resume_android_repair` 派发开发者，保留原测试文件，在干净候选提交上跑模块 Gradle 回归和冻结的设备用例。独立评审核对实际 Git 差异、测试证据和同一提交号。
+4. 用 `status` 查看批准的提交、补丁及写回状态。若一轮受阻或被退回，先看原因，再用当前失败轮次重试。正常续修使用 `python3 manage.py --state ../polyflow-state resume-android RUN_ID`，失败重试在末尾追加 `--retry-of N`。只有另行确认才会写回业务工作区。
+
+一次干净安装用真实帖子操作栏的历史缺陷做了回放。原版本 4 项设备用例中 3 项失败、1 项通过。新聊天首轮只调用了公开 `status`。首个候选因重复实现零值判断被退回，最终提交重新通过模块单测 865 项和设备用例 4 项，独立评审批准该提交。两轮使用随安装分发的同一份设备配置。
+
 ## 一个需求按子任务提交
 
 把控制台绑定到一个有干净基线的 Git 项目后，可以直接在同一个 Codex 窗口说：

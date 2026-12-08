@@ -4,6 +4,8 @@ Polyflow 的目标是让多个岗位各自改进，同时让团队能看清一�
 
 ## 已交付的最小闭环
 
+**换会话续修 Android 设备工单。** 干净安装生成的控制台能用工单号找回设备上的失败断言，随后在原单冻结的测试上验证修复。帖子操作栏的真实历史缺陷回放覆盖一次评审退回、完整模块回归及按同一提交终审，停在待确认写回。[操作与实测](guide.md#接手并续修-android-设备工单) · [生命周期回归](../tests/test_android_maintenance.py)
+
 **按工单了解成本与返工。** 岗位调用的实际用量、耗时与失败从主窗口查询。用同一份收藏 Tab 基线、共同测试和独立评审对照直接 Codex 与 Polyflow，保留两边的结果和测量范围。[统计口径](architecture.md#工单用量) · [配对实验](../examples/favorites-benchmark/README.md)
 
 **从 Codex 派单一直追到发布归档。** 用独立 Android 收藏示例贯穿主窗口工具、测试、评审、写回、Git 标签和资源清理。通过工单号和发布提交交叉核对结果，并实际比较归档前后的工作树。[单张真实工单](../examples/favorites-lifecycle/README.md)

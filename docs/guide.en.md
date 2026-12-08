@@ -14,6 +14,24 @@ python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sampl
 
 Open and trust the printed `console` directory in Codex. Ask “Implement the shipping countdown described in 01-配送提示.md, 02-边界验收.xlsx and 03-界面显示.pdf. Show the tests and review.” With `--require-red` a new test must fail on the baseline. Use the job ID to check usage; confirm write-back when satisfied with the result.
 
+## Resume an Android device job
+
+This workflow supports the Debug variant of a single Android library module on macOS. Start one test emulator. Have the project's JDK, Android SDK, matching Gradle distribution and offline dependencies available. Device tests use AndroidX Test and JUnit 4. Compose tests also need the project's Compose test dependencies. The Gradle script shipped with Polyflow configures the test package and runner.
+
+1. Describe the bug in the generated console and ask to reproduce it on the device and pause before development. Give the job the tracked production files it may change. Polyflow uses the paths to identify the module. You can supply read-only callers or specify the module with `--android-module`. The equivalent CLI command is below. Substitute a path from your project.
+
+   ```sh
+   python3 manage.py --state ../polyflow-state run \
+     --title 'Keep the comment icon when the count is zero and show positive counts' \
+     --android-source feature/feed/src/main/java/example/ActionBar.kt
+   ```
+
+2. The independent tester writes the device cases. A failing behavioral assertion on the baseline puts the job in `paused_before_development`. Open a new chat **in the same console project** and send just the job ID. Its first `status` query returns the requirement, baseline, module, failing assertions and next step. The developer has yet to start.
+3. Ask the chat to resume the original job and stop before write-back. `resume_android_repair` dispatches the developer. Polyflow runs module Gradle regression tests and the frozen device cases against the clean candidate commit. The independent reviewer checks the Git diff, evidence and commit ID.
+4. Use `status` to inspect the approved commit, patch and write-back state. If an attempt is blocked or returned for changes, inspect the reason and retry with its attempt number. The normal CLI command is `python3 manage.py --state ../polyflow-state resume-android RUN_ID`. Append `--retry-of N` to retry a failed attempt. Applying the patch requires separate confirmation.
+
+A clean installation replayed a historical post action bar bug. Three of four baseline device cases failed. The new chat used only the public `status` tool on its first turn. Review returned the first candidate for duplicating the zero-count rule. After rework, all 865 module unit tests and all four device cases passed on the commit the reviewer approved. Both attempts used the same device configuration from the installation.
+
 ## Reading job usage
 
 Use `get_usage` in the project console or `manage.py --state STATE usage RUN_ID`. Role time covers its calls; job time also includes orchestration and local checks such as Gradle. A call is one role invocation. A two-pass coordinator or a reviewer asking for source can make multiple calls without a rework cycle. Record active human time separately if it matters to the comparison.

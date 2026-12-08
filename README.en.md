@@ -14,13 +14,14 @@ cd polyflow
 python3 manage.py init --workspace "/absolute/path/to/your/project" --state ../polyflow-state
 ```
 
-In Codex, open and trust the **console** directory printed by the command. Use the same chat for the rest:
+In Codex, open and trust the **console** directory printed by the command. Start jobs there or open a new chat in that project to take one over.
 
 | Ask in the chat | What you get |
 | --- | --- |
 | “Identify the project and list the four roles and their models.” | Project type, available checks and role assignments |
 | “Add a Favorites tab to the home screen. Show the user's saved titles in source order, with zero rows when empty.” | A job ID, acceptance criteria and any questions that need clarification |
 | “Show this job's changes, tests and review.” | The verified revision, actual diff, test results and review findings |
+| Send just the job ID in a new chat in the same console | Recover the requirement, failing tests and next step from public status. Android maintenance jobs can pause after emulator reproduction and resume under the same ID. [Walkthrough](docs/guide.en.md#resume-an-android-device-job) |
 | “I confirm. Apply the verified patch for this job.” | The approved version in your registered workspace |
 
 Submit chat messages, Markdown, text, XLSX or PDFs with a text layer. PDF input requires Poppler. To try the sample first or launch from Finder, see the [project guide](docs/guide.en.md) and [macOS launcher](macos/README.md).
