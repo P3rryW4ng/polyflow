@@ -142,7 +142,7 @@ def apply_job(config, out, *, preview=False, target_workspace=None, receipts=Non
     with ExitStack() as locks:
         locks.enter_context(job_lock(lockdir))
         # Older unversioned writers lock this file. Keep interoperability when writing.
-        if not preview and not native:
+        if not preview and (not native or target_workspace is None):
             old_lock = locks.enter_context((lockdir/("polyflow-"+report["workspace_id"][:16]+".lock")).open("a+b"))
             fcntl.flock(old_lock, fcntl.LOCK_EX)
         if is_repo and git(folder,"rev-parse","HEAD").stdout.decode().strip()!=report["base_commit"]:

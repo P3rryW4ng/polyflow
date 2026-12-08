@@ -93,6 +93,13 @@ class RevisionWriteEngineTests(unittest.TestCase):
         self.assertFalse(self.receipts.exists())
         self.assertEqual((self.copy / self.file).read_bytes(), self.before)
 
+    def test_default_target_preserves_workspace_receipts(self):
+        self.assertEqual(apply_job(self.config, self.out, preview=True)["status"], "preview")
+        self.assertFalse((self.out / "applying.json").exists())
+        self.assertEqual(apply_job(self.config, self.out)["status"], "applied")
+        self.assertEqual(read(self.out / "applied.json")["candidate_commit"], self.report["candidate_commit"])
+        self.assertEqual((self.copy / self.file).read_bytes(), self.before)
+
     def test_targeted_raw_case_and_hidden_worktree_edits_are_checked(self):
         payload = self.out / "targeted/cases.json"
         payload.write_bytes(b"[1]")

@@ -22,7 +22,7 @@ In Codex, open and trust the **console** directory printed by the command. Start
 | “Add a Favorites tab to the home screen. Show the user's saved titles in source order, with zero rows when empty.” | A job ID, acceptance criteria and any questions that need clarification |
 | “Show this job's changes, tests and review.” | The verified revision, actual diff, test results and review findings |
 | Send just the job ID in a new chat in the same console | Polyflow returns the accepted candidate’s commit, tests, review, and write-back status. A paused job reports its failing tests and next step. [Look up a job by ID](docs/guide.en.md#look-up-a-job-by-id) |
-| “I confirm. Apply the verified patch for this job.” | The approved version in your registered workspace |
+| “Preview the files this job would change.” | The destination and exact file list. Confirm to apply the approved version to that destination. [Verify write-back on a copy](docs/guide.en.md#verify-write-back-on-a-copy) |
 
 Submit chat messages, Markdown, text, XLSX or PDFs with a text layer. PDF input requires Poppler. To try the sample first or launch from Finder, see the [project guide](docs/guide.en.md) and [macOS launcher](macos/README.md).
 

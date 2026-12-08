@@ -702,7 +702,7 @@ def archive_job(run_id,revision,confirmed=False):
     job=job_dir(run_id)
     with job_lock(job):
         if _revision_numbers(job):
-            raise ValueError("历史版本工单在此控制台仅支持查询，请使用原版本控制台处理归档。")
+            raise ValueError("此入口尚不支持归档历史版本工单。")
         if (job/"request.json").is_file() and "subtask_concurrency" in read_json(job/"request.json"):
             raise ValueError("双子任务工单暂不支持通过 archive_job 清理。")
         return archive(job,load_config(),revision,confirmed)

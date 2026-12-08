@@ -24,7 +24,17 @@ To see the same receipt in a terminal, replace `RUN_ID` with the job ID.
 python3 manage.py --state ../polyflow-state status RUN_ID
 ```
 
-A clean installation restored a Python maintenance job with three versions. The new chat called `status` once. It reported all 41 targeted tests passing on V3 and 185 passes and one skip across 186 regression tests. The reviewer approved that same commit, and write-back was `not_applied`. The counts came from the original acceptance records. To look up a restored job in this historical revision format, preserve its original project binding and complete job directory. Use the original versioned console to confirm write-back.
+A clean installation restored a Python maintenance job with three versions. The new chat called `status` once. It reported all 41 targeted tests passing on V3 and 185 passes and one skip across 186 regression tests. The reviewer approved that same commit, and write-back was `not_applied` at the time. The counts came from the original acceptance records.
+
+## Verify write-back on a copy
+
+This workflow supports versioned Python maintenance jobs (`polyflow-native-unittest`) with a candidate commit and an independent final review. Prepare a clean, independent Git clone at the job’s **base_commit**. Restore the original `config.json` and complete `jobs/<job-id>` into a fresh state directory. Run `init` with the original workspace, inputs and registration options, adding `--writeback-copy "/absolute/path/to/clone"` to that command. The clone needs its own `.git` directory and object database.
+
+1. In the new console, ask “Preview the files this job would change.” `preview_change` checks the full patch against the clone and returns the destination, file list, candidate commit, test evidence ID and review commit.
+2. Check the destination and say “Apply the previewed version to this copy.” The console passes those three identifiers to `apply_change`. A stale approval is rejected before any file is written. A successful write leaves the changes unstaged for inspection.
+3. Start a new chat in the same console and send only the job ID. `status` reports `writeback_target.kind=copy` and that target’s write-back state. Repeating the same confirmation returns `already_applied`.
+
+In a V3 trial, the console rejected the V2 test evidence and approval. It also rejected the V2 approval paired with the correct V3 evidence. With V3 approval, write-back modified three source files and added three test files, exactly as previewed. A new chat confirmed the write-back with one status query. The original workspace stayed at its baseline.
 
 ## Resume an Android device job
 
