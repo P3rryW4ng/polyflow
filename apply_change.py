@@ -24,7 +24,10 @@ def apply_job(config,out):
             or load_policy(config)!=frozen_rules["machine_rules"]):
         raise WorkflowError("用户标准或硬性规则在派单后已改变，请重新验收。")
     execution=read(out/"evidence.json")
-    if report["profile"]=="android":
+    if report["profile"]=="android-maintenance":
+        from android_maintenance import validate_delivery
+        validate_delivery(out,report)
+    elif report["profile"]=="android":
         for row in execution["tasks"]:
             for phase in ("baseline","candidate"):
                 if row.get(phase):

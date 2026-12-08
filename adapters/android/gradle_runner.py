@@ -15,9 +15,12 @@ def _quoted(path):
     return json.dumps(str(path), ensure_ascii=False)
 
 
-def _profile(readable, writable):
+def _profile(readable, writable, project_dirs=()):
     reads = " ".join("(subpath " + _quoted(p) + ")" for p in readable + writable)
     writes = " ".join("(subpath " + _quoted(p) + ")" for p in writable)
+    # Gradle 9 checks W_OK on the project directory itself, including empty
+    # parent projects. Keep their source files outside the writable subpaths.
+    directory_access = " ".join("(literal " + _quoted(p) + ")" for p in project_dirs)
     return f"""(version 1)
 (deny default)
 (import "system.sb")
@@ -30,6 +33,7 @@ def _profile(readable, writable):
     (subpath "/dev") (literal "/private/etc/hosts") (literal "/private/etc/passwd")
     (literal "/private/etc/localtime") (literal "/private/etc/protocols"))
 (allow file-write* {writes} (literal "/dev/null") (subpath "/dev/fd"))
+{f"(allow file-write-data {directory_access})" if directory_access else ""}
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
 """
@@ -145,6 +149,51 @@ def _logged_tasks(log):
     return tasks
 
 
+def execute_sandboxed(workspace, config, module, arguments, log, *, read_only=()):
+    """Run controller-constructed Gradle arguments with no host credentials."""
+    if platform.system() != "Darwin" or not Path("/usr/bin/sandbox-exec").is_file():
+        raise ValueError("此适配器需要 macOS sandbox-exec。")
+    sdk, java, deps, executable, distribution = _paths(workspace, config)
+    with tempfile.TemporaryDirectory(prefix="android-gradle-") as temporary:
+        scratch = Path(temporary).resolve()
+        writable = [scratch]
+        for folder in ("home", "tmp", "gradle-home", "android-home"):
+            (scratch / folder).mkdir()
+        projects = {workspace, module} | {
+            f.parent for pat in ("build.gradle", "build.gradle.kts") for f in workspace.rglob(pat)
+        }
+        dirs = {parent for project in projects for parent in [project, *project.parents]
+                if parent.is_relative_to(workspace)}
+        for project in dirs:
+            for folder in ("build", ".gradle", ".kotlin"):
+                path = project / folder
+                if path.is_symlink() or not path.resolve().is_relative_to(workspace):
+                    raise ValueError("构建输出目录不在当前快照内。")
+                path.mkdir(exist_ok=True)
+                writable.append(path)
+        readable = [workspace, sdk, java, deps, distribution, *read_only]
+        profile = scratch / "gradle.sb"
+        profile.write_text(_profile(readable, writable, sorted(dirs)))
+        env = {"JAVA_HOME": str(java), "ANDROID_HOME": str(sdk), "ANDROID_SDK_ROOT": str(sdk),
+               "ANDROID_USER_HOME": str(scratch / "android-home"), "GRADLE_RO_DEP_CACHE": str(deps.parent),
+               "GRADLE_USER_HOME": str(scratch / "gradle-home"), "HOME": str(scratch / "home"),
+               "TMPDIR": str(scratch / "tmp"), "LANG": "en_US.UTF-8",
+               "PATH": f"{java}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+               "JAVA_TOOL_OPTIONS": f"-Djava.awt.headless=true -Djava.io.tmpdir={scratch}/tmp -Duser.home={scratch}/home -XX:-UsePerfData"}
+        command = ["/usr/bin/sandbox-exec", "-f", str(profile), str(executable),
+                "--offline", "--no-daemon", "--no-build-cache", "--no-configuration-cache", "--console=plain",
+                "--max-workers=2", *arguments]
+        with log.open("wb") as stream:
+            proc = subprocess.Popen(command, env=env, cwd=workspace, stdout=stream, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+            try:
+                return proc.wait(timeout=int(config.get("gradle_timeout_seconds", 240))), distribution.name
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                raise ValueError("Gradle 执行超时。")
+
+
 def run_gradle(workspace, config, results_dir):
     workspace = Path(workspace).resolve()
     results_dir = Path(results_dir).resolve()
@@ -163,66 +212,31 @@ def run_gradle(workspace, config, results_dir):
         report_dir = module / "build/test-results" / task.rsplit(":", 1)[-1]
         if report_dir.exists() or report_dir.is_symlink():
             raise ValueError("需要全新的源码快照及存在的 Gradle 模块。")
-        sdk, java, deps, executable, distribution = _paths(workspace, config)
-        result["gradle_distribution"] = distribution.name
+        log = results_dir / "gradle.log"
+        result["exit_code"], result["gradle_distribution"] = execute_sandboxed(
+            workspace, config, module, ["--rerun-tasks", task], log)
         result["offline"] = True
-        with tempfile.TemporaryDirectory(prefix="android-gradle-") as temporary:
-            scratch = Path(temporary).resolve()
-            writable = [scratch]
-            for folder in ("home", "tmp", "gradle-home", "android-home"):
-                (scratch / folder).mkdir()
-            for project in {workspace, module} | {
-                f.parent for pat in ("build.gradle", "build.gradle.kts") for f in workspace.rglob(pat)
-            }:
-                for folder in ("build", ".gradle", ".kotlin"):
-                    path = project / folder
-                    if path.is_symlink() or not path.resolve().is_relative_to(workspace):
-                        raise ValueError("构建输出目录不在当前快照内。")
-                    path.mkdir(exist_ok=True)
-                    writable.append(path)
-            readable = [workspace, sdk, java, deps, distribution]
-            profile = scratch / "gradle.sb"
-            profile.write_text(_profile(readable, writable))
-            env = {"JAVA_HOME": str(java), "ANDROID_HOME": str(sdk), "ANDROID_SDK_ROOT": str(sdk),
-                   "ANDROID_USER_HOME": str(scratch / "android-home"), "GRADLE_RO_DEP_CACHE": str(deps.parent),
-                   "GRADLE_USER_HOME": str(scratch / "gradle-home"), "HOME": str(scratch / "home"),
-                   "TMPDIR": str(scratch / "tmp"), "LANG": "en_US.UTF-8",
-                   "PATH": f"{java}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-                   "JAVA_TOOL_OPTIONS": f"-Djava.awt.headless=true -Djava.io.tmpdir={scratch}/tmp -Duser.home={scratch}/home -XX:-UsePerfData"}
-            args = ["/usr/bin/sandbox-exec", "-f", str(profile), str(executable),
-                    "--offline", "--no-daemon", "--no-build-cache", "--no-configuration-cache", "--console=plain",
-                    "--rerun-tasks", "--max-workers=2", task]
-            log = results_dir / "gradle.log"
-            with log.open("wb") as stream:
-                proc = subprocess.Popen(args, env=env, cwd=workspace, stdout=stream, stderr=subprocess.STDOUT,
-                                        start_new_session=True)
-                try:
-                    result["exit_code"] = proc.wait(timeout=int(config.get("gradle_timeout_seconds", 240)))
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
-                    raise ValueError("Gradle 执行超时。")
-            result["log"] = log.name
-            result["gradle_tasks"] = _logged_tasks(log)
-            outcomes = {t["outcome"] for t in result["gradle_tasks"] if t["path"] == task}
-            cases, xml_files = _read_results(report_dir, results_dir)
-            skipped = sum(c["status"] == "skipped" for c in cases)
-            failed = sum(c["status"] == "failed" for c in cases)
-            executed = len(cases) - skipped
-            status = "error"
-            if result["exit_code"] == 0 and executed and not failed and "EXECUTED" in outcomes:
-                status = "passed"
-            elif result["exit_code"] != 0 and failed and "FAILED" in outcomes:
-                status = "tests_failed"
-            result.update(status=status, cases=cases, skipped=skipped, failures=failed, executed=executed,
-                          xml_files=xml_files, isolation="macOS sandbox-exec")
-            if status == "error":
-                if result["exit_code"] == 71:
-                    result["summary"] = "宿主未能启动 Gradle 文件沙箱，请在支持 sandbox-exec 的环境运行。"
-                elif outcomes & {"NO-SOURCE", "SKIPPED"}:
-                    result["summary"] = "选定的 Gradle 任务没有执行测试用例（NO-SOURCE 或 SKIPPED）。"
-                else:
-                    result["summary"] = "Gradle 未产出可验收的本次测试结果，请检查 gradle.log。"
+        result["log"] = log.name
+        result["gradle_tasks"] = _logged_tasks(log)
+        outcomes = {t["outcome"] for t in result["gradle_tasks"] if t["path"] == task}
+        cases, xml_files = _read_results(report_dir, results_dir)
+        skipped = sum(c["status"] == "skipped" for c in cases)
+        failed = sum(c["status"] == "failed" for c in cases)
+        executed = len(cases) - skipped
+        status = "error"
+        if result["exit_code"] == 0 and executed and not failed and "EXECUTED" in outcomes:
+            status = "passed"
+        elif result["exit_code"] != 0 and failed and "FAILED" in outcomes:
+            status = "tests_failed"
+        result.update(status=status, cases=cases, skipped=skipped, failures=failed, executed=executed,
+                      xml_files=xml_files, isolation="macOS sandbox-exec")
+        if status == "error":
+            if result["exit_code"] == 71:
+                result["summary"] = "宿主未能启动 Gradle 文件沙箱，请在支持 sandbox-exec 的环境运行。"
+            elif outcomes & {"NO-SOURCE", "SKIPPED"}:
+                result["summary"] = "选定的 Gradle 任务没有执行测试用例（NO-SOURCE 或 SKIPPED）。"
+            else:
+                result["summary"] = "Gradle 未产出可验收的本次测试结果，请检查 gradle.log。"
     except (ValueError, TypeError, OSError, ET.ParseError) as error:
         result["summary"] = str(error)
     (results_dir / "gradle.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")

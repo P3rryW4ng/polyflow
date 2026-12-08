@@ -77,7 +77,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
                          {"list_models","get_roles","set_roles","inspect_project","start_job","status","get_usage",
-                          "get_coordinator_strategy","set_coordinator_strategy","answer_job","apply_change","archive_job","create_worktree"})
+                          "get_coordinator_strategy","set_coordinator_strategy","answer_job","apply_change","archive_job","create_worktree","resume_android_repair"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
         before=self.tool("get_roles")["roles"]
@@ -90,6 +90,30 @@ class TestConsole(unittest.TestCase):
         after=self.tool("set_roles",{"roles":{"developer":spec}})["roles"]
         self.assertEqual(after,{**before,"developer":spec})
         self.assertEqual(self.cli("roles")["roles"],after)
+
+    def test_device_repair_requires_pause_and_only_launches_one_worker_per_retry(self):
+        (self.package/"android_maintenance.py").write_text(
+            "import time\ndef validate_scope(scope): return scope\n"
+            "def run_android_maintenance(job, request, attempt, checkpoint, meter):\n"
+            "    time.sleep(.1)\n"
+            "    with (job/'attempts.log').open('a') as stream: stream.write(str(attempt)+'\\n')\n"
+            "    return {'attempt': attempt, 'checkpoint_id':'fixed', 'status': "
+            "('paused_before_development' if attempt==1 else 'blocked' if attempt==2 else 'passed')}\n")
+        scope = {"source_paths":["app/src/main/java/Card.kt"]}
+        run=self.tool("start_job", {"title":"修复卡片","request_id":"repair","android_maintenance":scope})["run_id"]
+        self.tool("start_job", {"title":"修复卡片","request_id":"repair"},error=True)
+        def wait():
+            return self.tool("status", {"run_id":run,"wait_seconds":4})["result"]["status"]
+        self.assertEqual(wait(), "paused_before_development")
+        self.assertEqual(self.cli("usage",run)["outcome"],"paused_before_development")
+        with concurrent.futures.ThreadPoolExecutor(2) as workers:
+            list(workers.map(lambda _:self.tool("resume_android_repair",{"run_id":run}),range(2)))
+        self.assertEqual(wait(), "blocked")
+        self.tool("resume_android_repair",{"run_id":run},error=True)
+        self.cli("resume-android",run,"--retry-of","2")
+        self.assertEqual(wait(), "passed")
+        self.tool("resume_android_repair",{"run_id":run,"retry_of":2})
+        self.assertEqual((self.state/"jobs"/run/"attempts.log").read_text().splitlines(), ["1","2","3"])
 
     def test_dedup_and_freeze_roles_across_reconnect(self):
         req={"title":"修正倒计时","files":["doc.md"],"request_id":"one"}

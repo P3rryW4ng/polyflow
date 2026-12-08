@@ -30,10 +30,12 @@ def _reject(message):
     raise WorkflowError(message)
 
 
-def request_fingerprint(title, files, config, subtasks=None):
+def request_fingerprint(title, files, config, subtasks=None, android_maintenance=None):
     fields = [title, files, project_binding(config)]
     if subtasks is not None:
         fields.append(subtasks)
+    if android_maintenance is not None:
+        fields.append({"android_maintenance":android_maintenance})
     return sha(canonical(fields))
 
 
@@ -117,9 +119,9 @@ def archive_index(job, config):
     return _summary(record) if record is not None else None
 
 
-def matches_request(job, title, files, config, subtasks=None):
+def matches_request(job, title, files, config, subtasks=None, android_maintenance=None):
     record = _record(job, config)
-    return record is not None and record["request_sha256"] == request_fingerprint(title, files, config, subtasks)
+    return record is not None and record["request_sha256"] == request_fingerprint(title, files, config, subtasks, android_maintenance)
 
 
 def _git(folder, *args, **options):
@@ -225,7 +227,8 @@ def _delivery(job, config, folder, commit):
 
 def _approved_artifacts(out, report):
     hashes = report.get("artifact_sha256", {})
-    if not PUBLIC <= hashes.keys() <= PUBLIC | OPTIONAL:
+    optional = OPTIONAL | ({"maintenance-files.json"} if report.get("profile") == "android-maintenance" else set())
+    if not PUBLIC <= hashes.keys() <= PUBLIC | optional:
         _reject("验收产物清单不完整。")
     for name, digest in hashes.items():
         if sha(_data(out / name)) != digest:
@@ -312,7 +315,15 @@ def _check_outputs(job, prefix, evidence):
 def _allowed(job, report, out):
     files = {out / name for name in set(report["artifact_sha256"]) | {"report.json"}}
     evidence = _json(job / out / "evidence.json")
-    if report.get("profile") == "android":
+    if report.get("profile") == "android-maintenance":
+        from android_maintenance import PROFILE, validate_delivery
+        manifest = validate_delivery(job / out, report)
+        files.update(out / PROFILE / name for name in manifest)
+        progress = out / PROFILE / "progress.json"
+        if _json(job/progress) != report:
+            _reject("Android 维护最终进度与已完成交付不符。")
+        files.add(progress)
+    elif report.get("profile") == "android":
         android = out / "android"
         files.update(android / name for name in ANDROID)
         for index, task in enumerate(evidence["tasks"], 1):
@@ -521,7 +532,7 @@ def archive(job, config, release, confirmed=False):
         files = sorted(name for name, entry in manifest.items() if entry[0] == "file")
         record = {"run_id": job.name, "phase": "archiving", "release_commit": commit,
                   "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(project_binding(config))),
-                  "request_sha256": request_fingerprint(request["title"], request["files"], config, request.get("subtasks")),
+                  "request_sha256": request_fingerprint(request["title"], request["files"], config, request.get("subtasks"),request.get("android_maintenance")),
                   "file_count": len(files), "byte_count": sum(manifest[name][3] for name in files),
                   "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields}
         if "coordinator_strategy" in request["config"]:

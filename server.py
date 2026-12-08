@@ -49,7 +49,14 @@ TOOLS = [
           "subtasks":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":True,
                       "items":{"type":"string","minLength":1,"maxLength":2000}},
           "subtask_concurrency":{"type":"integer","enum":[1,2]},
+          "android_maintenance":{"type":"object","properties":{"module":STR,
+              "source_paths":{"type":"array","items":STR,"minItems":1,"maxItems":24},
+              "context_paths":{"type":"array","items":STR,"maxItems":24}},
+              "required":["source_paths"],"additionalProperties":False,
+              "description":"在指定 Android 产品文件上先复现设备断言并暂停，可在新会话按原编号续修。"},
           "request_id":{"type":"string","minLength":1,"maxLength":128}},[]),
+    tool("resume_android_repair","从该 Android 维护单已冻结的设备失败继续修复、模块回归及同提交终审。失败后用当前 attempt 作为 retry_of 重试。",
+         dict(RID,retry_of={"type":"integer","minimum":1}),["run_id"]),
     tool("status","查看本次派单状态、岗位用量与公开产物。step 可读取某笔子任务提交的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
@@ -189,7 +196,7 @@ def job_dir(run_id):
     return state_dir() / "jobs" / run_id
 
 
-def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurrency=None):
+def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurrency=None,android_maintenance=None):
     from archive_job import archive_index, job_lock, matches_request
     files=[] if files is None else files
     if (not isinstance(title,str) or len(title)>12000 or not isinstance(files,list) or len(files)>12 or
@@ -204,6 +211,11 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
     if subtask_concurrency is not None and (subtasks is not None or type(subtask_concurrency) is not int
                                              or subtask_concurrency not in (1, 2)):
         raise ValueError("自动拆单并发度须为 1 或 2，且不能同时指定有序子任务。")
+    if android_maintenance is not None:
+        from android_maintenance import validate_scope
+        if subtasks is not None or subtask_concurrency is not None:
+            raise ValueError("设备复现维护单不能同时采用子任务调度。")
+        android_maintenance = validate_scope(android_maintenance)
     config = load_config()
     config["coordinator_strategy"] = configured_strategy(config)
     state = state_dir()
@@ -211,6 +223,8 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
                  "polyflow:"+str(state)+":"+request_id))
     job = job_dir(run_id)
     submitted = {"title":title, "files":files}
+    if android_maintenance is not None:
+        submitted["android_maintenance"] = android_maintenance
     if subtasks is not None:
         submitted["subtasks"]=subtasks
     if subtask_concurrency is not None:
@@ -234,12 +248,13 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
                 with job_lock(job):
                     index = archive_index(job,config)
                     if index is not None:
-                        if subtask_concurrency is None and matches_request(job,title,files,config,subtasks):
+                        if subtask_concurrency is None and matches_request(job,title,files,config,subtasks,android_maintenance):
                             return index
                     else:
                         old=read_json(job/"request.json")
                         if (old["title"]==title and old["files"]==files and old.get("subtasks")==subtasks
                                 and old.get("subtask_concurrency")==subtask_concurrency
+                                and old.get("android_maintenance")==android_maintenance
                                 and binding(old["config"])==binding(config)):
                             return _live_status(job,config,old)
                     raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
@@ -256,6 +271,45 @@ def _launch_worker(job, active, initial):
     except OSError:
         initial["_meter"]["elapsed_ms"]=(time.monotonic_ns()-initial["_meter"]["started_ns"])//1_000_000
         save_json(job/"status.json",{**initial,"state":"failed","error":"未能启动后台进程。"})
+
+
+def resume_android_repair(run_id, retry_of=None):
+    from archive_job import archive_index, job_lock
+    if retry_of is not None and (type(retry_of) is not int or retry_of < 1):
+        raise ValueError("retry_of 须为状态返回的失败尝试编号。")
+    job = job_dir(run_id)
+    config = load_config()
+    with job_lock(job):
+        if archive_index(job, config) is not None:
+            raise ValueError("已归档工单不能续修。")
+        request = read_json(job/"request.json")
+        if "android_maintenance" not in request or binding(request["config"]) != binding(config):
+            raise ValueError("只能续修该控制台绑定的 Android 维护工单。")
+        current = _live_status(job, config, request)
+        if current["state"] == "running":
+            return current
+        raw = read_json(job/"status.json")
+        result = raw.get("result", {})
+        prior_attempt = result.get("attempt", raw.get("_android_attempt", 1))
+        state = result.get("status")
+        if state == "passed" or (retry_of is not None and retry_of < prior_attempt):
+            return current
+        if state == "paused_before_development":
+            if retry_of is not None:
+                return current
+        elif state == "blocked" or raw["state"] == "failed":
+            if retry_of != prior_attempt:
+                raise ValueError(f"重试需要当前失败编号 retry_of={prior_attempt}。")
+        else:
+            raise ValueError("当前维护单尚无可接续的设备复现或失败记录。")
+        checkpoint = result.get("checkpoint_id", raw.get("_android_checkpoint"))
+        with (job/"active.lock").open("r") as active:
+            fcntl.flock(active, fcntl.LOCK_EX)
+            initial = {"state":"running", "run_id":run_id, "_meter":raw["_meter"],
+                       "_android_attempt":prior_attempt+1, "_android_checkpoint":checkpoint}
+            save_json(job/"status.json", initial)
+            _launch_worker(job, active, initial)
+    return status(run_id)
 
 
 def answer_job(run_id, question_id, answer):
@@ -308,7 +362,9 @@ def delivery_summary(folder,report):
     targets={row["id"]:row for row in index}
     terms=[{**b,"target":targets.get(b["target_id"]),"documents":list(dict.fromkeys(source_names[r] for r in b["refs"]))}
            for b in contract["bindings"]]
-    if "candidate" in evidence:
+    if report.get("profile") == "android-maintenance":
+        checks = {"regression":evidence["regression"], "device":evidence["device"], "baseline":evidence["baseline"]}
+    elif "candidate" in evidence:
         counts={phase:{k:evidence[phase].get(k) for k in ("status","executed","failures","skipped")}
                 for phase in ("baseline","candidate")}
         checks={**counts,"cases":evidence["tests"]}
@@ -318,6 +374,8 @@ def delivery_summary(folder,report):
     delivery = {"summary":contract["summary"],"terms":terms,"acceptance":contract["acceptance"],
             "diff":{"text":patch[:16000],"complete":len(patch)<=16000,"path":"change.patch"},
             "actual_tests":checks,"review":review,"material_files":sorted(report["artifact_sha256"])}
+    if report.get("profile") == "android-maintenance":
+        delivery["candidate_commit"] = report["candidate_commit"]
     if "review-context.json" in report["artifact_sha256"]:
         audit = verified("review-context.json")
         delivery["review_sources"] = {key: audit[key] for key in ("binding", "requests", "deliveries")}
@@ -349,10 +407,20 @@ def _live_status(job, config, request=None, *, usage_only=False):
                 "problem":job_usage.problem(res, usage.get("operations",())), "usage":usage}
     res.pop("_meter", None)
     res.pop("_answer", None)
+    res.pop("_android_attempt", None)
+    res.pop("_android_checkpoint", None)
     res.pop("_previous_answers", None)
     response={**res, "usage":usage, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(job/"artifacts"), "status_file":str(job/"status.json")}
     report=res.get("result",{})
+    if "android_maintenance" in request:
+        progress = job/"artifacts"/"android-maintenance"/"progress.json"
+        if progress.is_file() and progress.resolve() == progress:
+            public = read_json(progress)
+            if public.get("status") == "passed" and not (res["state"] == "finished" and report.get("status") == "passed"):
+                public = {"status":res["state"], "phase":"finalizing", "attempt":public["attempt"]}
+            response["maintenance"] = public
+            response["maintenance"]["worktree_written_back"] = (job/"artifacts"/"applied.json").is_file()
     if request.get("subtasks") and res["state"] in {"running","failed"}:
         progress=job/"artifacts"/"subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
@@ -418,7 +486,11 @@ def work(run_id):
         if binding(req["config"])!=binding(load_config()):
             raise ValueError("工作区设置在派单后改变。")
         req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
-        if "subtask_concurrency" in req:
+        if "android_maintenance" in req:
+            from android_maintenance import run_android_maintenance
+            result = run_android_maintenance(job, req, running.get("_android_attempt", 1),
+                                             running.get("_android_checkpoint"), meter)
+        elif "subtask_concurrency" in req:
             from dual_subtasks import run_dual_subtasks
             resume = {"answer":running["_answer"]} if "_answer" in running else {}
             result=run_dual_subtasks(job,req["config"],req["title"],req["files"],req["subtask_concurrency"],meter=meter,**resume)
@@ -431,6 +503,9 @@ def work(run_id):
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
+    if "android_maintenance" in req:
+        final.update(_android_attempt=running.get("_android_attempt", 1),
+                     _android_checkpoint=running.get("_android_checkpoint"))
     if "_answer" in running:
         final.update(_answer=running["_answer"], _previous_answers=running["_previous_answers"])
     if meter is not None:
@@ -483,7 +558,7 @@ def create_worktree(run_id,key):
 
 
 HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,get_coordinator_strategy,
-                                     set_coordinator_strategy,start_job,status,get_usage,answer_job,apply_change,create_worktree,archive_job)}
+                                     set_coordinator_strategy,start_job,status,get_usage,answer_job,resume_android_repair,apply_change,create_worktree,archive_job)}
 
 
 def dispatch(message):

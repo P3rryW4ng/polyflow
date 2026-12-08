@@ -15,6 +15,7 @@ import server
 HERE=Path(__file__).resolve().parent
 # Only update unmodified factory instructions in an existing console.
 LEGACY_INSTRUCTIONS_SHA256={
+    "fb92d269cf6a2571cad5482d5de44a4c6575f660f611868e876a9715a38fbde4",
     "168bb5fc318ac1a145ecdecdeda118744534ebefd3ba15a151668db40adbbd6d",
     "0461535d7b4c6db5edb998b8389f8249c4816d9c1dfadd3b0607e1dc9837d0a2",
     "8e35ce699d563c69e2e2e66be9bc2c77aa8ae00e31bdb57ffb2e302365801ee1",
@@ -157,6 +158,12 @@ def main():
     p.add_argument("--request-id")
     p.add_argument("--subtask",action="append",help="按执行顺序重复提供，每项独立测试、提交和评审")
     p.add_argument("--subtask-concurrency",type=int,choices=(1,2),help="让协调者拆为两个独立子任务并合并终审")
+    p.add_argument("--android-module", help="Android 维护模块，例如 :feature:home")
+    p.add_argument("--android-source", action="append", help="受控维护的生产文件相对路径，可重复")
+    p.add_argument("--android-context", action="append", help="供岗位只读的相关源码路径，可重复")
+    p=cmd("resume-android")
+    p.add_argument("run_id")
+    p.add_argument("--retry-of", type=int)
     p=cmd("status")
     p.add_argument("run_id")
     p.add_argument("--wait",type=int,default=0)
@@ -196,7 +203,14 @@ def main():
         elif args.action in {"set","set-roles"}:
             result=server.set_roles({args.role:{"backend":args.backend,"model":args.model}})
         elif args.action=="run":
-            result=server.start_job(args.title,args.file,args.request_id,args.subtask,args.subtask_concurrency)
+            scope = None
+            if args.android_source or args.android_module or args.android_context:
+                scope = {"source_paths": args.android_source or [], "context_paths": args.android_context or []}
+                if args.android_module:
+                    scope["module"] = args.android_module
+            result=server.start_job(args.title,args.file,args.request_id,args.subtask,args.subtask_concurrency,scope)
+        elif args.action=="resume-android":
+            result=server.resume_android_repair(args.run_id,args.retry_of)
         elif args.action=="status":
             result=server.status(args.run_id,args.wait,args.step)
         elif args.action=="usage":

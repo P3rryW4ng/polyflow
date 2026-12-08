@@ -1,0 +1,36 @@
+// Loaded only by Polyflow's offline runner, from the installed tool directory.
+def settings = gradle.startParameter.projectProperties
+gradle.beforeProject { p ->
+    if (p.path == settings['polyflow.module']) {
+        if (p.projectDir.canonicalFile != new File(settings['polyflow.directory']).canonicalFile) {
+            throw new GradleException("Gradle project directory disagrees with the selected source module")
+        }
+        if (settings.containsKey('polyflow.instrumentationId')) {
+            p.pluginManager.withPlugin('com.android.library') {
+                p.extensions.getByName('androidComponents').finalizeDsl { android ->
+                    android.defaultConfig.testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
+                    android.defaultConfig.testApplicationId = settings['polyflow.instrumentationId']
+                    android.testNamespace = settings['polyflow.instrumentationId']
+                }
+                p.dependencies.add('androidTestImplementation', 'androidx.test.ext:junit:1.3.0')
+                p.dependencies.add('androidTestImplementation', 'androidx.test:runner:1.7.0')
+                if (settings.containsKey('polyflow.composeTest')) {
+                    def catalogs = p.extensions.findByType(org.gradle.api.artifacts.VersionCatalogsExtension)
+                    def bom = catalogs?.collectMany { catalog ->
+                        catalog.libraryAliases.collect { catalog.findLibrary(it).get().get() }
+                    }?.find { it.module.toString() == 'androidx.compose:compose-bom' }
+                    if (bom != null) {
+                        p.dependencies.add('androidTestImplementation', p.dependencies.platform(bom))
+                    }
+                    p.dependencies.add('androidTestImplementation', 'androidx.compose.ui:ui-test-junit4-android')
+                    p.dependencies.add('androidTestImplementation', 'androidx.compose.ui:ui-test-manifest')
+                }
+            }
+            p.afterEvaluate {
+                if (!p.plugins.hasPlugin('com.android.library')) {
+                    throw new GradleException("Polyflow on-device maintenance requires an Android library module")
+                }
+            }
+        }
+    }
+}
