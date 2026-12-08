@@ -129,6 +129,22 @@ def _preview(record, roots, scans, worktrees):
     return response
 
 
+def _deletion_details(roots, manifest):
+    """Report the removed files against the same directory used for cleanup."""
+    details = {}
+    for label, key in (("job", "job"), ("writebacks", "writeback")):
+        root = roots[key]
+        entries = manifest[key]
+        paths = [root / name for name in entries]
+        details[label] = {
+            "root": str(root),
+            "relative_paths": sorted(path.relative_to(root).as_posix() for path in paths),
+            "file_count": len(paths),
+            "byte_count": sum(entry[3] for entry in entries.values()),
+        }
+    return details
+
+
 def _finish(job, record, roots, scans):
     for label in ROOTS:
         for name, entry in scans[label][0].items():
@@ -252,4 +268,6 @@ def archive_copy(job, config, release, confirmed, *, versions=(), current=None, 
             view = _preview(record, roots, scans, rows)
             view["writeback_target"] = {"kind":kind, "path":str(target)}
             return view
-        return _finish(job, record, roots, scans)
+        result = _finish(job, record, roots, scans)
+        result["deleted"] = _deletion_details(roots, record["pending"])
+        return result
