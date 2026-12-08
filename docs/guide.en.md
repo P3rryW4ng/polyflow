@@ -14,6 +14,18 @@ python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sampl
 
 Open and trust the printed `console` directory in Codex. Ask “Implement the shipping countdown described in 01-配送提示.md, 02-边界验收.xlsx and 03-界面显示.pdf. Show the tests and review.” With `--require-red` a new test must fail on the baseline. Use the job ID to check usage; confirm write-back when satisfied with the result.
 
+## Look up a job by ID
+
+Open a new chat in the `console` project bound to the job and send the full job ID as the entire message. The first turn queries `polyflow.status` for the current version without looking up chat history. A patch-only delivery has no candidate commit. Sending the ID only reads status.
+
+To see the same receipt in a terminal, replace `RUN_ID` with the job ID.
+
+```sh
+python3 manage.py --state ../polyflow-state status RUN_ID
+```
+
+A clean installation restored a Python maintenance job with three versions. The new chat called `status` once. It reported all 41 targeted tests passing on V3 and 185 passes and one skip across 186 regression tests. The reviewer approved that same commit, and write-back was `not_applied`. The counts came from the original acceptance records. To look up a restored job in this historical revision format, preserve its original project binding and complete job directory. Use the original versioned console to confirm write-back.
+
 ## Resume an Android device job
 
 This workflow supports the Debug variant of a single Android library module on macOS. Start one test emulator. Have the project's JDK, Android SDK, matching Gradle distribution and offline dependencies available. Device tests use AndroidX Test and JUnit 4. Compose tests also need the project's Compose test dependencies. The Gradle script shipped with Polyflow configures the test package and runner.

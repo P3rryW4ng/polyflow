@@ -14,6 +14,18 @@ python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sampl
 
 在 Codex 中打开并信任输出的 `console` 目录，发送“请按《01-配送提示.md》《02-边界验收.xlsx》《03-界面显示.pdf》实现配送倒计时，给我看测试和评审”。`--require-red` 要求新增测试先在旧代码上失败。收到工单号后可以查用量，验收后再确认写回。[指标与排查](architecture.md#工单用量)
 
+## 按工单号接手
+
+在绑定该工单的 `console` 项目里开一个新聊天，把完整工单号作为唯一一条消息发出。首轮直接调用 `polyflow.status` 查询当前版本，无需查阅历史聊天。若工单仅交付了补丁，候选提交号显示为空。发送编号只会查询状态。
+
+在终端查看同一份回执时，将命令里的 `RUN_ID` 换成实际工单号。
+
+```sh
+python3 manage.py --state ../polyflow-state status RUN_ID
+```
+
+一次干净安装恢复了一张已有三个版本的 Python 维护单。新聊天首轮只调用一次 `status`，查到 V3 的定向测试 41 项全过、全量 186 项中 185 项通过和 1 项跳过。终审批准同一提交，写回状态为 `not_applied`。这些数字来自原工单的验收记录。恢复此类历史版本单时须保留原项目绑定和完整工单目录，正式控制台支持查询，写回仍由原版本控制台确认。
+
 ## 接手并续修 Android 设备工单
 
 这条流程支持 macOS 上单个 Android library 模块的 Debug 变体。先启动一台测试模拟器，准备工程所需的 JDK、Android SDK、与 Wrapper 匹配的 Gradle 发行版和离线依赖。设备测试使用 AndroidX Test 和 JUnit 4，Compose 测试还需要项目对应的 Compose 测试依赖。随 Polyflow 安装的 Gradle 脚本会配置测试包和 runner。

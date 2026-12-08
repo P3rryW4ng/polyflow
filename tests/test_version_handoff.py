@@ -54,7 +54,7 @@ class VersionHandoffTest(unittest.TestCase):
         patch_digest = sha((out/"change.patch").read_bytes())
         counts = {"status": "passed", "executed": 3, "errors": 0, "failures": 0, "skipped": 1,
                   "tested_commit": commit}
-        evidence = {"change_id": "revision", "candidate_commit": commit, "tests": [], "patch_sha256": patch_digest,
+        evidence = {"change_id": "revision", "gate": True, "candidate_commit": commit, "tests": [], "patch_sha256": patch_digest,
                     "baseline": {}, "candidate": counts, "targeted": {**counts, "executed": 1, "skipped": 0}}
         evidence_id = sha(canonical(evidence))
         review = {"approved": True, "standards_met": True, "evidence_id": evidence_id,
@@ -62,7 +62,8 @@ class VersionHandoffTest(unittest.TestCase):
         for name, document in {"evidence": evidence, "review": review, "sources": [], "project": {},
                                "contract": {"bindings": [], "summary": "increment", "acceptance": []}}.items():
             save(out/(name+".json"), document)
-        report = {"status": "passed", "version": 3, "workspace_id": self.workspace_id, "base_commit": "0"*40,
+        report = {"status": "passed", "profile": "polyflow-native-unittest", "evidence_passed": True,
+                  "review_passed": True, "version": 3, "workspace_id": self.workspace_id, "base_commit": "0"*40,
                   "candidate_commit": commit, "evidence_id": evidence_id, "change_id": "revision",
                   "patch_sha256": patch_digest, "artifact_sha256": {p.name: sha(p.read_bytes()) for p in out.iterdir()}}
         save(out/"report.json", report)
