@@ -17,7 +17,7 @@ PROJECT = MACOS.parent
 KIT_FILES = """
 AGENTS.md standards.md sample-policy.json
 manage.py server.py common.py workflow.py coordinator_strategy.py review_context.py subtask_flow.py dual_subtasks.py dual_recovery.py workspace.py rooms.py providers.py
-provider_claude.py provider_codex.py provider_common.py apply_change.py archive_job.py managed_worktrees.py job_usage.py
+provider_claude.py provider_codex.py provider_common.py apply_change.py writeback_target.py archive_job.py managed_worktrees.py job_usage.py
 project.py policy.py semantics.py intake.py extensions.py go_symbols.go
 android_bridge.py android_maintenance.py adapters/go_standard.py
 adapters/android/android_discovery.py adapters/android/android_engine.py adapters/android/android_context.py

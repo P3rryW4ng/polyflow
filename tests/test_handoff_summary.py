@@ -40,7 +40,8 @@ class HandoffSummaryTest(unittest.TestCase):
 
     def test_summary_precedes_detail_and_reports_each_tested_commit(self):
         self.publish()
-        response = _live_status(self.job, {}, {"config":{}})
+        config = {"workspace": str(self.job.parent/"project")}
+        response = _live_status(self.job, config, {"config":config})
         self.assertLess(list(response).index("verification"), list(response).index("result"))
         summary = response["verification"]
         self.assertEqual(summary["review"], {"approved":True, "commit":self.commit})
@@ -64,7 +65,8 @@ class HandoffSummaryTest(unittest.TestCase):
         self.evidence["base_commit"] = self.commit
         del self.evidence["targeted"], self.evidence["candidate"]["tested_commit"]
         self.publish()
-        response = _live_status(self.job, {}, {"config":{}})
+        config = {"workspace": str(self.job.parent/"project")}
+        response = _live_status(self.job, config, {"config":config})
         self.assertIsNone(response["candidate_commit"])
         self.assertIsNone(response["verification"]["review"]["commit"])
         self.assertIsNone(response["verification"]["tests"]["candidate"]["tested_commit"])
@@ -76,6 +78,12 @@ class HandoffSummaryTest(unittest.TestCase):
             return handoff_fields(self.out,self.report)["writeback"]
         self.assertEqual(state(), "started_without_completion")
         save(self.out/"applied.json", {"patch_sha256":digest})
+        self.assertEqual(state(), "applied")
+        self.report["evidence_id"] = "a"*64
+        save(self.out/"applied.json", {"patch_sha256":digest,"candidate_commit":self.commit,"evidence_id":"b"*64})
+        self.assertEqual(state(), "unverified_receipt")
+        save(self.out/"applied.json", {"patch_sha256":digest,"candidate_commit":self.commit,
+                                      "evidence_id":self.report["evidence_id"]})
         self.assertEqual(state(), "applied")
         save(self.out/"applied.json", {"patch_sha256":"other"})
         self.assertEqual(state(), "unverified_receipt")

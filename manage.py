@@ -15,6 +15,7 @@ import server
 HERE=Path(__file__).resolve().parent
 # Only update unmodified factory instructions in an existing console.
 LEGACY_INSTRUCTIONS_SHA256={
+    "d3df44f3586247d719049d7e79e2f53a10698bee5f6548680b41f56913f47324",
     "f678ad4d1a6c964bf5e64136de8dc0c78146e16a2619673b1120615f47b248e3",
     "fb92d269cf6a2571cad5482d5de44a4c6575f660f611868e876a9715a38fbde4",
     "168bb5fc318ac1a145ecdecdeda118744534ebefd3ba15a151668db40adbbd6d",
@@ -32,7 +33,8 @@ def _existing(path, *, directory):
     return path
 
 
-def init(workspace=None,input_root=None,standards=None,policy=None,require_red=False,adapters=None,private_root=None):
+def init(workspace=None,input_root=None,standards=None,policy=None,require_red=False,adapters=None,private_root=None,
+         writeback_copy=None):
     state=server.state_dir()
     repo=_existing(workspace or HERE/"sample-project",directory=True)
     inputs=_existing(input_root or (repo if workspace is not None else HERE/"sample-inputs"),directory=True)
@@ -73,12 +75,22 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
     if any(repo.is_relative_to(p) or inputs.is_relative_to(p) for p in (project,state/"jobs",state/"worktrees")):
         raise ValueError("业务源码、需求资料和控制台/作业目录须独立。")
     config=state/"config.json"
+    target = None
+    if writeback_copy is not None:
+        from writeback_target import copy_binding
+        target = copy_binding(writeback_copy, state, conf)
     with server.assignment_lock():
         if config.exists():
             current=server.load_config()
             if server.binding(current)!=conf:
                 raise ValueError("该状态目录已绑定另一份配置，请为不同项目使用独立的 --state 目录。")
+            if target is not None and current.get("writeback_copy") != target:
+                if project.exists() or "writeback_copy" in current:
+                    raise ValueError("该控制台已登记写回目标。请为其他目标初始化独立的状态副本。")
+                server.save_json(config, {**current, "writeback_copy": target})
         else:
+            if target is not None:
+                conf["writeback_copy"] = target
             conf["roles"]=server.default_roles(server.list_models())
             conf["coordinator_strategy"]=server.DEFAULT_STRATEGY
             server.save_json(config,conf)
@@ -138,7 +150,7 @@ def main():
         p.add_argument("--state",type=Path,default=argparse.SUPPRESS)
         return p
     p=cmd("init")
-    for k in ("workspace","input-root","standards","policy","private-root"):
+    for k in ("workspace","input-root","standards","policy","private-root","writeback-copy"):
         p.add_argument("--"+k,type=Path)
     p.add_argument("--require-red",action="store_true")
     p.add_argument("--adapter",type=Path,action="append",default=[],
@@ -178,6 +190,10 @@ def main():
     p=cmd("apply")
     p.add_argument("run_id")
     p.add_argument("--confirmed",action="store_true")
+    for k in ("candidate-commit", "evidence-id", "review-commit"):
+        p.add_argument("--"+k)
+    p=cmd("preview-change")
+    p.add_argument("run_id")
     p=cmd("worktree")
     p.add_argument("run_id")
     p.add_argument("--key",required=True,help="本单内的工作树用途，例如 favorites-list")
@@ -190,7 +206,8 @@ def main():
         os.environ["POLYFLOW_STATE"]=str(args.state.expanduser().resolve())
     try:
         if args.action=="init":
-            result=init(args.workspace,args.input_root,args.standards,args.policy,args.require_red,args.adapter,args.private_root)
+            result=init(args.workspace,args.input_root,args.standards,args.policy,args.require_red,args.adapter,
+                        args.private_root,args.writeback_copy)
         elif args.action=="models":
             result=server.list_models()
         elif args.action=="roles":
@@ -218,8 +235,10 @@ def main():
             result=server.get_usage(args.run_id)
         elif args.action=="answer":
             result=server.answer_job(args.run_id,args.question_id,args.answer)
+        elif args.action=="preview-change":
+            result=server.preview_change(args.run_id)
         elif args.action=="apply":
-            result=server.apply_change(args.run_id,args.confirmed)
+            result=server.apply_change(args.run_id,args.confirmed,args.candidate_commit,args.evidence_id,args.review_commit)
         elif args.action=="worktree":
             result=server.create_worktree(args.run_id,args.key)
         elif args.action=="archive":

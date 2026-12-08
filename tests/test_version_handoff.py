@@ -46,7 +46,7 @@ class VersionHandoffTest(unittest.TestCase):
         self.assertNotIn("delivery", status)
         self.assertEqual(server.get_usage(self.run_id)["version"], 3)
 
-    def test_accepted_revision_uses_its_own_report_and_artifacts(self):
+    def publish_current_revision(self):
         commit = "3"*40
         out = self.latest/"artifacts"
         out.mkdir()
@@ -69,13 +69,17 @@ class VersionHandoffTest(unittest.TestCase):
         save(out/"report.json", report)
         save(self.latest/"status.json", {"state": "finished", "phase": "complete",
                                         "candidate_commit": commit, "result": report})
+        return commit, counts, report
+
+    def test_accepted_revision_uses_its_own_report_and_artifacts(self):
+        commit, counts, report = self.publish_current_revision()
         result = server.status(self.run_id)
         self.assertEqual(result["version"], 3)
         self.assertEqual(result["candidate_commit"], commit)
         self.assertEqual(result["verification"]["tests"]["candidate"], counts)
         self.assertEqual(result["verification"]["review"], {"approved": True, "commit": commit})
         self.assertEqual(result["writeback"], "not_applied")
-        save(out/"report.json", {**report, "version": 2})
+        save(self.latest/"artifacts/report.json", {**report, "version": 2})
         with self.assertRaisesRegex(ValueError, "候选提交"):
             server.status(self.run_id)
 
@@ -90,10 +94,48 @@ class VersionHandoffTest(unittest.TestCase):
 
     def test_old_apply_and_archive_never_use_the_previous_delivery(self):
         with patch("apply_change.apply_job") as apply, patch("archive_job.archive") as archive:
-            with self.assertRaisesRegex(ValueError, "版本工单"):
+            with self.assertRaisesRegex(ValueError, "当前版本"):
                 server.apply_change(self.run_id, True)
             for confirm in (False, True):
                 with self.assertRaisesRegex(ValueError, "版本工单"):
                     server.archive_job(self.run_id, "1"*40, confirmed=confirm)
             apply.assert_not_called()
             archive.assert_not_called()
+
+    def test_preview_and_confirmation_use_only_the_latest_approval(self):
+        commit, _, report = self.publish_current_revision()
+        binding = {"candidate_commit": commit, "evidence_id": report["evidence_id"], "review_commit": commit}
+        stale = {key: self.registration["parent_evidence_id" if key=="evidence_id" else "parent_commit"]
+                 for key in binding}
+        with patch("apply_change.apply_job", return_value={"status":"preview","files":["app.py"]}) as engine:
+            preview = server.preview_change(self.run_id)
+            self.assertEqual({key:preview[key] for key in binding}, binding)
+            self.assertEqual(preview["files"], ["app.py"])
+            self.assertEqual(preview["writeback_target"], {"kind":"workspace","path":self.config["workspace"]})
+            engine.assert_called_once_with(self.config,self.latest/"artifacts",preview=True)
+            engine.reset_mock()
+            for wrong in ({}, stale, *({**binding, key:stale[key]} for key in binding)):
+                with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "当前 V3"):
+                    server.apply_change(self.run_id, True, **wrong)
+            with self.assertRaisesRegex(ValueError, "明确确认"):
+                server.apply_change(self.run_id, False, **binding)
+            engine.assert_not_called()
+            engine.return_value = {"status":"applied","files":["app.py"]}
+            result = server.apply_change(self.run_id, True, **binding)
+            engine.assert_called_once_with(self.config, self.latest/"artifacts")
+            self.assertEqual(result["status"], "applied")
+
+    def test_copy_status_and_confirmation_use_separate_receipts(self):
+        commit, _, report = self.publish_current_revision()
+        copy = self.job.parent.parent / "copy"
+        receipts = self.job.parent.parent / "copy-receipts"
+        original = self.latest / "artifacts"
+        save(original/"applied.json", {"patch_sha256":report["patch_sha256"]})
+        with patch("writeback_target.resolve_target", return_value=(copy, receipts, "copy")):
+            self.assertEqual(server.status(self.run_id)["writeback"], "not_applied")
+            with patch("apply_change.apply_job", return_value={"status":"applied"}) as engine:
+                result = server.apply_change(self.run_id, True, commit, report["evidence_id"], commit)
+                engine.assert_called_once_with(self.config, original, target_workspace=copy, receipts=receipts)
+            self.assertEqual(result["writeback_target"], {"kind":"copy","path":str(copy)})
+            save(receipts/"applied.json", {"patch_sha256":report["patch_sha256"]})
+            self.assertEqual(server.status(self.run_id)["writeback"], "applied")

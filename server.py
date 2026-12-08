@@ -62,8 +62,10 @@ TOOLS = [
     tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
     tool("answer_job","用用户的答复原话继续同一张等待澄清的双子任务工单。question_id 来自该单当前状态。",
          dict(RID,question_id=STR,answer={"type":"string","minLength":1,"maxLength":12000}),["run_id","question_id","answer"]),
-    tool("apply_change","用户明确确认写回指定作业后调用；只接受已验收通过的版本。",
-         dict(RID,confirmed={"type":"boolean","const":True}),["run_id","confirmed"]),
+    tool("preview_change","预览已验收补丁对已登记目标的实际文件改动，返回确认所需的候选、测试证据和批准提交。",RID,["run_id"],True),
+    tool("apply_change","明确确认后写回到预览的目标。版本单须传回预览中的候选提交、测试证据号和终审提交。",
+         dict(RID,confirmed={"type":"boolean","const":True},candidate_commit=STR,evidence_id=STR,review_commit=STR),
+         ["run_id","confirmed"]),
     tool("create_worktree","需要临时 Git 工作树时，为指定作业创建并登记；同一用途重试沿用 key。返回独立的工作树路径。",
          dict(RID,key={"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"}),["run_id","key"]),
     tool("archive_job","发布后按 Git 提交或标签预览本单文件和登记的工作树，展示各工作树清理或保留的原因。用户确认后传预览的完整提交号和 confirmed=true。有受保护工作树时可稍后用同一提交号继续。",
@@ -379,6 +381,11 @@ def delivery_summary(folder,report):
     commit = evidence.get("candidate_commit")
     if report.get("candidate_commit") is not None and commit != report["candidate_commit"]:
         raise ValueError("候选提交与公开测试证据不一致。")
+    if report.get("profile") == "polyflow-native-unittest":
+        if (evidence.get("gate") is not True or report.get("evidence_passed") is not True
+                or report.get("review_passed") is not True or evidence["candidate"].get("status") != "passed"
+                or ("targeted" in evidence and evidence["targeted"].get("status") != "passed")):
+            raise ValueError("当前候选的测试或终审尚未通过。")
     if commit is not None:
         if review.get("commit") != commit or any(
             evidence[phase].get("tested_commit") != commit for phase in ("candidate","targeted") if phase in evidence
@@ -409,6 +416,9 @@ def handoff_fields(folder, report, delivery=None):
                 receipt = None
             digest = report.get("patch_sha256")
             matches = digest and isinstance(receipt, dict) and receipt.get("patch_sha256") == digest
+            if matches and ("candidate_commit" in receipt or "evidence_id" in receipt):
+                matches = all(report.get(key) and receipt.get(key)==report[key]
+                              for key in ("candidate_commit","evidence_id"))
             writeback = state if matches else "unverified_receipt"
             break
     if delivery is None:
@@ -427,6 +437,13 @@ def handoff_fields(folder, report, delivery=None):
     review = {k:delivery["review"].get(k) for k in ("approved","commit")}
     return {"candidate_commit":delivery.get("candidate_commit"), "verification":{"tests":tests, "review":review},
             "writeback":writeback}
+
+
+def _writeback_handoff(job, config, version, report, delivery):
+    from writeback_target import resolve_target
+    target, receipts, kind = resolve_target(state_dir(), config, job, version)
+    return {"writeback_target": {"kind": kind, "path": str(target)},
+            **handoff_fields(receipts, report, delivery)}
 
 
 def _live_status(job, config, request=None, *, usage_only=False):
@@ -462,7 +479,7 @@ def _live_status(job, config, request=None, *, usage_only=False):
     delivery=None
     if report.get("status")=="passed" and report.get("artifact_sha256"):
         delivery=delivery_summary(folder,report)
-    response={"run_id":job.name, "state":res["state"], **handoff_fields(folder,report,delivery), **res,
+    response={"run_id":job.name, "state":res["state"], **_writeback_handoff(job,config,1,report,delivery), **res,
               "usage":usage, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(folder), "status_file":str(job/"status.json")}
     if "android_maintenance" in request:
@@ -504,7 +521,7 @@ def _revision_numbers(job):
 
 
 def _current_status(job, config, *, usage_only=False):
-    """Called under the job lock. A historical revision is a read-only handoff."""
+    """Select the current revision under the job lock and verify its public delivery."""
     from archive_job import _json as read_record
     from common import sha
     versions = _revision_numbers(job)
@@ -543,7 +560,7 @@ def _current_status(job, config, *, usage_only=False):
                 or not report.get("candidate_commit") or item.get("candidate_commit") != report["candidate_commit"]):
             raise ValueError("工单版本、候选提交与交付记录不一致。")
         delivery = delivery_summary(artifacts, report)
-    response = {**header, **handoff_fields(artifacts, report, delivery), "phase": item.get("phase"),
+    response = {**header, **_writeback_handoff(job, config, versions[-1], report, delivery), "phase": item.get("phase"),
                 "request": registration, "result": report, "usage": job_usage.summary(item)}
     if delivery is not None:
         response["delivery"] = delivery
@@ -630,24 +647,54 @@ def work(run_id):
     save_json(path,{**final,"run_id":run_id})
 
 
-def apply_change(run_id,confirmed):
-    if confirmed is not True:
-        raise ValueError("此工具需要用户明确确认写回该版本。")
+def _change(run_id, *, preview, approval=None):
     from archive_job import archive_index, job_lock
     from apply_change import apply_job
+    from writeback_target import resolve_target
     job=job_dir(run_id)
-    config=load_config()
     with job_lock(job):
+        config=load_config()
         if archive_index(job,config) is not None:
             raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
-        if _revision_numbers(job):
-            raise ValueError("历史版本工单在此控制台仅支持查询，请使用原版本控制台确认写回。")
-        record=_live_status(job,config)
-        if record.get("result",{}).get("status") in {"subtasks_passed", "dual_subtasks_passed"}:
+        record=_current_status(job,config)
+        report=record.get("result",{})
+        if report.get("status") in {"subtasks_passed", "dual_subtasks_passed"}:
             raise ValueError("子任务已经提交到本地功能分支，请按整体回归通过的完整提交号进行合并。")
-        if record["state"]!="finished" or record.get("result",{}).get("status")!="passed":
-            raise ValueError("只有已通过验收的任务可以写回。")
-        return apply_job(read_json(job/"request.json")["config"],job/"artifacts")
+        if record["state"]!="finished" or report.get("status")!="passed":
+            raise ValueError("只有当前版本已通过验收的工单可以预览或写回。")
+
+        version=record.get("version",1)
+        authorization={
+            "candidate_commit":record.get("candidate_commit"),
+            "evidence_id":report.get("evidence_id"),
+            "review_commit":record.get("verification",{}).get("review",{}).get("commit"),
+        }
+        if version>1 and not all(authorization.values()):
+            raise ValueError("当前版本缺少已核验的候选提交、测试证据或终审提交。")
+        if not preview and (version>1 or any(value is not None for value in approval.values())):
+            mismatched=[key for key,value in authorization.items() if not value or approval[key]!=value]
+            if mismatched:
+                raise ValueError(f"批准与当前 V{version} 的交付不一致，请核对预览中的 " + ", ".join(mismatched))
+
+        folder=job if version==1 else job/f"revision-v{version}"
+        target, receipts, kind=resolve_target(state_dir(),config,job,version)
+        options={"preview":True} if preview else {}
+        if kind=="copy":
+            options.update(target_workspace=target,receipts=receipts)
+        result=apply_job(config,folder/"artifacts",**options)
+        return {**result,"run_id":run_id,"version":version,**authorization,
+                "writeback_target":{"kind":kind,"path":str(target)}}
+
+
+def preview_change(run_id):
+    return _change(run_id,preview=True)
+
+
+def apply_change(run_id,confirmed,candidate_commit=None,evidence_id=None,review_commit=None):
+    if confirmed is not True:
+        raise ValueError("此工具需要用户明确确认写回该版本。")
+    return _change(run_id,preview=False,approval={"candidate_commit":candidate_commit,
+                   "evidence_id":evidence_id,"review_commit":review_commit})
 
 
 def archive_job(run_id,revision,confirmed=False):
@@ -678,7 +725,7 @@ def create_worktree(run_id,key):
 
 
 HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,get_coordinator_strategy,
-                                     set_coordinator_strategy,start_job,status,get_usage,answer_job,resume_android_repair,apply_change,create_worktree,archive_job)}
+                                     set_coordinator_strategy,start_job,status,get_usage,answer_job,resume_android_repair,preview_change,apply_change,create_worktree,archive_job)}
 
 
 def dispatch(message):

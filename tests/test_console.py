@@ -33,7 +33,7 @@ class TestConsole(unittest.TestCase):
         self.workspace.mkdir()
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
-        for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py",
+        for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py","writeback_target.py",
                   "coordinator_strategy.py","job_usage.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
@@ -77,7 +77,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
                          {"list_models","get_roles","set_roles","inspect_project","start_job","status","get_usage",
-                          "get_coordinator_strategy","set_coordinator_strategy","answer_job","apply_change","archive_job","create_worktree","resume_android_repair"})
+                          "get_coordinator_strategy","set_coordinator_strategy","answer_job","preview_change","apply_change","archive_job","create_worktree","resume_android_repair"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
         before=self.tool("get_roles")["roles"]
