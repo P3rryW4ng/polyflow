@@ -8,13 +8,17 @@ Describe a feature in one Codex chat. Polyflow is a local Python scheduler that 
 
 Use macOS, Python 3.11+, Git, the Codex desktop app and a signed-in Codex CLI. The bundled Python example runs from source without pip packages. Register each project once, with a state directory outside the source and shared requirements directories.
 
+If the Polyflow Skill is installed, send `$polyflow on` in an ordinary chat and approve installation when Codex asks. Submit requests and check the job from that chat. [First use with the Skill and release packages](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
+
+You can also generate a project console from source.
+
 ```sh
 git clone https://github.com/P3rryW4ng/polyflow.git
 cd polyflow
 python3 manage.py init --workspace "/absolute/path/to/your/project" --state ../polyflow-state
 ```
 
-In Codex, open and trust the **console** directory printed by the command. Start jobs there or open a new chat in that project to take one over.
+In Codex, open and trust the **console** directory printed by the command. Send `$polyflow on` in that chat before submitting development requests. To look up an existing job, send its ID in any chat in the same console.
 
 | Ask in the chat | What you get |
 | --- | --- |

@@ -50,6 +50,17 @@ def initial():
     return {"started_ns": monotonic_ns(), "calls": []}
 
 
+def active_roles(record):
+    """Return roles with an outstanding call in this execution snapshot."""
+    if record["state"] != "running":
+        return []
+    meter = record.get("_meter")
+    if not isinstance(meter, dict) or not isinstance(meter.get("calls"), list):
+        return None
+    active = {row["role"] for row in meter["calls"] if row["status"] == "running"}
+    return [role for role in ROLES if role in active]
+
+
 def _tokens(value):
     if not isinstance(value, dict):
         return None
@@ -92,11 +103,11 @@ class JobMeter:
     def begin(self, role, rework, *, scope=None):
         with self._lock:
             row = {"role": role, "step": self.step, "rework": rework, "status": "running",
-                   "started_ns": monotonic_ns(), "elapsed_ms": None, "usage": None}
+                   "started_ns": monotonic_ns(), "started_at": utc_now(), "elapsed_ms": None, "usage": None}
             if scope is not None:
                 instance = f"{scope}:{role}"
                 attempt = 1 + sum(call.get("instance") == instance for call in self.raw["calls"])
-                row.update(task=scope, instance=instance, attempt=attempt, started_at=utc_now())
+                row.update(task=scope, instance=instance, attempt=attempt)
             self.raw["calls"].append(row)
             self.publish()
             return row
@@ -104,9 +115,7 @@ class JobMeter:
     def end(self, row, usage, status):
         with self._lock:
             row.update(status=status, elapsed_ms=(monotonic_ns() - row["started_ns"]) // 1_000_000,
-                       usage=_tokens(usage))
-            if "instance" in row:
-                row["ended_at"] = utc_now()
+                       usage=_tokens(usage), ended_at=utc_now())
             self.publish()
 
     def record_contract(self, trace):

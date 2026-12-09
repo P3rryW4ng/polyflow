@@ -2,6 +2,14 @@
 
 [Quick start](../README.en.md) · [中文](guide.md)
 
+## Enable Polyflow in an ordinary Codex chat
+
+Install the entire [Polyflow Skill](../skills/polyflow/SKILL.md) directory. Send `$polyflow on` in an ordinary Codex chat. On first use, the Skill shows the release source, version, install path and project. After you approve Codex's command prompt, the Skill checks the version, host chat ID and project returned by the installed runtime. The default project is an independent copy of the bundled sample. To use a project you have permission to access, tell the Skill its absolute path before enabling.
+
+Send the development request in the same chat. Polyflow returns the job ID. Use `$polyflow status` to see its delivery summary and active roles. Running `$polyflow on` again checks the release manifest. The installed runtime is reused if the version matches. An approved update is activated after validation, and a failed update leaves the previous version available.
+
+The default release source is [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases) and the default installation root is `~/.local/share/polyflow`. Maintainers can run `python3 build_release.py VERSION OUTPUT_DIR` and attach both files to the corresponding `vVERSION` release. To test unpublished code, set `POLYFLOW_RELEASE_DIR` to a trusted local release directory and `POLYFLOW_SKILL_HOME` to an isolated installation root. A local package test verifies that release artifact.
+
 ## Try the bundled project
 
 Run these commands from the Polyflow clone with a fresh demo directory. The Python sample uses the standard library. Its PDF attachment needs Poppler's `pdfinfo` and `pdftotext`, available with `brew install poppler`.
@@ -12,7 +20,7 @@ python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sampl
   --standards ./standards.md --policy ./sample-policy.json --require-red --state ../polyflow-demo/state
 ```
 
-Open and trust the printed `console` directory in Codex. Ask “Implement the shipping countdown described in 01-配送提示.md, 02-边界验收.xlsx and 03-界面显示.pdf. Show the tests and review.” With `--require-red` a new test must fail on the baseline. Use the job ID to check usage; confirm write-back when satisfied with the result.
+Open and trust the printed `console` directory in Codex. Send `$polyflow on` to enable dispatch in this chat, then ask “Implement the shipping countdown described in 01-配送提示.md, 02-边界验收.xlsx and 03-界面显示.pdf. Show the tests and review.” With `--require-red` a new test must fail on the baseline. Use `$polyflow status` to see the job bound to this chat. Send `$polyflow off` to disable automatic dispatch. Jobs already started keep running and remain queryable. Confirm write-back after accepting the result.
 
 ## Look up a job by ID
 

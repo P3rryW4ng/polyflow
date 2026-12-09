@@ -8,13 +8,17 @@
 
 需要 macOS、Python 3.11+、Git、Codex 桌面应用和已登录的 Codex CLI。直接从源码运行，内置 Python 示例无需安装 pip 包。每个项目登记一次，状态目录放在源码和需求资料目录之外。
 
+如果已安装 Polyflow Skill，在普通聊天发送 `$polyflow on`，按 Codex 的提示批准安装。成功后可在原聊天提需求和查询工单。[Skill 首次使用和发行包](docs/guide.md#从普通-codex-聊天开启)
+
+也可以从源码生成项目控制台。
+
 ```sh
 git clone https://github.com/P3rryW4ng/polyflow.git
 cd polyflow
 python3 manage.py init --workspace "/绝对路径/你的项目" --state ../polyflow-state
 ```
 
-在 Codex 中打开并信任命令输出的 **console** 目录。在这个项目里派单，也可以换一个聊天接手。
+在 Codex 中打开并信任命令输出的 **console** 目录。发送 `$polyflow on` 开启当前聊天，再提开发需求。也可以换一个聊天，直接用工单号查询。
 
 | 你可以这样说 | 你会看到什么 |
 | --- | --- |

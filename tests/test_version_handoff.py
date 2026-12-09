@@ -83,6 +83,29 @@ class VersionHandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "候选提交"):
             server.status(self.run_id)
 
+    def test_old_review_is_visible_but_cannot_authorize_current_revision(self):
+        commit, _, report = self.publish_current_revision()
+        out = self.latest / "artifacts"
+        review = server.read_json(out / "review.json")
+        old_commit = self.registration["parent_commit"]
+        save(out / "review.json", {**review, "commit": old_commit})
+        report["artifact_sha256"]["review.json"] = sha((out / "review.json").read_bytes())
+        save(out / "report.json", report)
+        current = server.read_json(self.latest / "status.json")
+        save(self.latest / "status.json", {**current, "result": report})
+
+        status = server.status(self.run_id)
+        handoff = status["handoff"]
+        self.assertEqual((handoff["phase"], handoff["candidate_commit"], handoff["review_commit"]),
+                         ("needs_revalidation", commit, old_commit))
+        self.assertNotIn("delivery", status)
+        with patch("apply_change.apply_job") as engine:
+            with self.assertRaisesRegex(ValueError, "当前候选待重新验收"):
+                server.preview_change(self.run_id)
+            with self.assertRaisesRegex(ValueError, "当前候选待重新验收"):
+                server.apply_change(self.run_id, True)
+            engine.assert_not_called()
+
     def test_conflicting_registration_or_project_rejects_the_query(self):
         save(self.latest/"request.json", {**self.registration, "parent_commit": "1"*40})
         with self.assertRaisesRegex(ValueError, "上一版本"):

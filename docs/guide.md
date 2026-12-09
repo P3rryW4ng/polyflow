@@ -2,6 +2,14 @@
 
 [返回快速入门](../README.md) · [English](guide.en.md)
 
+## 从普通 Codex 聊天开启
+
+把 [Polyflow Skill](../skills/polyflow/SKILL.md) 所在的整个 `polyflow` 目录安装到 Codex 的技能目录。打开普通聊天，发送 `$polyflow on`。首次使用会显示发行包来源、版本、安装位置和将绑定的项目。通过 Codex 的命令审批后，Skill 核对运行时返回的版本、聊天 ID 和项目。默认绑定发行包内置样例的一份独立副本。要使用已经获准访问的项目，请在开启前告诉 Skill 它的绝对路径。
+
+开启后，在原聊天直接提开发需求。Polyflow 返回工单号，`$polyflow status` 显示同一工单的交付摘要和在岗角色。再次发送 `$polyflow on` 会检查发行清单。同版复用已装运行时，新版经批准及验证后才成为当前版本。更新失败时保留先前版本。
+
+运行时来自 [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases)，默认安装到 `~/.local/share/polyflow`。维护者可用 `python3 build_release.py 版本 输出目录` 生成清单和 ZIP。公开版本需要把两个文件一起附到对应的 `v版本` Release。验证待审代码时可设置 `POLYFLOW_RELEASE_DIR` 指向可信的本地发行目录，设置 `POLYFLOW_SKILL_HOME` 使用独立安装目录。本地包实测只验证该发行包。
+
 ## 用自带项目试跑
 
 在 Polyflow 根目录运行以下命令，选择一个全新的示例目录。这个 Python 示例只使用标准库。PDF 附件需要 Poppler 的 `pdfinfo` 和 `pdftotext`，可以用 `brew install poppler` 安装。
@@ -12,7 +20,7 @@ python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sampl
   --standards ./standards.md --policy ./sample-policy.json --require-red --state ../polyflow-demo/state
 ```
 
-在 Codex 中打开并信任输出的 `console` 目录，发送“请按《01-配送提示.md》《02-边界验收.xlsx》《03-界面显示.pdf》实现配送倒计时，给我看测试和评审”。`--require-red` 要求新增测试先在旧代码上失败。收到工单号后可以查用量，验收后再确认写回。[指标与排查](architecture.md#工单用量)
+在 Codex 中打开并信任输出的 `console` 目录。先发 `$polyflow on` 开启当前聊天，再发送“请按《01-配送提示.md》《02-边界验收.xlsx》《03-界面显示.pdf》实现配送倒计时，给我看测试和评审”。`--require-red` 要求新增测试先在旧代码上失败。用 `$polyflow status` 查看当前聊天绑定的工单。`$polyflow off` 关闭自动派单，已派发的工单继续运行，仍可查询。验收后再确认写回。[指标与排查](architecture.md#工单用量)
 
 ## 按工单号接手
 

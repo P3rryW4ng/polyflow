@@ -10,9 +10,17 @@ import sys
 import tempfile
 import tomllib
 
+HERE=Path(__file__).resolve().parent
+if __name__ == "__main__":
+    sys.path.insert(0, str(HERE))
 import server
 
-HERE=Path(__file__).resolve().parent
+
+def runtime_version():
+    marker = HERE / "VERSION"
+    return marker.read_text(encoding="utf-8").strip() if marker.is_file() else "dev"
+
+
 # Only update unmodified factory instructions in an existing console.
 LEGACY_INSTRUCTIONS_SHA256={
     "d3df44f3586247d719049d7e79e2f53a10698bee5f6548680b41f56913f47324",
@@ -24,6 +32,7 @@ LEGACY_INSTRUCTIONS_SHA256={
     "e584ec6997033eda0b6fad400122e6b447aa8eeb89017bb86db7df42a386d70c",
     "a424e2c0e4ac60ec92ebadd255edd676ecb5ac902a247929747c16de1c1d491e",
     "8808765086ea9f612bdca093aa9e33e870c810b9f42b914109e19f711b3cfe7e",
+    "668269ac73259b18471b4556cdbabee9bebfa8c0540f19c1bf5fa3902c899ddb",
 }
 
 
@@ -35,7 +44,7 @@ def _existing(path, *, directory):
 
 
 def init(workspace=None,input_root=None,standards=None,policy=None,require_red=False,adapters=None,private_root=None,
-         writeback_copy=None):
+         writeback_copy=None, *, headless=False):
     state=server.state_dir()
     repo=_existing(workspace or HERE/"sample-project",directory=True)
     inputs=_existing(input_root or (repo if workspace is not None else HERE/"sample-inputs"),directory=True)
@@ -95,6 +104,8 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
             conf["roles"]=server.default_roles(server.list_models())
             conf["coordinator_strategy"]=server.DEFAULT_STRATEGY
             server.save_json(config,conf)
+        if headless:
+            return {"workspace": str(repo), "state": str(state), "roles": server.load_config()["roles"]}
         project.mkdir(mode=0o700,parents=True,exist_ok=True)
         if not (project/".git").exists():
             env={k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
@@ -144,6 +155,7 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version",action="version",version=runtime_version())
     parser.add_argument("--state",type=Path,help="本项目的独立状态目录")
     subs=parser.add_subparsers(dest="action",required=True)
     def cmd(name,aliases=()):
@@ -154,6 +166,7 @@ def main():
     for k in ("workspace","input-root","standards","policy","private-root","writeback-copy"):
         p.add_argument("--"+k,type=Path)
     p.add_argument("--require-red",action="store_true")
+    p.add_argument("--headless",action="store_true",help="只登记项目，供普通 Codex 聊天中的 Skill 使用。")
     p.add_argument("--adapter",type=Path,action="append",default=[],
                    help="登记操作者审核过的 Python 适配器绝对路径，可多次提供")
     cmd("models")
@@ -175,6 +188,10 @@ def main():
     p.add_argument("--android-module", help="Android 维护模块，例如 :feature:home")
     p.add_argument("--android-source", action="append", help="受控维护的生产文件相对路径，可重复")
     p.add_argument("--android-context", action="append", help="供岗位只读的相关源码路径，可重复")
+    p=cmd("chat")
+    p.add_argument("operation",choices=("on","off","status","start"))
+    p.add_argument("--title")
+    p.add_argument("--request-id")
     p=cmd("resume-android")
     p.add_argument("run_id")
     p.add_argument("--retry-of", type=int)
@@ -210,7 +227,7 @@ def main():
     try:
         if args.action=="init":
             result=init(args.workspace,args.input_root,args.standards,args.policy,args.require_red,args.adapter,
-                        args.private_root,args.writeback_copy)
+                        args.private_root,args.writeback_copy,headless=args.headless)
         elif args.action=="models":
             result=server.list_models()
         elif args.action=="roles":
@@ -232,6 +249,21 @@ def main():
             result=server.start_job(args.title,args.file,args.request_id,args.subtask,args.subtask_concurrency,scope)
         elif args.action=="resume-android":
             result=server.resume_android_repair(args.run_id,args.retry_of)
+        elif args.action=="chat":
+            from chat_session import chat_id, control, dispatch_job
+            identity=chat_id(os.environ.get("CODEX_THREAD_ID"))
+            config=server.load_config()
+            state=server.state_dir()
+            if args.operation=="start":
+                if not args.request_id:
+                    raise ValueError("派单需要当前回合的 request_id。")
+                result=dispatch_job(state,identity,None,{"title":args.title,
+                    "request_id":f"codex-cli:{identity}:{chat_id(args.request_id)}"},server.start_job)
+            else:
+                if args.title is not None or args.request_id is not None:
+                    raise ValueError("只有派单支持 title 和 request_id。")
+                result=control(f"chat_{args.operation}",state,identity,server.status)
+            result={**result,"chat_id":identity,"workspace":config["workspace"],"version":runtime_version()}
         elif args.action=="status":
             result=server.status(args.run_id,args.wait,args.step)
         elif args.action=="usage":

@@ -16,7 +16,9 @@ if __name__ == "__main__":
     # The -I stdio server and its workers import from this installation.
     sys.path.insert(0, str(HERE))
 from common import project_binding as binding
+import chat_session
 import job_usage
+import job_handoff
 from coordinator_strategy import DEFAULT_STRATEGY, STRATEGIES, configured_strategy, describe_strategy, resolve_strategy
 
 DEFAULT_STATE = HERE / "local-state"
@@ -35,6 +37,9 @@ def tool(name, desc, fields=None, required=(), read_only=False):
 assignment = {"type":"object", "properties":{"backend":STR,"model":STR}, "required":["backend","model"],
               "additionalProperties":False}
 TOOLS = [
+    tool("chat_on","确认当前控制台连接可用，并开启当前宿主聊天的自动派单。"),
+    tool("chat_off","关闭当前宿主聊天的自动派单，保留绑定；已经派发的工单继续执行。"),
+    tool("chat_status","查询当前宿主聊天的开关、工单绑定、交付摘要和在岗角色。",read_only=True),
     tool("list_models","读取已安装后端的实时模型目录、隔离身份和模型可用性说明。",read_only=True),
     tool("inspect_project","识别当前项目、模块、受控测试入口及适配范围。",read_only=True),
     tool("get_roles","查看当前项目四个角色的后端和模型。",read_only=True),
@@ -57,7 +62,7 @@ TOOLS = [
           "request_id":{"type":"string","minLength":1,"maxLength":128}},[]),
     tool("resume_android_repair","从该 Android 维护单已冻结的设备失败继续修复、模块回归及同提交终审。失败后用当前 attempt 作为 retry_of 重试。",
          dict(RID,retry_of={"type":"integer","minimum":1}),["run_id"]),
-    tool("status","查看本次派单状态、岗位用量与公开产物。step 可读取某笔子任务提交的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
+    tool("status","查看本次派单状态、岗位用量与公开产物。handoff.reply 是当前交付阶段、代码位置和原工作区写回状态的首轮答复。active_roles 来自尚未结束的岗位调用，空列表表示无，null 表示未知。step 可读取某笔子任务的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
     tool("answer_job","用用户的答复原话继续同一张等待澄清的双子任务工单。question_id 来自该单当前状态。",
@@ -347,6 +352,16 @@ def answer_job(run_id, question_id, answer):
     return status(run_id)
 
 
+class StaleDelivery(ValueError):
+    def __init__(self, candidate, reviewed):
+        super().__init__("测试或终审提交与候选提交不一致。")
+        self.commits = (job_handoff._commit(candidate), job_handoff._commit(reviewed))
+
+
+class MissingDeliveryEvidence(ValueError):
+    pass
+
+
 def delivery_summary(folder,report):
     """Expose the accepted public evidence to a chat without filesystem permissions."""
     from archive_job import _data
@@ -381,17 +396,23 @@ def delivery_summary(folder,report):
             "actual_tests":checks,"review":review,"material_files":sorted(report["artifact_sha256"])}
     commit = evidence.get("candidate_commit")
     if report.get("candidate_commit") is not None and commit != report["candidate_commit"]:
-        raise ValueError("候选提交与公开测试证据不一致。")
+        if commit is None:
+            raise MissingDeliveryEvidence("缺少候选提交的测试证据。")
+        raise StaleDelivery(report["candidate_commit"], review.get("commit"))
     if report.get("profile") == "polyflow-native-unittest":
         if (evidence.get("gate") is not True or report.get("evidence_passed") is not True
                 or report.get("review_passed") is not True or evidence["candidate"].get("status") != "passed"
                 or ("targeted" in evidence and evidence["targeted"].get("status") != "passed")):
             raise ValueError("当前候选的测试或终审尚未通过。")
     if commit is not None:
+        if review.get("commit") is None or any(
+            evidence[phase].get("tested_commit") is None for phase in ("candidate","targeted") if phase in evidence
+        ):
+            raise MissingDeliveryEvidence("缺少测试或终审绑定的提交。")
         if review.get("commit") != commit or any(
             evidence[phase].get("tested_commit") != commit for phase in ("candidate","targeted") if phase in evidence
         ):
-            raise ValueError("测试或终审提交与候选提交不一致。")
+            raise StaleDelivery(commit, review.get("commit"))
         if (not review.get("approved") or not review.get("standards_met")
                 or not sha(canonical(evidence)) == review.get("evidence_id") == report.get("evidence_id")
                 or not evidence.get("change_id") == review.get("change_id") == report.get("change_id")
@@ -447,6 +468,29 @@ def _writeback_handoff(job, config, version, report, delivery):
             **handoff_fields(receipts, report, delivery)}
 
 
+def _status_delivery(job, config, version, folder, report, response, *, accepted):
+    """An older approval remains visible but cannot authorize the current candidate."""
+    delivery = mismatch = None
+    if accepted:
+        try:
+            delivery = delivery_summary(folder, report)
+        except StaleDelivery as error:
+            mismatch = error.commits
+        except (MissingDeliveryEvidence, FileNotFoundError, KeyError):
+            pass
+    for key in ("handoff", "delivery", "verification", "candidate_commit", "writeback", "writeback_target"):
+        response.pop(key, None)
+    fields = _writeback_handoff(job, config, version, report, delivery)
+    header = {key: response[key] for key in ("run_id", "version", "state") if key in response}
+    response = {**header, **fields, **response}
+    if delivery is not None:
+        response["delivery"] = delivery
+    original = handoff_fields(folder, report)["writeback"] if delivery is not None else None
+    handoff = job_handoff.summarize(
+        job, config, response, original_writeback=original, review_mismatch=mismatch)
+    return {**header, "handoff": handoff, **response}
+
+
 def _live_status(job, config, request=None, *, usage_only=False):
     if request is None:
         if not (job/"request.json").is_file():
@@ -470,6 +514,7 @@ def _live_status(job, config, request=None, *, usage_only=False):
     if usage_only:
         return {"run_id":job.name, "state":res["state"], "outcome":job_usage.outcome(res),
                 "problem":job_usage.problem(res, usage.get("operations",())), "usage":usage}
+    active_roles = job_usage.active_roles(res)
     res.pop("_meter", None)
     res.pop("_answer", None)
     res.pop("_android_attempt", None)
@@ -477,12 +522,12 @@ def _live_status(job, config, request=None, *, usage_only=False):
     res.pop("_previous_answers", None)
     report=res.get("result",{})
     folder=job/"artifacts"
-    delivery=None
-    if report.get("status")=="passed" and report.get("artifact_sha256"):
-        delivery=delivery_summary(folder,report)
-    response={"run_id":job.name, "state":res["state"], **_writeback_handoff(job,config,1,report,delivery), **res,
-              "usage":usage, "coordinator_strategy":configured_strategy(request["config"]),
+    response={"run_id":job.name, "state":res["state"], **res,
+              "usage":usage, "active_roles":active_roles, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(folder), "status_file":str(job/"status.json")}
+    response = _status_delivery(job, config, 1, folder, report, response,
+                               accepted=res["state"] == "finished" and report.get("status") == "passed"
+                               and bool(report.get("artifact_sha256")))
     if "android_maintenance" in request:
         progress = job/"artifacts"/"android-maintenance"/"progress.json"
         if progress.is_file() and progress.resolve() == progress:
@@ -499,8 +544,6 @@ def _live_status(job, config, request=None, *, usage_only=False):
         progress=job/"artifacts"/"dual-subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
             response["subtask_progress"]=read_json(progress)
-    if delivery is not None:
-        response["delivery"]=delivery
     return response
 
 
@@ -554,18 +597,16 @@ def _current_status(job, config, *, usage_only=False):
         return {**header, "outcome": job_usage.outcome(item), "usage": job_usage.summary(item, details=True)}
     report = item.get("result", {})
     artifacts = folder/"artifacts"
-    delivery = None
-    if state == "finished" and report.get("status") == "passed":
+    accepted = state == "finished" and report.get("status") == "passed"
+    if accepted:
         if (read_record(artifacts/"report.json") != report or report.get("version") != versions[-1]
                 or report.get("base_commit") != registration["base_commit"] or report.get("workspace_id") != workspace_id
                 or not report.get("candidate_commit") or item.get("candidate_commit") != report["candidate_commit"]):
             raise ValueError("工单版本、候选提交与交付记录不一致。")
-        delivery = delivery_summary(artifacts, report)
-    response = {**header, **_writeback_handoff(job, config, versions[-1], report, delivery), "phase": item.get("phase"),
-                "request": registration, "result": report, "usage": job_usage.summary(item)}
-    if delivery is not None:
-        response["delivery"] = delivery
-    return response
+    response = {**header, "phase": item.get("phase"),
+                "request": registration, "result": report, "usage": job_usage.summary(item),
+                "active_roles": job_usage.active_roles(item)}
+    return _status_delivery(job, config, versions[-1], artifacts, report, response, accepted=accepted)
 
 
 def status(run_id,wait_seconds=0,step=None):
@@ -581,6 +622,9 @@ def status(run_id,wait_seconds=0,step=None):
         with job_lock(job):
             index=archive_index(job,config)
             response=index if index is not None else _current_status(job,config)
+            if index is not None:
+                response["handoff"] = job_handoff.summarize(job,config,response)
+                response["active_roles"] = job_usage.active_roles(response)
         if response["state"]!="running" or time.monotonic()>=limit:
             if step is not None and index is None:
                 batch=response.get("subtask_progress",response.get("result",{}))
@@ -659,6 +703,10 @@ def _change(run_id, *, preview, approval=None):
             raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
         record=_current_status(job,config)
         report=record.get("result",{})
+        if record["handoff"]["phase"] == "needs_revalidation":
+            raise ValueError("当前候选待重新验收，旧批准不能用于写回。")
+        if report.get("artifact_sha256") and "delivery" not in record:
+            raise ValueError("当前工单缺少已核验的交付证据。")
         if report.get("status") in {"subtasks_passed", "dual_subtasks_passed"}:
             raise ValueError("子任务已经提交到本地功能分支，请按整体回归通过的完整提交号进行合并。")
         if record["state"]!="finished" or report.get("status")!="passed":
@@ -761,10 +809,26 @@ def dispatch(message):
     elif method=="tools/call":
         name=params.get("name")
         args=params.get("arguments",{})
-        if not isinstance(name,str) or name not in HANDLERS or not isinstance(args,dict):
+        if (not isinstance(name,str) or name not in HANDLERS and name not in chat_session.COMMANDS
+                or not isinstance(args,dict)):
             return error(-32602,"Unknown tool or invalid arguments")
         try:
-            value=HANDLERS[name](**args)
+            meta=params.get("_meta",{})
+            if not isinstance(meta,dict):
+                raise ValueError("MCP 请求元数据无效。")
+            if name in chat_session.COMMANDS:
+                if args:
+                    raise ValueError("聊天命令不接收参数。")
+                identity=chat_session.chat_id(meta.get("threadId"))
+                load_config()
+                value=chat_session.control(name,state_dir(),identity,status)
+            elif name=="start_job" and "threadId" in meta:
+                identity=chat_session.chat_id(meta["threadId"])
+                turn=meta.get("x-codex-turn-metadata")
+                turn_id=turn.get("turn_id") if isinstance(turn,dict) else None
+                value=chat_session.dispatch_job(state_dir(),identity,turn_id,args,start_job)
+            else:
+                value=HANDLERS[name](**args)
             result={"content":[{"type":"text","text":json.dumps(value,ensure_ascii=False)}]}
         except Exception as exc:
             message=str(exc) if isinstance(exc,(TypeError,ValueError)) else getattr(exc,"public_message",None)

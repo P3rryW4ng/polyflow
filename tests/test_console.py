@@ -10,6 +10,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import uuid
 
 
 HERE=Path(__file__).resolve().parents[1]
@@ -34,7 +35,7 @@ class TestConsole(unittest.TestCase):
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
         for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py","writeback_target.py",
-                  "coordinator_strategy.py","job_usage.py","AGENTS.md"):
+                  "coordinator_strategy.py","job_usage.py","job_handoff.py","chat_session.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
         (self.package/"workflow.py").write_text(
@@ -62,8 +63,11 @@ class TestConsole(unittest.TestCase):
                          input=json.dumps(req)+"\n",capture_output=True,check=True,timeout=10)
         return json.loads(r.stdout)["result"]
 
-    def tool(self,name,args=None,error=False):
-        r=self.rpc("tools/call",{"name":name,"arguments":args or {}})
+    def tool(self,name,args=None,error=False,meta=None):
+        params={"name":name,"arguments":args or {}}
+        if meta is not None:
+            params["_meta"]=meta
+        r=self.rpc("tools/call",params)
         self.assertEqual(bool(r.get("isError")),error,r)
         text=r["content"][0]["text"]
         return text if error else json.loads(text)
@@ -76,7 +80,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(config["env"]["POLYFLOW_STATE"],str(self.state))
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
-                         {"list_models","get_roles","set_roles","inspect_project","start_job","status","get_usage",
+                         {"chat_on","chat_off","chat_status","list_models","get_roles","set_roles","inspect_project","start_job","status","get_usage",
                           "get_coordinator_strategy","set_coordinator_strategy","answer_job","preview_change","apply_change","archive_job","create_worktree","resume_android_repair"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
@@ -90,6 +94,60 @@ class TestConsole(unittest.TestCase):
         after=self.tool("set_roles",{"roles":{"developer":spec}})["roles"]
         self.assertEqual(after,{**before,"developer":spec})
         self.assertEqual(self.cli("roles")["roles"],after)
+
+    def test_host_chat_control_and_binding_survive_new_connections(self):
+        a = {"threadId": str(uuid.uuid4()), "x-codex-turn-metadata": {"turn_id": str(uuid.uuid4())}}
+        b = {"threadId": str(uuid.uuid4())}
+        requirement = {"title": "更新发货提示"}
+        for meta in (a, b):
+            empty = self.tool("chat_status", meta=meta)
+            self.assertEqual(empty["reply"], "当前聊天：已关闭\n绑定工单：未绑定\n当前在岗：无")
+        self.tool("chat_on", {"threadId": a["threadId"]}, error=True)
+        self.tool("chat_on", meta={"threadId": "../other"}, error=True)
+        self.tool("start_job", requirement, error=True, meta=a)
+        for changed in (True, False):
+            opened = self.tool("chat_on", meta=a)
+            self.assertEqual(opened["connection"], "available")
+            self.assertIs(opened["changed"], changed)
+            self.assertIsNone(opened["run_id"])
+        self.assertFalse((self.state / "jobs").exists())
+        self.assertFalse(self.tool("chat_status", meta=b)["enabled"])
+
+        release = self.root / "release"
+        (self.package / "workflow.py").write_text(
+            "import time\nfrom pathlib import Path\n"
+            "def run_job(config,title,files,out,meter=None):\n"
+            "    row = meter.begin('developer', False)\n"
+            f"    release = Path({str(release)!r})\n"
+            "    deadline = time.monotonic() + 10\n"
+            "    while not release.exists() and time.monotonic() < deadline: time.sleep(.02)\n"
+            "    meter.end(row, None, 'passed')\n"
+            "    row = meter.begin('reviewer', False)\n"
+            "    meter.end(row, None, 'passed')\n"
+            "    return {'status':'passed'}\n"
+        )
+        try:
+            run = self.tool("start_job", requirement, meta=a)["run_id"]
+            self.assertEqual(self.tool("start_job", requirement, meta=a)["run_id"], run)
+            self.assertEqual([path.name for path in (self.state / "jobs").iterdir()], [run])
+            snapshot = self.tool("chat_status", meta=a)
+            self.assertEqual(snapshot["run_id"], run)
+            self.assertIn(snapshot["handoff"]["reply"], snapshot["reply"])
+            self.assertEqual(snapshot["active_roles"], ["developer"])
+            self.assertIn("当前在岗：开发者", snapshot["reply"])
+            off = self.tool("chat_off", meta=a)
+            self.assertEqual(off["reply"], f"当前聊天：已关闭，原工单继续运行\n绑定工单：{run}")
+            self.assertEqual(self.tool("chat_status", meta=a)["run_id"], run)
+            self.assertFalse(self.tool("chat_status", meta=a)["enabled"])
+            self.tool("status", {"run_id": run}, meta=b)
+            self.assertIsNone(self.tool("chat_status", meta=b)["run_id"])
+        finally:
+            release.touch()
+        self.assertEqual(self.tool("status", {"run_id": run, "wait_seconds": 4})["result"]["status"], "passed")
+        operations = self.tool("get_usage", {"run_id": run})["usage"]["operations"]
+        self.assertLess(operations[0]["started_at"], off["changed_at"])
+        self.assertGreater(operations[1]["started_at"], off["changed_at"])
+        self.assertGreaterEqual(operations[1]["ended_at"], operations[1]["started_at"])
 
     def test_device_repair_requires_pause_and_only_launches_one_worker_per_retry(self):
         (self.package/"android_maintenance.py").write_text(
