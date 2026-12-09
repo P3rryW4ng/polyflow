@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 import re
 import tempfile
 
-from common import STR, WorkflowError, array, canonical, git, safe_path, save, sha
+from common import STR, WorkflowError, array, blobs, canonical, git, safe_path, save, sha, snapshot_digest
 from project import RESERVED
 
 
@@ -56,6 +56,11 @@ def _candidate(repo, base, patch, docs, merge_parents=None, preceding_commit=Non
         if (evidence.get("tree", tree) != tree or evidence.get("patch_sha256", patch_sha) != patch_sha
                 or evidence.get("candidate_commit", commit) != commit):
             raise WorkflowError("测试记录标注的树、提交或补丁与送审候选不同。")
+        if "snapshot_paths" in evidence:
+            tested = evidence["candidate"]["snapshot_sha256"]
+            if snapshot_digest(blobs(store, tree, evidence["snapshot_paths"])) != tested:
+                raise WorkflowError("候选源码快照与实际测试的摘要不一致。")
+            binding["snapshot_sha256"] = tested
         diff = patch
         if commit is not None:
             parents = [preceding_commit or base] if merge_parents is None else list(merge_parents)
@@ -142,6 +147,7 @@ def review_with_sources(rooms, docs, schema, *, repo, base, patch, production_pa
         first["required"].append("read_more")
         guidance = ("如需确认调用方、已有规则或重复实现，先在 read_more 中申请所需生产文件的精确相对路径，最多 12 个、"
                     "合计 120000 个 UTF-8 字节。申请时 approved、standards_met 填 false，checks 和 test_brief 留空。"
+                    "如 schema 包含 maintenance_cost，申请时可填不适用、说明尚待补读，并将三个依据数组留空。"
                     "资料充足时 read_more 填空数组，并直接给出正常终审。文件清单仅含路径；directory_truncated 为 true 时，"
                     "当前清单仅为候选的一部分，申请范围以实际列出的路径为准。")
         audit = {**selection, "requests": [],

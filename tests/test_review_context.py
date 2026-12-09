@@ -52,6 +52,8 @@ class ReviewerSourceTests(unittest.TestCase):
 
     def verdict(self):
         return dict(approved=True, standards_met=True, reason="Verified", test_brief=[],
+                    maintenance_cost={"status": "不适用", "explanation": "No new caller choice.",
+                                      "code_evidence": [], "observed": [], "inferred": []},
                     checks=[dict(id="A", passed=True, reason="Checked")], change_id=self.docs["change_id"], evidence_id=self.eid)
 
     def test_scoped_reads_use_candidate_blobs_and_bind_both_real_turns(self):
@@ -74,10 +76,32 @@ class ReviewerSourceTests(unittest.TestCase):
         self.assertNotIn("from model import count", self.audit.read_text())
         self.assertEqual((self.repo / "src/model.py").read_text(), "UNTESTED WORKTREE")
 
-    def test_old_direct_verdict_needs_no_extra_turn(self):
+    def test_direct_verdict_without_source_request_needs_no_extra_turn(self):
         self.assertEqual(self.run_review(lambda *a: (self.verdict(), {"turn_id": "old"})), self.verdict())
         audit = read(self.audit)
         self.assertEqual((len(audit["calls"]), audit["requests"], audit["deliveries"]), (1, [], {}))
+
+    def test_maintenance_cost_is_required_in_new_schema_and_separate_from_approval(self):
+        from providers import check_shape
+        verdict = self.verdict()
+        change = self.docs["change_id"]
+        schema = review_schema(self.contract, change, self.eid)
+        verdict["maintenance_cost"] = {
+            "status": "有遗漏",
+            "explanation": "The explanation omits future callers' choice of entry point.",
+            "code_evidence": ["The caller has two public entry points available."],
+            "observed": ["The existing caller uses the intended entry point."],
+            "inferred": ["A new caller using the other entry point can observe different behavior."],
+        }
+        self.assertTrue(check_shape(schema, verdict))
+        self.assertTrue(check_review(verdict, self.contract, change, self.eid))
+        verdict["maintenance_cost"]["status"] = "unknown"
+        self.assertFalse(check_shape(schema, verdict))
+        with self.assertRaisesRegex(WorkflowError, "维护成本"):
+            check_review(verdict, self.contract, change, self.eid)
+        del verdict["maintenance_cost"]
+        self.assertFalse(check_shape(schema, verdict))
+        self.assertTrue(check_review(verdict, self.contract, change, self.eid))
 
     def test_private_marker_in_offered_path_never_reaches_public_audit(self):
         marker = self.rooms.read_note("developer", "developer")["marker"]

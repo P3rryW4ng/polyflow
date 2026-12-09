@@ -72,6 +72,8 @@ class DualSubtaskTests(unittest.TestCase):
             return {**{k: payload[k] for k in ("commit", "change_id", "evidence_id")},
                     "approved": True, "standards_met": True, "reason": "Both behaviors observed",
                     "test_brief": [], "read_more": [],
+                    "maintenance_cost": {"status": "不适用", "explanation": "No added caller choice.",
+                                         "code_evidence": [], "observed": [], "inferred": []},
                     "checks": [{"id": k, "passed": True, "reason": "Passed on merge"} for k in ("A", "B")]}, receipt
         feature = payload["contract"]["summary"]
         key, result = ("A", "first") if feature == "alpha" else ("B", "second")

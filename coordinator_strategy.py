@@ -242,7 +242,8 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
     implementation = STRATEGIES[name]
     audit.update(strategy=name, version=implementation["version"], stages=[])
     payload = {"role_contract": COORD_GUIDE, "requirement_sources": docs, "standards": standards,
-               "project": {**{k: plan[k] for k in ("kind", "profile", "modules", "evidence")}, "public_symbols": symbols}}
+               "project": {**{k: plan[k] for k in ("kind", "profile", "modules", "evidence")}, "public_symbols": symbols,
+                           **({"architecture": plan["architecture"]} if "architecture" in plan else {})}}
 
     def call(stage, materials, schema, validate):
         for attempt in (1, 2):

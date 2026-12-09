@@ -60,6 +60,23 @@ class HandoffSummaryTest(unittest.TestCase):
                     delivery_summary(self.out,self.report)
                 receipt[field] = self.commit
 
+    def test_public_review_preserves_maintenance_cost_and_keeps_legacy_receipts_readable(self):
+        self.publish()
+        self.assertNotIn("maintenance_cost", delivery_summary(self.out, self.report)["review"])
+        config = {"workspace": str(self.job.parent/"project")}
+        response = _live_status(self.job, config, {"config":config})
+        self.assertIn("维护成本：未采集", response["handoff"]["reply"])
+        cost = {"status": "有遗漏", "explanation": "The extra maintenance step is missing.",
+                "code_evidence": ["Caller uses the new entry point."],
+                "observed": ["The existing caller's test passed."],
+                "inferred": ["A future caller may select the old entry point."]}
+        self.review["maintenance_cost"] = cost
+        self.publish()
+        response = _live_status(self.job, config, {"config":config})
+        self.assertEqual(response["delivery"]["review"]["maintenance_cost"], cost)
+        self.assertIn("维护成本：有遗漏", response["handoff"]["reply"])
+        self.assertTrue(response["verification"]["review"]["approved"])
+
     def test_patch_delivery_never_uses_baseline_as_the_candidate(self):
         del self.report["candidate_commit"], self.evidence["candidate_commit"], self.review["commit"]
         self.evidence["base_commit"] = self.commit

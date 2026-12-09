@@ -6,9 +6,9 @@
 
 ## 安装与使用
 
-需要 macOS、Python 3.11+、Git、Codex 桌面应用和已登录的 Codex CLI。直接从源码运行，内置 Python 示例无需安装 pip 包。每个项目登记一次，状态目录放在源码和需求资料目录之外。
+需要 macOS、Python 3.11+、Git、Codex 和已登录的 Codex CLI。安装整个 Polyflow Skill 目录，在普通聊天发送 `$polyflow on`，按 Codex 提示批准安装。指定项目时在开启前提供项目绝对路径。开启后在同一聊天提需求，用 `$polyflow status` 查工单、测试、终审和写回状态。[安装 Skill 与首次开启](docs/guide.md#从普通-codex-聊天开启)
 
-如果已安装 Polyflow Skill，在普通聊天发送 `$polyflow on`，按 Codex 的提示批准安装。成功后可在原聊天提需求和查询工单。[Skill 首次使用和发行包](docs/guide.md#从普通-codex-聊天开启)
+先试配送文案，可以从发行包复制 TypeScript 示例，用 Node.js 和 npm 跑一张「今天发货」工单。[TypeScript 示例与回执](docs/guide.md#试跑-typescript-配送示例)
 
 也可以从源码生成项目控制台。
 

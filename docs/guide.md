@@ -10,6 +10,18 @@
 
 运行时来自 [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases)，默认安装到 `~/.local/share/polyflow`。维护者可用 `python3 build_release.py 版本 输出目录` 生成清单和 ZIP。公开版本需要把两个文件一起附到对应的 `v版本` Release。验证待审代码时可设置 `POLYFLOW_RELEASE_DIR` 指向可信的本地发行目录，设置 `POLYFLOW_SKILL_HOME` 使用独立安装目录。本地包实测只验证该发行包。
 
+## 试跑 TypeScript 配送示例
+
+1. 解压发行 ZIP，把 `examples/typescript-shipping` 复制到临时目录。也可以从同版本源码复制该目录。打开普通 Codex 聊天，发送 `$polyflow on` 并指定副本的绝对路径。
+2. 在同一聊天发送「订单列表和订单详情里，剩余配送天数为 0 时都显示『今天发货』。物流页保留原文案，其他情况沿用现在的行为。」记下工单号，用 `$polyflow status` 查看运行中的岗位和终审状态。
+3. 请在聊天中查看工单的实际 diff、测试和终审。也可读取该工单的状态 JSON。`delivery.diff` 显示补丁，`delivery.actual_tests` 汇总原版、带新测试的基线及候选结果，`delivery.material_files` 列出完整证据。示例从 `package.json` 找到 `check:unit`，沿用 `vitest.unit.config.ts` 和 `package-lock.json`。同一批新增测试在基线与候选上各跑一次。
+
+本版验证范围包括 macOS、Node.js 和 npm 的单包 TypeScript 项目。项目需有源码、既有 Vitest 测试、可唯一识别的 `vitest run` npm 脚本及对应配置。适配器使用现有的 npm v2 或 v3 锁文件，只从 npm 官方 registry 安装具备完整性摘要的锁定依赖，禁用生命周期脚本，并通过 `sandbox-exec` 在禁止外网访问的沙箱中运行测试。脚本或配置无法唯一确定、安装失败或没有实际执行用例时，查看回执中的具体原因。
+
+项目识别会列出实际导入的库，例如示例对 Zod 的导入，也会从相对导入和直接调用处提取文件、行号和目标。开发者根据需求范围判断是否修改共享规则或增加一层。评审者沿同一候选的调用关系核对这个判断。
+
+`delivery.review.approved` 表示业务裁决，`delivery.review.maintenance_cost` 单独记录开发说明和依据。两者可以同时显示「业务通过」和「有遗漏」。例如，说明可以讲清为何保留物流旧文案，却漏掉以后新增订单入口时要选对函数。`observed` 记录现有入口的实际测试输出，`inferred` 记录从代码推断的后果，例如未来入口误用函数时的文案。旧回执缺少该项时，查询显示「维护成本：未采集」。
+
 ## 用自带项目试跑
 
 在 Polyflow 根目录运行以下命令，选择一个全新的示例目录。这个 Python 示例只使用标准库。PDF 附件需要 Poppler 的 `pdfinfo` 和 `pdftotext`，可以用 `brew install poppler` 安装。

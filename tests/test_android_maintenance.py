@@ -71,6 +71,8 @@ class MaintenanceTests(unittest.TestCase):
         if role == "developer":
             return {"files":[{"path":self.product,"content":'package example\nfun title()="fixed"\n'}]}
         return {"approved":True,"standards_met":True,"reason":"checked","test_brief":[],"read_more":[],
+                "maintenance_cost":{"status":"不适用","explanation":"No added caller choice.",
+                                    "code_evidence":[],"observed":[],"inferred":[]},
                 "checks":[{"id":"AC1","passed":True,"reason":"passed"}],
                 **{k:docs[k] for k in ("change_id","evidence_id","commit")}}
 

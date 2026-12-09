@@ -314,7 +314,7 @@ def _batch_files(job, repo, release, titles, batch):
 
 def _check_outputs(job, prefix, evidence, *, phases=PHASES):
     allowed = set()
-    for phase in phases:
+    for phase in (*phases, "original") if "original" in evidence else phases:
         result = evidence[phase]
         phase_dir = prefix / phase
         allowed.add(phase_dir / "checks.json")

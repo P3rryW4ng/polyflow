@@ -212,6 +212,8 @@ def reviewer(payload):
                    for row in payload["contract"]["acceptance"] for item in row["evidence"])
     return {**{key: payload[key] for key in ("commit", "change_id", "evidence_id")},
             "approved": True, "standards_met": True, "read_more": [], "test_brief": [],
+            "maintenance_cost": {"status": "不适用", "explanation": "此替身只复核集成行为。",
+                                 "code_evidence": [], "observed": [], "inferred": []},
             "reason": "替身评审已核对集成提交、回归证据与需求来源。",
             "checks": [{"id": c["id"], "passed": True, "reason": "替身核对同提交回归通过。"}
                        for c in payload["contract"]["acceptance"]]}

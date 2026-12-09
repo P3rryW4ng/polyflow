@@ -102,6 +102,7 @@ def inspect_project(repo, base=None):
     if not manifests and any(p.startswith("tests/test_") and p.endswith(".py") for p in names):
         manifests.append(("python", []))
     evidence, modules = [], []
+    details, extra_snapshot = {}, []
     profile, kind, reason = "unknown", "unknown", "未发现支持识别的根构建入口。"
     prod, tests, proots, troots, commands = [], [], [], [], []
     if len(manifests) > 1:
@@ -158,28 +159,41 @@ def inspect_project(repo, base=None):
             package = json.loads(read("package.json"))
             if not isinstance(package,dict):
                 raise ValueError("package.json 需要是 JSON 对象。")
-            tests = sorted(p for p in names if _test_path(p) and PurePosixPath(p).suffix in JS)
-            prod = sorted(p for p in names if PurePosixPath(p).suffix in JS and not _test_path(p)
-                          and (p.startswith(("src/", "lib/")) or "/" not in p))
-            proots = sorted({p.split("/")[0] if "/" in p else "." for p in prod})
-            troots = sorted({p.split("/")[0] for p in tests})
-            modules = [str(package.get("name") or ".")]
-            script = package.get("scripts",{}).get("test","")
-            external = any(package.get(k) for k in ("dependencies","devDependencies","optionalDependencies",
-                                                     "peerDependencies","workspaces"))
-            reason = "当前 Node 适配器仅支持零依赖、test/ 或 tests/ 内使用 node:test，测试脚本为 node --test 或省略。"
-            if len(tests) > 500:
-                raise ValueError("测试入口超过 500 个文件，请拆分项目。")
-            suite = next((p for p in tests if _node_entry(p) and "node:test" in read(p)),None)
-            colocated = any(re.search(r"\.(?:test|spec)\.(c?js|mjs)$",p) and not _test_path(p) for p in names)
-            if prod and suite and not external and not colocated and script.strip() in {"","node --test"}:
-                profile, reason = "node-test", ""
-                evidence = sorted(set(evidence + [suite]))
-                commands = [NODE_COMMAND.copy()]
+            from typescript_vitest import inspect as inspect_typescript
+            typed = inspect_typescript(names, read, package)
+            if typed is not None:
+                kind, profile, reason = (typed.pop(key) for key in ("kind", "profile", "reason"))
+                if "commands" in typed:
+                    prod, tests = (typed.pop(key) for key in ("production_files", "test_files"))
+                    proots, troots = (typed.pop(key) for key in ("production_roots", "test_roots"))
+                    commands, extra_snapshot = (typed.pop(key) for key in ("commands", "extra_snapshot"))
+                    evidence += [typed["architecture"]["lockfile"], typed["architecture"]["runner"]["config"], *tests]
+                    modules = sorted({p.split("/")[1] if p.startswith("src/") and p.count("/") > 1
+                                      else p.split("/")[0] for p in prod})
+                    details = typed
+            else:
+                tests = sorted(p for p in names if _test_path(p) and PurePosixPath(p).suffix in JS)
+                prod = sorted(p for p in names if PurePosixPath(p).suffix in JS and not _test_path(p)
+                              and (p.startswith(("src/", "lib/")) or "/" not in p))
+                proots = sorted({p.split("/")[0] if "/" in p else "." for p in prod})
+                troots = sorted({p.split("/")[0] for p in tests})
+                modules = [str(package.get("name") or ".")]
+                script = package.get("scripts",{}).get("test","")
+                external = any(package.get(k) for k in ("dependencies","devDependencies","optionalDependencies",
+                                                         "peerDependencies","workspaces"))
+                reason = "当前 Node 适配器仅支持零依赖、test/ 或 tests/ 内使用 node:test，测试脚本为 node --test 或省略。"
+                if len(tests) > 500:
+                    raise ValueError("测试入口超过 500 个文件，请拆分项目。")
+                suite = next((p for p in tests if _node_entry(p) and "node:test" in read(p)),None)
+                colocated = any(re.search(r"\.(?:test|spec)\.(c?js|mjs)$",p) and not _test_path(p) for p in names)
+                if prod and suite and not external and not colocated and script.strip() in {"","node --test"}:
+                    profile, reason = "node-test", ""
+                    evidence = sorted(set(evidence + [suite]))
+                    commands = [NODE_COMMAND.copy()]
 
     public = sorted(names & PUBLIC)
     # Only role-visible code, public contract and runtime manifest enter a fresh checks checkout.
-    snapshot = sorted(set(prod + tests + public + [p for p in ("package.json", "pyproject.toml") if p in names]))
+    snapshot = sorted(set(prod + tests + public + extra_snapshot + [p for p in ("package.json", "pyproject.toml") if p in names]))
     if len(snapshot) > MAX_FILES or sum(files[p][3] for p in snapshot) > 30_000_000:
         raise ValueError("源码与测试快照过大，请缩小工程边界。")
     if any(files[p][0] not in {"100644", "100755"} or files[p][1] != "blob" for p in snapshot):
@@ -188,7 +202,7 @@ def inspect_project(repo, base=None):
         raise ValueError("源码文件存在大小写别名。")
     return dict(kind=kind, profile=profile, supported=bool(commands), reason=reason, evidence=evidence,
                 modules=modules, public_files=public, production_files=prod, test_files=tests, production_roots=proots,
-                test_roots=troots, snapshot_files=snapshot, commands=commands, base_commit=base)
+                test_roots=troots, snapshot_files=snapshot, commands=commands, base_commit=base, **details)
 
 
 # The harness is loaded before adding checkout paths. Unittest records each observed method and its source.
@@ -235,10 +249,11 @@ raise SystemExit(0 if r.wasSuccessful() else 1)
 """
 
 
-def _seatbelt(work, scratch, runtime, runtime_dirs):
+def _seatbelt(work, scratch, runtime, runtime_dirs, *, executables=(), writable=()):
     def subpaths(dirs):
         return " ".join("(subpath " + json.dumps(str(p)) + ")" for p in dirs)
     exe = json.dumps(str(runtime))
+    other = " ".join("(literal " + json.dumps(str(p)) + ")" for p in executables)
     # Explicit host runtime libraries only. No package manager configuration, home or project parent is readable.
     return f"""(version 1)
 (deny default)
@@ -247,13 +262,13 @@ def _seatbelt(work, scratch, runtime, runtime_dirs):
 (allow sysctl-read)
 (allow file-read-metadata)
 (allow process-fork)
-(allow process-exec (literal {exe}))
+(allow process-exec (literal {exe}) {other})
 (allow signal (target self))
 (allow file-read* file-map-executable
     {subpaths([work,scratch,*runtime_dirs])} (literal {exe}) (literal "/dev/null")
     (literal "/dev/random") (literal "/dev/urandom") (literal "/private/etc/localtime")
     (regex #"^/(opt/homebrew|usr/local)/Cellar/[^/]+/[^/]+/lib/[^/]+[.]dylib$"))
-(allow file-write* {subpaths([scratch])} (literal "/dev/null"))
+(allow file-write* {subpaths([scratch,*writable])} (literal "/dev/null"))
 """
 
 

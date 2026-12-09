@@ -158,6 +158,13 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
                       f"候选提交：{candidate or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
                       f"终审提交：{review_commit or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
                       f"写回目标：{target or UNKNOWN}"))
+    delivery_review = response.get("delivery", {}).get("review")
+    if isinstance(delivery_review, dict):
+        cost = delivery_review.get("maintenance_cost")
+        cost_status = "未采集" if "maintenance_cost" not in delivery_review else UNKNOWN
+        if isinstance(cost, dict) and cost.get("status") in ("已说明", "有遗漏", "不适用"):
+            cost_status = cost["status"]
+        reply += f"\n维护成本：{cost_status}"
     return {"phase": phase, "code_location": code, "original_writeback": original_writeback
             if original_writeback in writeback_labels else "unknown",
             "candidate_commit": candidate, "review_commit": review_commit,

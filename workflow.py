@@ -8,12 +8,13 @@ from functools import partial
 import hashlib
 import re
 import tempfile
-from common import (HERE, ROLES, STR, BOOL, FILES, CONTRACT, DEV, TESTER, REVIEW, WorkflowError, base_of, blobs, canonical,
-                    git, make_patch, materialize, read, safe_path, save, sha, text_files, within)
+from common import (HERE, ROLES, STR, BOOL, FILES, CONTRACT, DEV, TESTER, REVIEW, MAINTENANCE_COST, WorkflowError, base_of, blobs, canonical,
+                    git, make_patch, materialize, read, safe_path, save, sha, snapshot_digest, text_files, within)
 from rooms import Rooms
 from review_context import review_with_sources
 from workspace import view
 from project import inspect_project, run_checks
+from typescript_vitest import PROFILE as VITEST, prepare as prepare_vitest
 from policy import load_policy, enforce
 from semantics import public_index
 from coordinator_strategy import COORD_GUIDE, MARKDOWN_SECTIONS, configured_strategy, contract_schema, prepare_contract, validate_contract
@@ -24,7 +25,8 @@ TEST_GUIDE=SCOPE_GUIDE+"""独立根据合同原文和公开 API 新增测试文�
 覆盖所有 verification=test 的验收项；policy 与 review 由调度程序和评审验证。unittest 使用文件 test_*.py、普通 unittest.TestCase 方法；Node 用 *.test.js/mjs/cjs 和独立的 node:test 用例标题。
 用仓库已有测试相同的导入习惯。不要读实现、修改生产代码、自定命令或声称运行成功。"""
 REVIEW_GUIDE=SCOPE_GUIDE+"""请逐项核对引用的需求原文、实际改动和测试断言。若发现无原文支持的新行为或断言，指出差异并要求移除；不能要求为这项额外功能补测或补实现。适用的项目质量约束及已受影响的既有行为仍需核对。根据真实 diff 与实际执行的用例，逐项核对每个验收编号及所有共享标准。checks 每项必须引用原编号并给具体依据。
-有实质问题请退回；test_brief 仅列需要测试者复核的公开行为（输入、可观察输出或缺少的验收项），不得包含实现、实际补丁或开发者材料。无需补测时返回空数组。回传输入提供的 change_id/evidence_id。收到 commit 时，按父提交与这个提交之间的实际 diff 评审，并原样回传 commit。"""
+有实质问题请退回；test_brief 仅列需要测试者复核的公开行为（输入、可观察输出或缺少的验收项），不得包含实现、实际补丁或开发者材料。无需补测时返回空数组。回传输入提供的 change_id/evidence_id。收到 commit 时，按父提交与这个提交之间的实际 diff 评审，并原样回传 commit。
+maintenance_cost 单独记录维护成本，业务裁决仍填 approved。先核对开发说明写了什么，再根据实际差异和调用关系检查它是否完整。即使说明写清了某种做法的好处，也要核对是否漏掉了新增或修改调用方时多出的选择、依赖或维护工作。status 填已说明、有遗漏或不适用，explanation 指出具体说明、遗漏或不适用的原因。code_evidence 引用实际文件、符号和调用路径，核实说明是否成立。observed 只列已执行测试中观察到的行为，注明对应场景。inferred 列根据代码推断的后果，交代条件和因果，不能当作实测。没有对应依据时数组留空。"""
 GUIDES=dict(coordinator=COORD_GUIDE,developer=DEV_GUIDE,tester=TEST_GUIDE,reviewer=REVIEW_GUIDE)
 
 
@@ -143,6 +145,11 @@ def check_review(review,contract,change_id,evidence_id,commit=None):
         (commit is not None and review.get("commit")!=commit) or
         sorted(r["id"] for r in rows)!=sorted(ids) or any(not r["reason"].strip() for r in rows) or not review["reason"].strip()):
         raise WorkflowError("评审没有对应到当前补丁、证据或全部验收项。")
+    if "maintenance_cost" in review:
+        from providers import check_shape
+        cost = review["maintenance_cost"]
+        if not check_shape(MAINTENANCE_COST, cost) or not cost["explanation"].strip():
+            raise WorkflowError("评审的维护成本记录格式无效。")
     return review["approved"] is True and review["standards_met"] is True and all(r["passed"] is True for r in rows)
 
 
@@ -189,15 +196,27 @@ def checkpoint_diff(repo, base, commit):
     return diff.decode()
 
 
-def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,*,tester_guidance="",extend_tests=False):
+def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,*,tester_guidance="",extend_tests=False,
+                  vitest=None, existing=None):
     original=blobs(repo,base,plan["snapshot_files"])
     public=text_files(original,plan["public_files"])
     shared={"contract":contract,"standards":standards,"public_context":public}
     dev_feedback={"public_review_feedback":feedback["reason"]} if feedback else {}
     test_feedback={"observable_test_requests":feedback["test_brief"]} if feedback and feedback.get("test_brief") else {}
+    developer_schema = DEV
+    developer_guide = DEV_GUIDE
+    if vitest:
+        shared["project_architecture"] = plan["architecture"]
+        developer_schema = deepcopy(DEV)
+        developer_schema["properties"]["reason"] = STR
+        developer_schema["required"].append("reason")
+        developer_guide += "在 reason 简述规则的维护位置、调用方关系、依据的源码位置以及保留的行为。"
+        tester_guidance += (" 使用项目现有的 Vitest 导入和配置能发现的文件名。每个可独立观察的入口各写一个断言。"
+                            "method_name 必须是 test 或 it 的原始标题，同文件内标题唯一。")
     rooms.stage="developer"
-    developer=rooms.call("developer",{**shared,**dev_feedback,"role_contract":DEV_GUIDE,"sources":text_files(original,plan["production_files"]),
-                            "owned_roots":plan["production_roots"]},DEV)
+    developer=rooms.call("developer",{**shared,**dev_feedback,"role_contract":developer_guide,
+                            "sources":text_files(original,plan["production_files"]),
+                            "owned_roots":plan["production_roots"]},developer_schema)
     production=changes_for(developer,"developer",plan,original)
     enforce(standards["machine_rules"],production)
     rooms.stage="tester"
@@ -223,17 +242,37 @@ def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=N
             deliveries[role]={"paths":sorted(files),"artifact":role+".patch","sha256":sha(part)}
         results={}
         for phase,change in (("baseline",tests),("candidate",merged)):
-            materialize(tmp/phase,{**original,**change})
-            check=extension.run_checks if extension is not None else run_checks
-            result=check(tmp/phase,plan,out/phase)
+            snapshot = {**original, **change}
+            work = tmp / phase
+            materialize(work, snapshot)
+            if vitest:
+                result=vitest.run(work, out/phase)
+                result["snapshot_sha256"] = snapshot_digest(snapshot)
+                if any((work/path).read_bytes() != body for path, (body, _) in snapshot.items()):
+                    raise WorkflowError("Vitest 测试期间源码快照发生变化。")
+                save(out/phase/"checks.json", result)
+            else:
+                check=extension.run_checks if extension is not None else run_checks
+                result=check(work,plan,out/phase)
             rooms.check(result);results[phase]=result
+    if vitest:
+        errors = [phase for phase, result in results.items() if result["status"] == "error"]
+        if errors:
+            raise WorkflowError("Vitest 没有产出有效的运行证据，请查看：" +
+                                "、".join(phase + "/check.log" for phase in errors))
     actual={(c["source"],c["method_name"]):c["status"] for c in results["candidate"]["cases"]}
     baseline_fail={(c["source"],c["method_name"]) for c in results["baseline"]["cases"] if c["status"]=="failed"}
     observed=all(actual.get(k)=="passed" for k in expected)
-    gate=results["candidate"]["status"]=="passed" and observed and (not config.get("require_red") or (results["baseline"]["status"]=="tests_failed" and bool(baseline_fail&set(expected))))
+    gate=results["candidate"]["status"]=="passed" and observed and (not (vitest or config.get("require_red")) or (results["baseline"]["status"]=="tests_failed" and bool(baseline_fail&set(expected))))
     change_id=sha(canonical([base,sha(patch),contract,standards]))
     evidence={"base_commit":base,"change_id":change_id,**results,"gate":gate,"tests":[
         {"source":k[0],"method":k[1],"acceptance_ids":v,"candidate":actual.get(k),"failed_before":k in baseline_fail} for k,v in expected.items()]}
+    if vitest:
+        if not developer["reason"].strip():
+            raise WorkflowError("开发者须说明源码职责或调用依据。")
+        evidence.update(original=existing, patch_sha256=sha(patch),
+                        snapshot_paths=sorted(set(original)|set(merged)),
+                        implementation=developer["reason"])
     with view(config["workspace"]) as (_,actual_base,workspace_type):
         if actual_base!=base:
             raise WorkflowError("原工作区在测试与评审之间发生变化，请重新派单。")
@@ -244,7 +283,21 @@ def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=N
 
 
 def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,before_review=None):
-    shared,patch,production,tests,evidence=check_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback)
+    if plan["profile"] == VITEST and extension is None:
+        with tempfile.TemporaryDirectory(prefix="polyflow-vitest-") as tmp:
+            tmp = Path(tmp).resolve()
+            original = blobs(repo,base,plan["snapshot_files"])
+            vitest = prepare_vitest(tmp/"dependencies", original, plan)
+            materialize(tmp/"original", original)
+            existing = vitest.run(tmp/"original", out/"original")
+            existing["snapshot_sha256"] = snapshot_digest(original)
+            save(out/"original"/"checks.json", existing)
+            if existing["status"] != "passed":
+                raise WorkflowError("原版 Vitest 用例未通过：" + existing.get("reason", "查看 original/check.log。"))
+            shared,patch,production,tests,evidence=check_generic(
+                repo,base,plan,rooms,contract,standards,out,config,extension,feedback,vitest=vitest,existing=existing)
+    else:
+        shared,patch,production,tests,evidence=check_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback)
     merged={**production,**tests}
     change_id,gate=evidence["change_id"],evidence["gate"]
     evidence_id=sha(canonical(evidence));save(out/"evidence.json",evidence)
@@ -326,6 +379,8 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
                         rooms.check(feedback)
                         for name in ("developer.patch","tester.patch","change.patch","evidence.json","review.json","baseline","candidate"):
                             (out/name).rename(first/name)
+                        if (out/"original").exists():
+                            (out/"original").rename(first/"original")
                         prior_attempt={"status":"needs_changes","review":"attempts/01/review.json"}
                         if (out/"review-context.json").exists():
                             (out/"review-context.json").rename(first/"review-context.json")

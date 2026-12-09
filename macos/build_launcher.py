@@ -18,7 +18,7 @@ KIT_FILES = """
 AGENTS.md standards.md sample-policy.json
 manage.py server.py common.py workflow.py coordinator_strategy.py review_context.py subtask_flow.py dual_subtasks.py dual_recovery.py workspace.py rooms.py providers.py
 provider_claude.py provider_codex.py provider_common.py apply_change.py writeback_target.py archive_job.py revision_archive.py managed_worktrees.py job_usage.py job_handoff.py chat_session.py
-project.py policy.py semantics.py intake.py extensions.py go_symbols.go
+project.py typescript_vitest.py policy.py semantics.py intake.py extensions.py go_symbols.go
 android_bridge.py android_maintenance.py adapters/go_standard.py
 adapters/android/android_discovery.py adapters/android/android_engine.py adapters/android/android_context.py
 adapters/android/gradle_runner.py adapters/android/device_runner.py adapters/android/instrumentation.init.gradle
@@ -28,6 +28,13 @@ sample-inputs/01-配送提示.md sample-inputs/02-边界验收.xlsx sample-input
 sample-project/PUBLIC-API.md sample-project/pyproject.toml
 sample-project/src/dispatch/__init__.py sample-project/src/dispatch/labels.py
 sample-project/tests/test_labels.py
+examples/typescript-shipping/README.md examples/typescript-shipping/QUALITY.md
+examples/typescript-shipping/package.json examples/typescript-shipping/package-lock.json
+examples/typescript-shipping/tsconfig.json examples/typescript-shipping/vitest.unit.config.ts
+examples/typescript-shipping/src/delivery/label.ts examples/typescript-shipping/src/logistics/tracking.ts
+examples/typescript-shipping/src/orders/list.ts examples/typescript-shipping/src/orders/detail.ts
+examples/typescript-shipping/spec/orders.spec.ts examples/typescript-shipping/spec/logistics.spec.ts
+examples/typescript-shipping/spec/delivery-validation.spec.ts
 """.split()
 
 

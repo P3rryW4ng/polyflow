@@ -386,7 +386,7 @@ def delivery_summary(folder,report):
     elif "candidate" in evidence:
         fields=("status","executed","failures","errors","skipped","tested_commit")
         counts={phase:{k:evidence[phase].get(k) for k in fields}
-                for phase in ("baseline","candidate","targeted") if phase in evidence}
+                for phase in ("original","baseline","candidate","targeted") if phase in evidence}
         checks={**counts,"cases":evidence["tests"]}
     else:
         checks={"gradle_tasks":evidence["checks"]["tasks"]}

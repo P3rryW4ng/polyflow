@@ -34,6 +34,10 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def snapshot_digest(files):
+    return sha(canonical([[path, sha(body), executable] for path, (body, executable) in sorted(files.items())]))
+
+
 def read(path):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
@@ -149,5 +153,12 @@ CONTRACT=obj({"summary":STR,"terms":array(obj({"term":STR,"meaning":STR,"refs":R
               "bindings":array(obj({"term":STR,"target_id":STR,"reason":STR,"refs":REFS})),"questions":REFS})
 DEV=obj({"files":FILES})
 TESTER=obj({"files":FILES,"cases":array(obj({"source":STR,"method_name":STR,"acceptance_ids":REFS}))})
+MAINTENANCE_COST = obj({
+    "status": {"type": "string", "enum": ["已说明", "有遗漏", "不适用"]},
+    "explanation": STR,
+    "code_evidence": REFS,
+    "observed": REFS,
+    "inferred": REFS,
+})
 REVIEW=obj({"approved":BOOL,"reason":STR,"test_brief":array(STR),"standards_met":BOOL,"checks":array(obj({"id":STR,"passed":BOOL,"reason":STR})),
-            "change_id":STR,"evidence_id":STR})
+            "change_id":STR,"evidence_id":STR,"maintenance_cost":MAINTENANCE_COST})

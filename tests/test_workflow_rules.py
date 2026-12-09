@@ -65,6 +65,8 @@ class RulesTests(unittest.TestCase):
                 val=dict(files=[dict(path=test,content="import unittest\nfrom dispatch.labels import shipping_label\nclass Today(unittest.TestCase):\n    def test_today(self):\n        self.assertEqual(shipping_label(0), '今天')\n")],cases=[dict(source=test,method_name="test_today",acceptance_ids=["A"])])
             else:
                 val=dict(test_brief=[],approved=True,standards_met=True,reason="OK",checks=[dict(id="A",passed=True,reason="OK")],change_id=doc["change_id"],evidence_id=doc["evidence_id"])
+                val["maintenance_cost"] = {"status":"不适用","explanation":"No added caller choice.",
+                                           "code_evidence":[],"observed":[],"inferred":[]}
             return (adjust(role,doc,val) if adjust else val),{"unit_test":True}
         def checks(snapshot,plan,out):
             out.mkdir(parents=True)

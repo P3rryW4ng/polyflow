@@ -10,6 +10,18 @@ Send the development request in the same chat. Polyflow returns the job ID. Use 
 
 The default release source is [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases) and the default installation root is `~/.local/share/polyflow`. Maintainers can run `python3 build_release.py VERSION OUTPUT_DIR` and attach both files to the corresponding `vVERSION` release. To test unpublished code, set `POLYFLOW_RELEASE_DIR` to a trusted local release directory and `POLYFLOW_SKILL_HOME` to an isolated installation root. A local package test verifies that release artifact.
 
+## Try the TypeScript shipping example
+
+1. Extract the release ZIP and copy `examples/typescript-shipping` to a temporary directory. You can also copy the directory from the matching source tag. In an ordinary Codex chat, send `$polyflow on` and give the absolute path to the copy.
+2. In the same chat, ask: “Show 今天发货 in the order list and order details when zero shipping days remain. Keep the existing logistics page wording and all other behavior.” Save the job ID and use `$polyflow status` to see the active role and final review.
+3. Ask the chat to show the actual diff, tests, and review. You can also read the job status JSON. `delivery.diff` shows the patch, `delivery.actual_tests` summarizes the original, baseline with new tests, and candidate runs, and `delivery.material_files` lists the full evidence. Polyflow finds `check:unit` in `package.json` and uses `vitest.unit.config.ts` and `package-lock.json`. It runs the same new tests on the baseline and the candidate.
+
+This release verifies single-package TypeScript projects on macOS with Node.js and npm. A project needs source files, existing Vitest tests, one identifiable `vitest run` npm script, and a matching configuration. The runner uses an existing npm v2 or v3 lockfile. It installs locked dependencies with integrity hashes from the official npm registry, disables lifecycle scripts, and runs tests in the `sandbox-exec` sandbox without external network access. If Polyflow cannot identify the script or configuration, install dependencies, or observe executed tests, check the receipt for the reason.
+
+Polyflow records libraries the source imports, such as Zod in the example. It also records file locations and targets for relative imports and direct calls it can resolve. The developer uses those facts and the request to decide whether to change a shared rule or add a layer. The reviewer checks that decision against the same candidate and test results.
+
+`delivery.review.approved` gives the business verdict. `delivery.review.maintenance_cost` records the explanation and its evidence. A review can approve the code and report an omission. For example, a developer may explain why the logistics page keeps its wording and omit the function choice for future order pages. `observed` lists behavior seen in executed tests for existing entry points. `inferred` lists consequences derived from code, such as the wording a future caller would get if it chose the wrong function. Status shows “维护成本：未采集” for a legacy receipt without the field.
+
 ## Try the bundled project
 
 Run these commands from the Polyflow clone with a fresh demo directory. The Python sample uses the standard library. Its PDF attachment needs Poppler's `pdfinfo` and `pdftotext`, available with `brew install poppler`.

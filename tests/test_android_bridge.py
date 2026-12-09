@@ -117,6 +117,8 @@ class BridgeTest(unittest.TestCase):
             self.assertIn("Math.max(0, n)", documents["diff"])
             value = {"test_brief": [], "approved": True, "standards_met": True, "reason": "Checked actual change.", "checks": [
                 {"id": "A1", "passed": self.review_checks_pass, "reason": "Observed before/after."}],
+                "maintenance_cost": {"status": "不适用", "explanation": "No added caller choice.",
+                                     "code_evidence": [], "observed": [], "inferred": []},
                 "change_id": documents["change_id"], "evidence_id": documents["evidence_id"]}
             if "read_more" in schema["required"]:
                 value["read_more"] = []

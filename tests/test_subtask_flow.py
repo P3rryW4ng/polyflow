@@ -74,6 +74,8 @@ class SubtaskTests(test_archive.ArchiveFixture):
                 self.assertEqual(self.rev("HEAD"), self.base)
                 accepted = not self.reject_review
                 result = dict(test_brief=[], approved=accepted, standards_met=accepted, reason="scope verified",
+                              maintenance_cost={"status": "不适用", "explanation": "No added caller choice.",
+                                                "code_evidence": [], "observed": [], "inferred": []},
                               checks=[dict(id="A", passed=accepted, reason="scope verified")],
                               change_id=doc["change_id"], evidence_id=doc["evidence_id"], commit=oid)
         return result, {"fixture": True}

@@ -77,7 +77,7 @@ def _verified_patch(config, out, report):
                         if sha(_data(xml))!=digest: raise WorkflowError("JUnit 原始报告已改变。")
     else:
         phases = ("baseline","candidate","targeted") if profile == "polyflow-native-unittest" and "targeted" in evidence else ("baseline","candidate")
-        for phase in phases:
+        for phase in (*phases, "original") if "original" in evidence else phases:
             result=evidence[phase]
             if artifact:=result.get("case_artifact"):
                 raw=out/phase/safe_path(artifact)

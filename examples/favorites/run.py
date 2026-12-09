@@ -65,6 +65,8 @@ def role_player(review_model):
         reason = f"{test_class} 的新增用例与该提交对应，Gradle 执行 {task['executed']} 项。"
         return {"commit": commit, "change_id": docs["change_id"], "evidence_id": docs["evidence_id"],
                 "approved": approved, "standards_met": approved, "reason": reason, "test_brief": [],
+                "maintenance_cost": {"status": "不适用", "explanation": "此脚本只核对 Gradle 用例。",
+                                     "code_evidence": [], "observed": [], "inferred": []},
                 "checks": [{"id": docs["contract"]["acceptance"][0]["id"], "passed": approved,
                             "reason": reason}]}, receipt
     return reply
