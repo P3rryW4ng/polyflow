@@ -23,6 +23,18 @@ def chat_id(value):
     raise ValueError("宿主聊天身份无效。")
 
 
+def request_uuid(value):
+    """Accept either case of the hyphenated request UUID without changing host identity rules."""
+    if isinstance(value, str):
+        try:
+            normalized = str(UUID(value))
+            if normalized == value.lower():
+                return normalized
+        except ValueError:
+            pass
+    raise ValueError("请求 UUID 无效。")
+
+
 @contextmanager
 def locked(state, identity, *, read_only=False):
     identity = chat_id(identity)

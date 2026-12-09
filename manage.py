@@ -250,15 +250,14 @@ def main():
         elif args.action=="resume-android":
             result=server.resume_android_repair(args.run_id,args.retry_of)
         elif args.action=="chat":
-            from chat_session import chat_id, control, dispatch_job
+            from chat_session import chat_id, control, dispatch_job, request_uuid
             identity=chat_id(os.environ.get("CODEX_THREAD_ID"))
             config=server.load_config()
             state=server.state_dir()
             if args.operation=="start":
-                if not args.request_id:
-                    raise ValueError("派单需要当前回合的 request_id。")
+                request_id = request_uuid(args.request_id)
                 result=dispatch_job(state,identity,None,{"title":args.title,
-                    "request_id":f"codex-cli:{identity}:{chat_id(args.request_id)}"},server.start_job)
+                    "request_id":f"codex-cli:{identity}:{request_id}"},server.start_job)
             else:
                 if args.title is not None or args.request_id is not None:
                     raise ValueError("只有派单支持 title 和 request_id。")

@@ -99,5 +99,49 @@ class SkillInstallTests(unittest.TestCase):
         self.assertEqual((self.project / "original").read_text(), "keep")
 
 
+    def test_skill_retries_same_request_uuid_in_either_case(self):
+        (self.source / "workflow.py").write_text(
+            "import os\nfrom pathlib import Path\n"
+            "def run_job(config, title, files, out, *, meter=None):\n"
+            "    with (Path(os.environ['POLYFLOW_STATE']) / 'worker-starts').open('a') as stream:\n"
+            "        stream.write(str(os.getpid()) + '\\n')\n"
+            "    return {'status': 'passed'}\n"
+        )
+        checksum, _ = self.publish("0.1.2")
+        self.call("activate", "--sha256", checksum)
+        state = self.installation / "sample/state"
+        jobs = state / "jobs"
+        title = "请把发货天数为整数 0 时的提示改成「今天发货」，其他输入沿用现有行为。"
+        upper = "85671634-C2C1-479E-B580-E221D700EFA1"
+        lower = "85671634-c2c1-479e-b580-e221d700efa1"
+
+        self.assertFalse(jobs.exists())
+        first = self.call("start", "--request-id", upper, "--title", title)
+        runtime = next((self.installation / "runtimes").iterdir())
+        subprocess.run([sys.executable, "-I", str(runtime / "manage.py"), "--state", str(state),
+                        "status", first["run_id"], "--wait", "10"],
+                       capture_output=True, check=True, timeout=15)
+        request = jobs / first["run_id"] / "request.json"
+        original = request.read_bytes()
+        self.assertEqual(json.loads(original)["title"], title)
+        self.assertEqual(len((state / "worker-starts").read_text().splitlines()), 1)
+
+        retry = self.call("start", "--request-id", lower, "--title", title)
+        self.assertEqual(retry["run_id"], first["run_id"])
+        self.assertEqual(retry["state"], "finished")
+        invalid = self.call("start", "--request-id", "not-a-uuid", "--title", title, ok=False)
+        self.assertIn("请求 UUID 无效", invalid["error"])
+        mismatch = self.call("start", "--request-id", lower, "--title", "另一条需求", ok=False)
+        self.assertIn("已绑定其他输入", mismatch["error"])
+
+        other = {**self.env, "CODEX_THREAD_ID": str(uuid4())}
+        self.assertIsNone(self.call("status", env=other)["run_id"])
+        self.call("start", "--request-id", lower, "--title", title, ok=False, env=other)
+        self.assertEqual(self.call("status")["run_id"], first["run_id"])
+        self.assertEqual([item.name for item in jobs.iterdir()], [first["run_id"]])
+        self.assertEqual(request.read_bytes(), original)
+        self.assertEqual(len((state / "worker-starts").read_text().splitlines()), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
