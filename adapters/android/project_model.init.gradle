@@ -1,0 +1,39 @@
+import groovy.json.JsonOutput
+import org.gradle.api.artifacts.ProjectDependency
+import org.gradle.api.tasks.testing.Test
+
+gradle.projectsEvaluated {
+    if (gradle.parent != null) return
+    def root = gradle.rootProject.projectDir.canonicalFile.toPath()
+    def relative = { File file ->
+        def absolute = file.canonicalFile.toPath()
+        absolute.startsWith(root) ? root.relativize(absolute).toString() : null
+    }
+    def projects = gradle.rootProject.subprojects.toSorted { it.path }.collect { p ->
+        def android = p.extensions.findByName('android')
+        def sourceSets = android?.sourceSets ?: p.extensions.findByName('sourceSets')
+        def sources = [:]
+        sourceSets?.each { set ->
+            if (set.name == 'main' || set.name == 'debug' || set.name == 'test' || set.name == 'testDebug') {
+                def entries = []
+                ['java', 'kotlin', 'res'].each { kind ->
+                    if (set.hasProperty(kind)) entries.addAll(set."$kind".srcDirs.collect(relative))
+                }
+                sources[set.name] = entries.unique()
+            }
+        }
+        def tests = p.tasks.names.findAll { it == 'test' || it ==~ /test[A-Z][A-Za-z0-9]*UnitTest/ }.sort()
+        tests = tests.findAll { name -> p.tasks.named(name).get() instanceof Test }
+        [path: p.path, directory: relative(p.projectDir), android: android != null,
+         sources: sources, tests: tests,
+         dependencies: p.configurations.collectMany {
+             it.dependencies.withType(ProjectDependency).collect { dep ->
+                 dep.metaClass.hasProperty(dep, 'path') ? dep.path : dep.dependencyProject.path
+             }
+         }.unique().sort()]
+    }
+    def included = gradle.includedBuilds.collect { build ->
+        [name: build.name, directory: relative(build.projectDir)]
+    }.sort { it.name }
+    println('POLYFLOW_GRADLE_MODEL=' + JsonOutput.toJson([projects: projects, included_builds: included]))
+}

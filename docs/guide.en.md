@@ -10,6 +10,25 @@ Send the development request in the same chat. Polyflow returns the job ID. Use 
 
 The default release source is [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases) and the default installation root is `~/.local/share/polyflow`. Maintainers can run `python3 build_release.py VERSION OUTPUT_DIR` and attach both files to the corresponding `vVERSION` release. To test unpublished code, set `POLYFLOW_RELEASE_DIR` to a trusted local release directory and `POLYFLOW_SKILL_HOME` to an isolated installation root. A local package test verifies that release artifact.
 
+### Upgrade from v0.1.3
+
+`$polyflow on` updates the installed runtime and keeps the chat's existing job binding. Codex manages the Skill directory separately. To enable clarification replies and Android review rework after v0.1.3, update the Skill as well.
+
+1. Take the entire `skills/polyflow/` directory from the verified source for the same version. Move the installed directory outside the skills directory as a backup, then replace it under the same name. Update `SKILL.md` and `scripts/polyflow.py` together.
+2. Stay in the original chat. On the next turn, use the updated Skill and send `$polyflow on`. Approve the runtime update if prompted. Run `$polyflow status` to check the original job ID. If the runtime was upgraded first, enabling again reuses that version.
+
+For a local candidate, use its local source and release ZIP. For a published release, install the entire Skill from the tag matching the runtime. [Candidate checklist](roadmap.md#下一版候选清单)
+
+### Answer a question on the original job
+
+The local v0.1.4 candidate resumes an ordinary job in the same chat. For a request with a Markdown attachment, use a file in the registered project or requirements directory. Run `$polyflow status` to see the coordinator's question. Reply in the same chat. The Skill reads the current question ID and sends your reply verbatim. The coordinator checks the original sources and your answer before dispatching development. An identical retry returns the same job. A conflicting reply to an answered question is rejected. The current question ID is required. Ordinary v0.1.3 receipts do not provide one. [Verification and scope](roadmap.md)
+
+### Rework an ordinary Android job after review
+
+The local v0.1.4 candidate verifies one rework round in the original chat and job on macOS. The verified scope is one directly changed module, a registered build environment, and the module's Gradle Debug unit tests. Have the matching Gradle distribution, JDK, Android SDK, and local offline dependencies available. To register project properties and a locked local Git dependency, run `python3 manage.py --state STATE register-android-gradle PROFILE.json`. Polyflow verifies the dependency commit against the lockfile at the job's baseline.
+
+When unit tests pass and final review requests changes, send “按终审意见继续修复” in the original chat. Repeating that request returns the same rework round. The independent tester first runs a new regression case on the baseline and the rejected candidate. Once it reproduces the difference, the developer receives the repair. The fixed candidate reruns the module tests, including the original cases and the new case. Use `$polyflow status` to see the first review, the repair, and the new evidence bound to final approval. Verification covers the module's JUnit tests. Device verification uses a separate maintenance workflow. [Candidate checklist](roadmap.md#下一版候选清单) · [Build setup and evidence](architecture.md#哪些判断由程序做)
+
 ## Try the TypeScript shipping example
 
 1. Extract the release ZIP and copy `examples/typescript-shipping` to a temporary directory. You can also copy the directory from the matching source tag. In an ordinary Codex chat, send `$polyflow on` and give the absolute path to the copy.
@@ -36,7 +55,11 @@ Open and trust the printed `console` directory in Codex. Send `$polyflow on` to 
 
 ## Look up a job by ID
 
-Open a new chat in the `console` project bound to the job and send the full job ID as the entire message. The first turn queries `polyflow.status` for the current version without looking up chat history. A patch-only delivery has no candidate commit. Sending the ID only reads status.
+Open a new chat in the `console` project bound to the job and send the full job ID as the entire message. The first turn queries `polyflow.status` for the current version without looking up chat history. Sending the ID only reads status.
+
+In an ordinary chat, `$polyflow status` shows the same delivery summary. When final review passes and write-back is pending, check what was accepted and where write-back would go. For a patch snapshot, the summary shows the candidate ID and test evidence ID. Use `delivery.review_sources.binding` to check their binding to the patch. Jobs delivered as Git commits show the candidate and review commits. The tests must also identify that same commit.
+
+The test line reports actual execution from the runner receipt. For example, “25 tests executed, all passed” comes from the approved Gradle/JUnit evidence. The developer's account is attributed separately. Missing counts in historical receipts appear as unknown.
 
 To see the same receipt in a terminal, replace `RUN_ID` with the job ID.
 
@@ -94,7 +117,7 @@ python3 manage.py --state ../polyflow-state models
 - **Project and inputs.** Git projects need a clean, committed baseline. For an ordinary folder, Polyflow creates a temporary Git snapshot. Use `--input-root` for an attachments directory and `--standards` for your team's standards. Keep the state directory outside the project and shared inputs.
 - **Roles and models.** Ask the console to list models and assignments, then name the role, backend and model to change. The model catalog shows choices. A job receipt identifies the model that actually ran.
 - **Private instructions.** The four public templates are in `private-roles/`. To use internal instructions, pass `--private-root` with a separate directory outside the tool and project repositories containing `coordinator.md`, `developer.md`, `tester.md` and `reviewer.md`. Each role receives its own document and the shared standards.
-- **Project support.** Built-in adapters handle dependency-free Python projects using `unittest` and Node.js projects using `node:test`, with existing tests. The Android adapter handles statically discoverable Kotlin, Java and layout XML and runs Gradle unit tests. It needs a JDK, Android SDK, matching Gradle distribution and cached dependencies. For a standard single-module Go project, add `--adapter "$PWD/adapters/go_standard.py"` at initialization.
+- **Project support.** Built-in adapters handle dependency-free Python projects using `unittest` and Node.js projects using `node:test`, with existing tests. Single-package TypeScript requires macOS, Node.js, npm, `sandbox-exec`, existing Vitest tests, and one identifiable `vitest run` script and configuration. Locked packages need integrity hashes from the official npm registry. Tests run without external network access. [TypeScript example and full conditions](#try-the-typescript-shipping-example) The Android adapter handles statically discoverable Kotlin, Java, and layout XML and runs Gradle unit tests. It needs a JDK, Android SDK, matching Gradle distribution, and offline dependencies. The local candidate also verifies composite-build discovery, registered locked dependencies, and same-job rework for one directly changed module. [Ordinary Android rework scope](#rework-an-ordinary-android-job-after-review) For a standard single-module Go project, add `--adapter "$PWD/adapters/go_standard.py"` at initialization.
 
 Codex role calls have a default deadline of 150 seconds. For longer deliveries, set `POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS` in the environment that starts Polyflow. It accepts integers from 1 to 900. The custom time budget starts after role isolation checks, when the model turn begins.
 
@@ -102,7 +125,7 @@ Codex role calls have a default deadline of 150 seconds. For longer deliveries, 
 
 For an accepted job awaiting archival, ask the console to show each acceptance item alongside its source quote and how to verify it. New jobs expose the quotes and source references in `delivery.acceptance`. Project standards constrain work on the requested behavior. Adding a user-visible feature requires support in the request or its attachments.
 
-Ask the console to show the current coordinator strategy. The default `classic-v1` writes the specification directly. With `extract-check-v1`, the same role and model first extract requirements with sources, then check the original brief for omissions and contradictions. With `markdown-sections-v1`, the coordinator uses Markdown excerpts, line numbers, and heading paths to combine requirements across `##` sections. All three produce the same contract format. Unresolved questions stop the job before development begins.
+Ask the console to show the current coordinator strategy. The default `classic-v1` writes the specification directly. With `extract-check-v1`, the same role and model first extract requirements with sources, then check the original brief for omissions and contradictions. With `markdown-sections-v1`, the coordinator uses Markdown excerpts, line numbers, and heading paths to combine requirements across `##` sections. Splitting into sections still leaves a 190,000-byte limit for the combined source JSON. All three produce the same contract format. Unresolved questions stop the job before development begins.
 
 ```sh
 python3 manage.py --state ../polyflow-state strategy

@@ -127,6 +127,21 @@ def expected_cases(response,tests,requirements):
     return checks
 
 
+def executed_case_statuses(cases, profile):
+    if profile != "python-unittest":
+        return {(case["source"],case["method_name"]):case["status"] for case in cases}
+    by_name = {}
+    for case in cases:
+        source, method = case["source"], case["method_name"]
+        owner = case.get("class_name")
+        names = {method}
+        if owner:
+            names.update((f"{owner}.{method}",f"{owner.rsplit('.', 1)[-1]}.{method}"))
+        for name in names:
+            by_name.setdefault((source,name), []).append(case["status"])
+    return {key:statuses[0] for key,statuses in by_name.items() if len(statuses) == 1}
+
+
 def review_schema(contract,change_id,evidence_id,commit=None):
     schema=deepcopy(REVIEW)
     schema["properties"]["change_id"]={"type":"string","enum":[change_id]}
@@ -260,8 +275,9 @@ def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=N
         if errors:
             raise WorkflowError("Vitest 没有产出有效的运行证据，请查看：" +
                                 "、".join(phase + "/check.log" for phase in errors))
-    actual={(c["source"],c["method_name"]):c["status"] for c in results["candidate"]["cases"]}
-    baseline_fail={(c["source"],c["method_name"]) for c in results["baseline"]["cases"] if c["status"]=="failed"}
+    actual=executed_case_statuses(results["candidate"]["cases"],plan["profile"])
+    baseline=executed_case_statuses(results["baseline"]["cases"],plan["profile"])
+    baseline_fail={key for key,status in baseline.items() if status=="failed"}
     observed=all(actual.get(k)=="passed" for k in expected)
     gate=results["candidate"]["status"]=="passed" and observed and (not (vitest or config.get("require_red")) or (results["baseline"]["status"]=="tests_failed" and bool(baseline_fail&set(expected))))
     change_id=sha(canonical([base,sha(patch),contract,standards]))
@@ -324,15 +340,61 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
                 reason=review["reason"] if not approved else ("" if gate else "实际测试未满足验收门槛。"))
 
 
-def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None):
+def load_clarification(out, checkpoint):
+    """Read only the material pinned when the ordinary coordinator paused."""
+    from archive_job import _data
+    data = {}
+    for name, digest in checkpoint["files"].items():
+        raw = _data(out/name)
+        if sha(raw) != digest:
+            raise WorkflowError("等待澄清期间已固定的需求或合同被修改。")
+        data[name] = json.loads(raw)
+    return data
+
+
+def run_ordinary_job(job, request, running, *, meter=None):
+    out = job/"artifacts"
+    options = {}
+    if "_answer" in running:
+        checkpoint = running["_clarification_checkpoint"]
+        previous = load_clarification(out, checkpoint)
+        answer = running["_answer"]
+        history = previous.get("clarifications.json", [])
+        history.append({"answer":answer,"contract_before_answer":previous["contract.json"]})
+        text = answer["answer"]
+        docs = [*previous["sources.json"],
+                {"name":f"用户答复 {len(history)}","sha256":sha(text.encode()),"warnings":[],
+                 "segments":[{"id":answer["source_ref"],"text":text}]}]
+        options = {"source_docs":docs,"clarification_history":history,"expected_base":checkpoint["base_commit"]}
+    report = run_job(request["config"],request["title"],request["files"],out,meter=meter,**options)
+    if report["status"] == "needs_clarification":
+        decisions = report.get("clarifications", [])
+        report["question_id"] = sha(canonical([job.name,len(decisions),report["questions"]]))
+        names = ["sources.json","contract.json"]
+        if decisions:
+            names.append("clarifications.json")
+        report["clarification_checkpoint"] = {"base_commit":report["base_commit"],
+                                              "files":{name:sha((out/name).read_bytes()) for name in names}}
+        save(out/"report.json",report)
+    return report
+
+
+def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None,
+            clarification_history=None,expected_base=None):
     out=Path(out).resolve()
-    if out.exists() and any(out.iterdir()):raise WorkflowError("作业目录需为空。")
+    if out.exists() and any(out.iterdir()):
+        paused = {"sources.json","contract.json","public-symbols.json","project.json",
+                  "standards.json","report.json","clarifications.json"}
+        if not clarification_history or any(p.name not in paused or p.is_symlink() or not p.is_file() for p in out.iterdir()):
+            raise WorkflowError("作业目录需为空，或仅包含等待澄清的材料。")
     out.mkdir(parents=True,exist_ok=True)
     report={"status":"blocked"}; stage="inspect"; rooms=None
     try:
         folder=Path(config["workspace"]).expanduser().resolve(strict=True)
         rooms=Rooms(folder,config["roles"],config.get("private_root"),meter=meter)
         with view(folder) as (repo,base,workspace_type):
+            if expected_base is not None and base != expected_base:
+                raise WorkflowError("等待澄清期间业务基线已改变。")
             before_review=partial(checkpoint_review,repo,base,checkpoint,report) if checkpoint is not None else None
             plan=inspect_project(repo,base)
             extension=None
@@ -347,6 +409,11 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
             if not docs or len(canonical(docs))>190000:
                 raise WorkflowError("需求资料为空或超过单次输入容量。")
             rooms.check(docs);save(out/"sources.json",docs)
+            if clarification_history:
+                decisions = [row["answer"] for row in clarification_history]
+                rooms.check(clarification_history)
+                save(out/"clarifications.json",clarification_history)
+                report["clarifications"] = decisions
             stage="standards"; standard_cfg=Path(config.get("standards",HERE/"standards.md")).resolve(strict=True)
             if standard_cfg.stat().st_size>48000: raise WorkflowError("标准文件过大。")
             repo_rules=[p for p in plan["public_files"] if PurePosixPath(p).name in ("AGENTS.md","QUALITY.md","CONTRIBUTING.md","STANDARDS.md")]
@@ -358,7 +425,8 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
             save(out/"public-symbols.json",symbols)
             report["coordinator_run"]={}
             contract=prepare_contract(rooms,docs,standards,plan,symbols,
-                                      strategy=configured_strategy(config),trace=report["coordinator_run"])
+                                      strategy=configured_strategy(config),trace=report["coordinator_run"],
+                                      clarifications=report.get("clarifications"))
             save(out/"contract.json",contract)
             if contract["questions"]:
                 report.update(status="needs_clarification",questions=contract["questions"])
@@ -402,6 +470,7 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
     if report.get("status")=="passed":
         names=["contract.json","project.json","public-symbols.json","sources.json","standards.json","evidence.json","review.json","change.patch"]
         if (out/"review-context.json").is_file(): names.append("review-context.json")
+        if clarification_history: names.append("clarifications.json")
         if report["profile"]!="android": names.extend(["developer.patch","tester.patch"])
         report["artifact_sha256"]={name:sha((out/name).read_bytes()) for name in names}
     save(out/"report.json",report)

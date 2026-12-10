@@ -4,6 +4,7 @@ import errno
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -65,7 +66,7 @@ TOOLS = [
     tool("status","查看本次派单状态、岗位用量与公开产物。handoff.reply 是当前交付阶段、代码位置和原工作区写回状态的首轮答复。active_roles 来自尚未结束的岗位调用，空列表表示无，null 表示未知。step 可读取某笔子任务的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
-    tool("answer_job","用用户的答复原话继续同一张等待澄清的双子任务工单。question_id 来自该单当前状态。",
+    tool("answer_job","用用户的答复原话继续等待澄清的普通工单或双子任务。question_id 来自该单当前状态。",
          dict(RID,question_id=STR,answer={"type":"string","minLength":1,"maxLength":12000}),["run_id","question_id","answer"]),
     tool("preview_change","预览已验收补丁对已登记目标的实际文件改动，返回确认所需的候选、测试证据和批准提交。",RID,["run_id"],True),
     tool("apply_change","明确确认后写回到预览的目标。版本单须传回预览中的候选提交、测试证据号和终审提交。",
@@ -320,6 +321,32 @@ def resume_android_repair(run_id, retry_of=None):
     return status(run_id)
 
 
+def resume_android_review(run_id):
+    from android_review_repair import freeze
+    from archive_job import archive_index, job_lock
+    from common import utc_now
+
+    job = job_dir(run_id)
+    config = load_config()
+    with job_lock(job):
+        if archive_index(job,config) is not None:
+            raise ValueError("已归档工单不能续修。")
+        request = read_json(job/"request.json")
+        if binding(request["config"]) != binding(config):
+            raise ValueError("只能续修本聊天所绑定项目的工单。")
+        current = read_json(job/"status.json")
+        if "_review_repair" in current:
+            return _live_status(job,config,request)
+        checkpoint = freeze(job,request,current)
+        with (job/"active.lock").open("r") as active:
+            fcntl.flock(active,fcntl.LOCK_EX)
+            initial = {"state":"running","run_id":run_id,"_meter":job_usage.initial(),
+                       "_review_repair":{**checkpoint,"started_at":utc_now()}}
+            save_json(job/"status.json",initial)
+            _launch_worker(job,active,initial)
+    return status(run_id)
+
+
 def answer_job(run_id, question_id, answer):
     from archive_job import job_lock
     job = job_dir(run_id)
@@ -328,25 +355,34 @@ def answer_job(run_id, question_id, answer):
     config = load_config()
     with job_lock(job):
         request = read_json(job/"request.json")
-        if "subtask_concurrency" not in request or binding(request["config"]) != binding(config):
-            raise ValueError("答复只适用于当前项目的双子任务工单。")
+        if binding(request["config"]) != binding(config) or "subtasks" in request or "android_maintenance" in request:
+            raise ValueError("答复只适用于当前项目的普通工单或双子任务。")
         reply = {"question_id":question_id,"answer":answer}
         current = read_json(job/"status.json")
         result = current.get("result", {})
         decisions = [*current.get("_previous_answers", []), *result.get("clarifications", [])]
         if "_answer" in current:
             decisions.append(current["_answer"])
-        previous = {decision["question_id"]: decision["answer"] for decision in decisions}
+        previous = {decision["question_id"]: decision for decision in decisions}
         if question_id in previous:
-            if previous[question_id] != answer:
+            if previous[question_id]["answer"] != answer:
                 raise ValueError("该澄清问题已收到其他答复。")
             return _live_status(job,config,request)
         if current["state"] != "finished" or result.get("status") != "needs_clarification" or result.get("question_id") != question_id:
             raise ValueError("工单当前没有这个待确认的问题。")
+        checkpoint = None
+        if "subtask_concurrency" not in request:
+            from workflow import load_clarification
+            checkpoint = result["clarification_checkpoint"]
+            load_clarification(job/"artifacts", checkpoint)
+            from common import utc_now
+            reply.update(questions=result["questions"], source_ref=f"answer-{len(previous)+1}", answered_at=utc_now())
         with (job/"active.lock").open("r") as active:
             fcntl.flock(active,fcntl.LOCK_EX)
             initial = {"state":"running","run_id":run_id,"_meter":current["_meter"],"_answer":reply,
-                       "_previous_answers":[{"question_id":key,"answer":text} for key,text in previous.items()]}
+                       "_previous_answers":list(previous.values())}
+            if checkpoint is not None:
+                initial["_clarification_checkpoint"] = checkpoint
             save_json(job/"status.json",initial)
             _launch_worker(job,active,initial)
     return status(run_id)
@@ -360,6 +396,35 @@ class StaleDelivery(ValueError):
 
 class MissingDeliveryEvidence(ValueError):
     pass
+
+
+def _gradle_candidate_counts(evidence):
+    """Read candidate JUnit counts from the verified runner evidence."""
+    rows = evidence.get("tasks")
+    if not isinstance(rows,list) or not rows:
+        return None
+    counts = {"executed":0,"failures":0,"skipped":0}
+    for row in rows:
+        run = row.get("candidate") if isinstance(row,dict) else None
+        if (not isinstance(run,dict) or run.get("status")!="passed"
+                or any(type(run.get(key)) is not int or run[key]<0 for key in counts)
+                or run["executed"]==0 or run["failures"]!=0):
+            return None
+        for key in counts:
+            counts[key] += run[key]
+    return {"status":"passed",**counts,"errors":0}
+
+
+def _patch_subject(report, evidence, review):
+    from common import canonical, sha
+    subject = {"kind":"patch_snapshot"}
+    change = evidence.get("change_id")
+    evidence_id = sha(canonical(evidence))
+    if (isinstance(change,str) and re.fullmatch(r"[0-9a-f]{64}",change)
+            and change==report.get("change_id")==review.get("change_id")
+            and evidence_id==report.get("evidence_id")==review.get("evidence_id")):
+        subject.update(candidate_id=change,evidence_id=evidence_id)
+    return subject
 
 
 def delivery_summary(folder,report):
@@ -390,6 +455,8 @@ def delivery_summary(folder,report):
         checks={**counts,"cases":evidence["tests"]}
     else:
         checks={"gradle_tasks":evidence["checks"]["tasks"]}
+        if candidate_counts := _gradle_candidate_counts(evidence):
+            checks["candidate"] = candidate_counts
     patch=verified("change.patch",raw=True).decode("utf-8")
     delivery = {"summary":contract["summary"],"terms":terms,"acceptance":contract["acceptance"],
             "diff":{"text":patch[:16000],"complete":len(patch)<=16000,"path":"change.patch"},
@@ -419,6 +486,9 @@ def delivery_summary(folder,report):
                 or not evidence.get("patch_sha256") == report.get("patch_sha256") == report["artifact_sha256"]["change.patch"]):
             raise ValueError("终审、测试证据或补丁与该提交的交付记录不一致。")
         delivery["candidate_commit"] = commit
+        delivery["acceptance_subject"] = {"kind":"git_commit"}
+    elif review.get("commit") is None:
+        delivery["acceptance_subject"] = _patch_subject(report,evidence,review)
     if "review-context.json" in report["artifact_sha256"]:
         audit = verified("review-context.json")
         delivery["review_sources"] = {key: audit[key] for key in ("binding", "requests", "deliveries")}
@@ -461,9 +531,11 @@ def handoff_fields(folder, report, delivery=None):
             "writeback":writeback}
 
 
-def _writeback_handoff(job, config, version, report, delivery):
+def _writeback_handoff(job, config, version, report, delivery, *, folder=None):
     from writeback_target import resolve_target
     target, receipts, kind = resolve_target(state_dir(), config, job, version)
+    if folder is not None and kind == "workspace":
+        receipts = folder
     return {"writeback_target": {"kind": kind, "path": str(target)},
             **handoff_fields(receipts, report, delivery)}
 
@@ -480,7 +552,7 @@ def _status_delivery(job, config, version, folder, report, response, *, accepted
             pass
     for key in ("handoff", "delivery", "verification", "candidate_commit", "writeback", "writeback_target"):
         response.pop(key, None)
-    fields = _writeback_handoff(job, config, version, report, delivery)
+    fields = _writeback_handoff(job, config, version, report, delivery,folder=folder)
     header = {key: response[key] for key in ("run_id", "version", "state") if key in response}
     response = {**header, **fields, **response}
     if delivery is not None:
@@ -515,19 +587,32 @@ def _live_status(job, config, request=None, *, usage_only=False):
         return {"run_id":job.name, "state":res["state"], "outcome":job_usage.outcome(res),
                 "problem":job_usage.problem(res, usage.get("operations",())), "usage":usage}
     active_roles = job_usage.active_roles(res)
+    folder=job/"artifacts"
+    if "_review_repair" in res:
+        from android_review_repair import artifact_dir
+        folder=artifact_dir(job,res)
+    repair=res.pop("_review_repair",None)
     res.pop("_meter", None)
     res.pop("_answer", None)
     res.pop("_android_attempt", None)
     res.pop("_android_checkpoint", None)
     res.pop("_previous_answers", None)
+    res.pop("_clarification_checkpoint", None)
     report=res.get("result",{})
-    folder=job/"artifacts"
     response={"run_id":job.name, "state":res["state"], **res,
               "usage":usage, "active_roles":active_roles, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(folder), "status_file":str(job/"status.json")}
     response = _status_delivery(job, config, 1, folder, report, response,
                                accepted=res["state"] == "finished" and report.get("status") == "passed"
                                and bool(report.get("artifact_sha256")))
+    if repair:
+        response["android_review_repair"] = {"attempts":1, "started_at":repair["started_at"],
+             "first":{k:repair[k] for k in ("reason","change_id","evidence_id")},
+             "first_artifacts_dir":str(job/"artifacts"),
+             "current":{k:report[k] for k in ("status","reason","change_id","evidence_id","changed_sources","changed_tests","review_reason") if k in report}}
+        decision=report.get("developer_context",{}).get("decision")
+        if decision:
+            response["android_review_repair"]["current"]["development"]=decision
     if "android_maintenance" in request:
         progress = job/"artifacts"/"android-maintenance"/"progress.json"
         if progress.is_file() and progress.resolve() == progress:
@@ -675,9 +760,12 @@ def work(run_id):
         elif "subtasks" in req:
             from subtask_flow import run_subtasks
             result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"],meter=meter)
+        elif "_review_repair" in running:
+            from android_review_repair import resume
+            result=resume(job,req,running["_review_repair"],meter)
         else:
-            from workflow import run_job
-            result=run_job(req["config"],req["title"],req["files"],job/"artifacts",meter=meter)
+            from workflow import run_ordinary_job
+            result=run_ordinary_job(job,req,running,meter=meter)
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
@@ -686,6 +774,8 @@ def work(run_id):
                      _android_checkpoint=running.get("_android_checkpoint"))
     if "_answer" in running:
         final.update(_answer=running["_answer"], _previous_answers=running["_previous_answers"])
+    if "_review_repair" in running:
+        final["_review_repair"]=running["_review_repair"]
     if meter is not None:
         meter.finish()
         final["_meter"]=raw
@@ -730,7 +820,12 @@ def _change(run_id, *, preview, approval=None):
         options={"preview":True} if preview else {}
         if kind=="copy":
             options.update(target_workspace=target,receipts=receipts)
-        result=apply_job(config,folder/"artifacts",**options)
+        if version==1 and record.get("android_review_repair"):
+            from android_review_repair import artifact_dir
+            artifacts=artifact_dir(job,read_json(job/"status.json"))
+        else:
+            artifacts=folder/"artifacts"
+        result=apply_job(config,artifacts,**options)
         return {**result,"run_id":run_id,"version":version,**authorization,
                 "writeback_target":{"kind":kind,"path":str(target)}}
 

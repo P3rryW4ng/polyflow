@@ -17,6 +17,10 @@ class DiscoveryError(ValueError):
         return str(self)
 
 
+class StaticModelUnavailable(DiscoveryError):
+    """The build needs a sandboxed Gradle model instead of static parsing."""
+
+
 PUBLIC_DOCS = ("PUBLIC-API.md", "CONTRACT.md", "API.md", "README.md", "AGENTS.md")
 CODE = {".java", ".kt"}
 GRADLE_NAMES = ("build.gradle", "build.gradle.kts")
@@ -56,7 +60,7 @@ def relative_dir(path):
 
 def settings_modules(script):
     if re.search(r"\b(includeBuild|includeFlat|buildFileName|settingsEvaluated|beforeProject)\b", script):
-        fail("settings 含复合构建或自定义模块配置，请先提供可验证的模块清单。")
+        raise StaticModelUnavailable("settings 含复合构建或自定义模块配置，需要查询 Gradle 模型。")
     # Conditions that merely select public repositories cannot change project ownership.
     for keyword in ("dependencyResolutionManagement", "pluginManagement"):
         body = blocks(script, keyword)
@@ -175,14 +179,14 @@ def module_kind(script, catalog):
                "org.jetbrains.kotlin.jvm", "org.jetbrains.kotlin.plugin.compose", "org.jetbrains.kotlin.plugin.serialization",
                "org.jetbrains.kotlin.kapt", "kotlin-kapt", "java", "java-library", "jacoco"}
     if ids - allowed:
-        fail("包含尚未适配的 Gradle 插件，无法静态确认依赖与变体：" + "、".join(sorted(ids - allowed)))
+        raise StaticModelUnavailable("约定插件需要 Gradle 模型确认依赖与变体。")
     if ids & {"com.android.application", "com.android.library"}:
         return "android"
     plugin_block = blocks(script, "plugins")
     if ids & {"org.jetbrains.kotlin.jvm", "java", "java-library"} or re.search(
             r'\bjava\s*-\s*library|\x60java-library\x60|(?:^|[;\s])java(?:[;\s]|$)|kotlin\(\s*"jvm"\s*\)', plugin_block):
         return "jvm"
-    fail("发现未经识别的 Gradle 插件（如约定插件）；无法确认模块变体及其测试任务。")
+    raise StaticModelUnavailable("无法静态确认约定插件的模块变体和测试任务。")
 
 
 def semantic_evidence(text, docs):
@@ -332,7 +336,7 @@ def discover(repo, base, requirement, acceptance, *, bound_paths=()):
             if re.search(r"\b(dependencies|apply|project|android|plugins|afterEvaluate)\b", body):
                 fail("根脚本动态修改子模块构建，请通过受控 Gradle 模型接入该项目。")
     if any(p.startswith("buildSrc/") for p in files):
-        fail("包含 buildSrc 的工程需要受控 Gradle 模型适配，无法仅从静态脚本确认依赖。")
+        raise StaticModelUnavailable("包含 buildSrc 的工程需要查询 Gradle 模型。")
     text = "\n".join([requirement, *acceptance])
     query_tokens = {t.casefold() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", text)} - GENERIC
     for name, directory in dirs.items():

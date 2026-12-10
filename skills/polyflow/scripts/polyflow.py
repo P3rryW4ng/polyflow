@@ -224,9 +224,14 @@ def main():
             command.add_argument("--sha256", required=True)
     commands.add_parser("status")
     commands.add_parser("off")
+    commands.add_parser("repair-android")
     start = commands.add_parser("start")
     start.add_argument("--request-id", required=True)
-    start.add_argument("--title", required=True)
+    start.add_argument("--title", default="")
+    start.add_argument("--file", action="append", default=[])
+    answer = commands.add_parser("answer")
+    answer.add_argument("--question-id", required=True)
+    answer.add_argument("--answer", required=True)
     args = parser.parse_args()
     root = location(os.environ.get("POLYFLOW_SKILL_HOME", "~/.local/share/polyflow"))
     try:
@@ -239,11 +244,17 @@ def main():
             release = installed(root)
             ref, workspace, state = project(root, identity, None)
             if release and ref.is_file() and (state / "config.json").is_file():
-                request = ("--title", args.title, "--request-id", args.request_id) if args.command == "start" else ()
+                request = []
+                if args.command == "start":
+                    request.extend(("--title="+args.title,"--request-id="+args.request_id))
+                    for path in args.file:
+                        request.append("--file="+path)
+                elif args.command == "answer":
+                    request.extend(("--question-id="+args.question_id,"--answer="+args.answer))
                 result = chat(runtime_dir(root, release), release, identity, workspace, state,
                               args.command, *request)
-            elif args.command == "start":
-                raise ValueError("当前聊天已关闭，请先发送 $polyflow on。")
+            elif args.command in {"start","answer","repair-android"}:
+                raise ValueError("当前聊天没有已安装且绑定的 Polyflow 项目，请先发送 $polyflow on。")
             else:
                 result = {**EMPTY, "chat_id": identity, "version": release["version"] if release else None}
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:

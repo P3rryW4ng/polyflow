@@ -67,6 +67,22 @@ def _product_delivery(job, config, response):
     return {}
 
 
+def _tested_candidate(delivery):
+    tests = delivery.get("actual_tests", {})
+    candidate = tests.get("candidate")
+    if not isinstance(candidate,dict):
+        return None
+    executed, failures, skipped = (candidate.get(key) for key in ("executed","failures","skipped"))
+    errors = candidate.get("errors")
+    if (any(type(value) is not int or value < 0 for value in (executed,failures,skipped,errors))
+            or executed == 0 or failures+errors > executed):
+        return None
+    source = "Gradle/JUnit" if "gradle_tasks" in tests else "测试回执"
+    result = "全部通过" if failures==errors==skipped==0 and candidate.get("status")=="passed" else (
+        f"{executed-failures-errors} 项通过、{failures+errors} 项失败，另有 {skipped} 项跳过")
+    return f"测试岗实测（{source}）：执行 {executed} 项，{result}"
+
+
 def summarize(job, config, response, *, original_writeback=None, review_mismatch=None):
     report = response.get("result", {})
     state = response["state"]
@@ -154,11 +170,27 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
 
     writeback_labels = {"applied": "已写回", "not_applied": "未写回", "not_needed": "未写回（无代码改动）"}
     writeback = writeback_labels.get(original_writeback, UNKNOWN)
-    reply = "\n".join((message, f"代码保存位置：{code or UNKNOWN}", f"原工作区写回：{writeback}",
-                      f"候选提交：{candidate or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
-                      f"终审提交：{review_commit or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
-                      f"写回目标：{target or UNKNOWN}"))
-    delivery_review = response.get("delivery", {}).get("review")
+    delivery = response.get("delivery", {})
+    subject = delivery.get("acceptance_subject")
+    lines = [message]
+    if subject and subject["kind"] == "patch_snapshot":
+        lines.extend(("验收对象：补丁快照", f"候选标识：{subject.get('candidate_id') or UNKNOWN}",
+                      f"测试证据号：{subject.get('evidence_id') or UNKNOWN}"))
+    elif subject and subject["kind"] == "git_commit":
+        lines.append("验收对象：Git 提交")
+    if subject:
+        tested = _tested_candidate(delivery)
+        if tested:
+            lines.append(tested)
+        elif "gradle_tasks" in delivery["actual_tests"]:
+            lines.append(f"测试岗实测（Gradle/JUnit）：执行项数{UNKNOWN}")
+    lines.extend((f"代码保存位置：{code or UNKNOWN}", f"原工作区写回：{writeback}"))
+    if not subject or subject["kind"] != "patch_snapshot":
+        lines.extend((f"候选提交：{candidate or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
+                      f"终审提交：{review_commit or ('无' if phase == BASELINE_DONE else UNKNOWN)}"))
+    lines.append(f"写回目标：{target or UNKNOWN}")
+    reply = "\n".join(lines)
+    delivery_review = delivery.get("review")
     if isinstance(delivery_review, dict):
         cost = delivery_review.get("maintenance_cost")
         cost_status = "未采集" if "maintenance_cost" not in delivery_review else UNKNOWN
@@ -168,4 +200,5 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     return {"phase": phase, "code_location": code, "original_writeback": original_writeback
             if original_writeback in writeback_labels else "unknown",
             "candidate_commit": candidate, "review_commit": review_commit,
-            "writeback_target": target, "reply": reply}
+            "writeback_target": target, "reply": reply,
+            **({"acceptance_subject":subject} if subject else {})}

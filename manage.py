@@ -153,6 +153,22 @@ def init(workspace=None,input_root=None,standards=None,policy=None,require_red=F
             "next":"在 Codex 中打开并信任 console 目录，通过同一聊天发送需求和附件路径。"}
 
 
+def register_android_gradle(profile_path):
+    from android_bridge import validate_gradle_profile
+
+    path = _existing(profile_path, directory=False)
+    raw = path.read_bytes()
+    if len(raw) > 16000:
+        raise ValueError("Gradle 项目配置过大。")
+    profile = json.loads(raw)
+    with server.assignment_lock():
+        conf = server.load_config()
+        evidence = validate_gradle_profile(Path(conf["workspace"]), profile)
+        server.save_json(server.state_dir()/"config.json", {**conf, "android_gradle":profile})
+    return {"workspace":conf["workspace"], "profile_source":str(path),
+            "profile_sha256":hashlib.sha256(raw).hexdigest(), "environment":evidence}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version",action="version",version=runtime_version())
@@ -175,6 +191,8 @@ def main():
     p=cmd("set-strategy")
     p.add_argument("strategy", choices=list(server.STRATEGIES))
     cmd("inspect")
+    p=cmd("register-android-gradle")
+    p.add_argument("profile",type=Path,help="操作者确认的离线 Android Gradle 项目配置 JSON")
     p=cmd("set",["set-roles"])
     p.add_argument("role",choices=server.ROLES)
     p.add_argument("backend")
@@ -189,9 +207,12 @@ def main():
     p.add_argument("--android-source", action="append", help="受控维护的生产文件相对路径，可重复")
     p.add_argument("--android-context", action="append", help="供岗位只读的相关源码路径，可重复")
     p=cmd("chat")
-    p.add_argument("operation",choices=("on","off","status","start"))
+    p.add_argument("operation",choices=("on","off","status","start","answer","repair-android"))
     p.add_argument("--title")
     p.add_argument("--request-id")
+    p.add_argument("--file",action="append",default=[])
+    p.add_argument("--question-id")
+    p.add_argument("--answer")
     p=cmd("resume-android")
     p.add_argument("run_id")
     p.add_argument("--retry-of", type=int)
@@ -228,6 +249,8 @@ def main():
         if args.action=="init":
             result=init(args.workspace,args.input_root,args.standards,args.policy,args.require_red,args.adapter,
                         args.private_root,args.writeback_copy,headless=args.headless)
+        elif args.action=="register-android-gradle":
+            result=register_android_gradle(args.profile)
         elif args.action=="models":
             result=server.list_models()
         elif args.action=="roles":
@@ -250,17 +273,23 @@ def main():
         elif args.action=="resume-android":
             result=server.resume_android_repair(args.run_id,args.retry_of)
         elif args.action=="chat":
-            from chat_session import chat_id, control, dispatch_job, request_uuid
+            from chat_session import answer_bound_job, chat_id, control, dispatch_job, repair_bound_android_job, request_uuid
             identity=chat_id(os.environ.get("CODEX_THREAD_ID"))
             config=server.load_config()
             state=server.state_dir()
+            if args.operation!="answer" and (args.question_id is not None or args.answer is not None):
+                raise ValueError("只有答复支持问题编号和答复原话。")
+            if args.operation!="start" and (args.title is not None or args.request_id is not None or args.file):
+                raise ValueError("只有派单支持 title、request_id 和附件。")
             if args.operation=="start":
                 request_id = request_uuid(args.request_id)
-                result=dispatch_job(state,identity,None,{"title":args.title,
+                result=dispatch_job(state,identity,None,{"title":args.title or "", "files":args.file,
                     "request_id":f"codex-cli:{identity}:{request_id}"},server.start_job)
+            elif args.operation=="answer":
+                result=answer_bound_job(state,identity,args.question_id,args.answer,server.answer_job)
+            elif args.operation=="repair-android":
+                result=repair_bound_android_job(state,identity,server.resume_android_review)
             else:
-                if args.title is not None or args.request_id is not None:
-                    raise ValueError("只有派单支持 title 和 request_id。")
                 result=control(f"chat_{args.operation}",state,identity,server.status)
             result={**result,"chat_id":identity,"workspace":config["workspace"],"version":runtime_version()}
         elif args.action=="status":

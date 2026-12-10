@@ -165,6 +165,7 @@ def _generic_suite(tree, commit, config, out, fixed_test=None):
 
 def _regression(tree, commit, config, accepted, out, profile, *, fixed_test=None, required_tests=()):
     from rooms import Rooms
+    from workflow import executed_case_statuses
     rooms = Rooms(tree, config["roles"], config.get("private_root"))
     expected = {(test["source"], test["method"]) for test in required_tests}
     for evidence in accepted:
@@ -211,11 +212,15 @@ def _regression(tree, commit, config, accepted, out, profile, *, fixed_test=None
             row["task"] = result["task"]
         summary["runs"].append(row)
         summary["executed"] += row["executed"]
+        if profile == "python-unittest":
+            statuses = executed_case_statuses(result["cases"], profile)
+            passed.update(key for key,status in statuses.items() if status == "passed")
         for case in result["cases"]:
             identity = ((result["task"], case["class_name"], case["method_name"]) if android
                         else (case["source"], case["method_name"]))
             if case["status"] == "passed":
-                passed.add(identity)
+                if profile != "python-unittest":
+                    passed.add(identity)
                 if not android:
                     passed.add((case["source"], case.get("class_name", ""), case["method_name"]))
             summary["cases"].append({**case, **({"task": result["task"]} if android else {})})

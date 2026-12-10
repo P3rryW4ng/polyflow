@@ -14,7 +14,7 @@ import managed_worktrees
 
 PUBLIC = {"contract.json", "project.json", "sources.json", "standards.json", "evidence.json",
           "review.json", "change.patch"}
-OPTIONAL = {"public-symbols.json", "developer.patch", "tester.patch", "review-context.json"}
+OPTIONAL = {"public-symbols.json", "developer.patch", "tester.patch", "review-context.json", "clarifications.json"}
 ANDROID = {"task.json", "discovery.json", "change.patch", "production.patch", "tests.patch",
            "gradle-evidence.json", "review.json", "report.json"}
 PHASES = ("baseline", "candidate")

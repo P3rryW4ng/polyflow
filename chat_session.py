@@ -84,6 +84,33 @@ def control(command, state, identity, status):
             if snapshot is not None:
                 result["handoff"] = snapshot["handoff"]
                 lines.append(snapshot["handoff"]["reply"])
+                pending = snapshot.get("result", {})
+                if (snapshot["state"] == "finished" and pending.get("status") == "needs_clarification"
+                        and pending.get("question_id") and pending.get("questions")):
+                    result["pending_question"] = {key:pending[key] for key in ("question_id","questions")}
+                    lines.extend(pending["questions"])
+                rework = snapshot.get("android_review_repair")
+                if rework:
+                    result["android_review_repair"] = rework
+                    lines.extend((f"返工轮数：{rework['attempts']}",f"首轮退回：{rework['first']['reason']}"))
+                    current = rework["current"]
+                    subject = snapshot["handoff"].get("acceptance_subject", {})
+                    if current.get("change_id") and current["change_id"] != subject.get("candidate_id"):
+                        lines.append("返工候选："+current["change_id"])
+                    if current.get("evidence_id") and current["evidence_id"] != subject.get("evidence_id"):
+                        lines.append("返工测试证据："+current["evidence_id"])
+                    if current.get("changed_sources"):
+                        lines.append("返工改动："+ "、".join(current["changed_sources"]))
+                    if current.get("development"):
+                        lines.append("开发者自述："+current["development"])
+                    if current.get("review_reason"):
+                        lines.append("终审意见："+current["review_reason"])
+                    elif current.get("reason"):
+                        lines.append("本轮结果："+current["reason"])
+                elif (snapshot["state"] == "finished" and pending.get("profile") == "android"
+                      and pending.get("failure_kind") == "review_changes_requested"):
+                    result["can_repair_android_review"] = True
+                    lines.append("终审退回："+pending["reason"])
             result["active_roles"] = roles
             active = "未知" if roles is None else "、".join(ROLES[role] for role in roles) or "无"
             lines.append(f"当前在岗：{active}")
@@ -101,3 +128,16 @@ def dispatch_job(state, identity, turn_id, arguments, start):
         if record["run_id"] != run_id:
             save(path, {**record, "run_id": run_id})
         return result
+
+
+def answer_bound_job(state, identity, question_id, answer, consume):
+    with locked(state, identity, read_only=True) as (_, record):
+        if not record["run_id"]:
+            raise ValueError("当前聊天没有绑定工单。")
+        return consume(record["run_id"], question_id, answer)
+
+def repair_bound_android_job(state, identity, consume):
+    with locked(state,identity,read_only=True) as (_,record):
+        if not record["run_id"]:
+            raise ValueError("当前聊天没有绑定工单。")
+        return consume(record["run_id"])

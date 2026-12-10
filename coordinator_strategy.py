@@ -236,7 +236,7 @@ def configured_strategy(config):
     return resolve_strategy(config.get("coordinator_strategy", DEFAULT_STRATEGY))
 
 
-def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_STRATEGY, trace=None):
+def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_STRATEGY, trace=None, clarifications=None):
     name = resolve_strategy(strategy)
     audit = {} if trace is None else trace
     implementation = STRATEGIES[name]
@@ -244,8 +244,15 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
     payload = {"role_contract": COORD_GUIDE, "requirement_sources": docs, "standards": standards,
                "project": {**{k: plan[k] for k in ("kind", "profile", "modules", "evidence")}, "public_symbols": symbols,
                            **({"architecture": plan["architecture"]} if "architecture" in plan else {})}}
+    if clarifications:
+        payload["clarifications"] = clarifications
+        if rooms.meter is not None:
+            audit["meter_offset"] = len(rooms.meter.raw["calls"]) - len(rooms.calls)
 
     def call(stage, materials, schema, validate):
+        if clarifications:
+            materials = {**materials, "role_contract": materials["role_contract"] +
+                "\nclarifications 关联原问题和用户答复。用答复解决对应的歧义，并在受影响的验收项逐字引用 source_ref 指向的答复及相关原文。保留未受影响的原有要求。仅在还有实际歧义时继续提问。"}
         for attempt in (1, 2):
             index = len(rooms.calls)
             record = {"name": stage, "attempt": attempt, "input_sha256": sha(canonical(materials)), "status": "started"}

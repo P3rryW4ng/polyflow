@@ -261,8 +261,10 @@ class Broker:
         call_role = self.dispatch if dispatch is None else dispatch
         docs = deepcopy({**self.shared, **extra, "private_note": self.read_note(role, role)})
         scope = SCOPES[role]
-        if role == "developer" and "source_selection" in extra:
-            scope = scope | {"source_selection"}
+        if role == "developer":
+            scope = scope | (extra.keys() & {"source_selection","review_rework"})
+        if role == "tester" and {"rejected_review","repair_instruction"} <= extra.keys():
+            scope = scope | {"rejected_review","repair_instruction"}
         if role == "reviewer" and "commit" in extra:
             scope = scope | {"commit", "parent_commit"}
         if set(docs) != scope:
@@ -283,7 +285,7 @@ class Broker:
         return value
 
 
-def development_delivery(broker, originals, roots, contexts, direct, config, requirement, model, mode, report, acceptance=()):
+def development_delivery(broker, originals, roots, contexts, direct, config, requirement, model, mode, report, acceptance=(), feedback=None):
     from android_context import select_sources
     strategy = config.get("developer_context_mode", "auto")
     explain = config.get("developer_explain", False)
@@ -292,18 +294,24 @@ def development_delivery(broker, originals, roots, contexts, direct, config, req
     eligible = sorted(p for p in originals if allowed_edit(p, roots, "developer"))
     context = select_sources(originals, eligible, [i["module_dir"] for i in direct.values()],
                              config.get("developer_context_request") or requirement, strategy, "\n".join([requirement, *acceptance]))
+    scope_focus = sorted(set(eligible) & set(config.get("model_focus", ())))
+    if scope_focus:
+        context = {"mode":"gradle-model","reason":"使用主构建模型和已核对的需求源码线索。",
+                   "production_files":scope_focus}
     selected = context["production_files"]
-    focused = context["mode"] == "entry"
+    focused = context["mode"] in {"entry","gradle-model"}
     remaining = sorted(set(eligible) - set(selected)) if focused else []
     context.update(public_files=sorted(contexts), name_only_files=remaining, deliveries=[], total_production_bytes=0)
     report["developer_context"] = context
     for attempt in range(2):
         docs = {"production_sources": texts(originals, selected), "owned_roots": roots}
+        if feedback is not None:
+            docs["review_rework"] = feedback
         schema = dict(DEV_SCHEMA["properties"])
         if explain or focused:
             schema["decision"] = dict(STRING, description="简述实际选择的实现方式，引用所见入口或调用关系作为依据。")
         if focused:
-            route = {k: context[k] for k in ("manifest", "entry", "edges", "ui_evidence")}
+            route = {k: context[k] for k in ("manifest", "entry", "edges", "ui_evidence") if k in context}
             if attempt == 0:
                 # Names only; file bodies must be explicitly requested within the approved snapshot.
                 schema["read_more"] = {"type": "array", "items": STRING}
@@ -394,17 +402,28 @@ def expected_methods(value, edited, originals, direct, acceptance_ids=None):
             raise WorkflowError("测试用例没有绑定到直接变更模块的任务。")
         clazz, method = item["class_name"], item["method_name"]
         if not isinstance(clazz, str) or not isinstance(method, str) or not re.fullmatch(
-                IDENT + r"(?:\." + IDENT + ")*", clazz) or not re.fullmatch(IDENT, method):
-            raise WorkflowError("本版本要求普通 JVM 类名和非参数化单元测试方法名。")
+                IDENT + r"(?:\." + IDENT + ")*", clazz):
+            raise WorkflowError("测试身份需要普通 JVM 类名和非参数化单元测试方法名。")
+        if method.startswith("`") and method.endswith("`"):
+            method = method[1:-1]
         package, _, short = clazz.rpartition(".")
         prefix = module_prefix(direct[task]["module_dir"]) + "src/"
         source = next((p for p, (src, _) in edited.items() if p.startswith(prefix)
                        and PurePosixPath(p).stem == short and java_package(src.decode()) == package), None)
         if not source:
             raise WorkflowError("声明的测试类与测试者实际交付的源码不符。")
-        signature = r"\b(?:void|fun)\s+" + re.escape(method) + r"\s*\("
+        signature = None
+        if re.fullmatch(IDENT, method):
+            signature = r"\b(?:void|fun)\s+" + re.escape(method) + r"\s*\("
+        if (source.endswith(".kt") and 1 <= len(method) <= 160 and method == method.strip()
+                and method.isprintable() and not any(c in method for c in r".;/[]<>\:`")):
+            escaped = r"\bfun\s+`" + re.escape(method) + r"`\s*\("
+            signature = f"(?:{signature}|{escaped})" if signature else escaped
+        if signature is None:
+            raise WorkflowError("测试身份需要普通 JVM 类名和非参数化单元测试方法名。")
         if not re.search(signature, edited[source][0].decode()):
             raise WorkflowError("声明的测试方法没有对应到交付源码。")
+        item["method_name"] = method
         key = (clazz, method)
         if key in requested[task]:
             raise WorkflowError("测试者重复声明了同一模块的用例。")
@@ -436,7 +455,9 @@ def task_plan(plan):
         task, module, directory = (item[k] for k in ("task", "module", "module_dir"))
         if not isinstance(module, str) or not re.fullmatch(r":(?:[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)*)?", module):
             raise WorkflowError("发现的 Gradle 模块路径无效。")
-        if (task not in {module.rstrip(":") + ":testDebugUnitTest", module.rstrip(":") + ":test"}
+        registered = plan.get("registered_tasks", {}).get(module, ())
+        model_task = (task in registered and re.fullmatch(re.escape(module)+r":test[A-Z][A-Za-z0-9]*DebugUnitTest",task))
+        if (task not in {module.rstrip(":") + ":testDebugUnitTest", module.rstrip(":") + ":test"} and not model_task
                 or item["role"] not in {"changed", "dependent"}):
             raise WorkflowError("只接受已发现模块的 Android Debug 单测或 JVM 单测任务。")
         prefix = module_prefix(directory)
@@ -496,7 +517,7 @@ def gradle_phase(workspace, files, item, config, run_dir, relative, broker):
     return result
 
 
-def run_tasks(temp, run_dir, config, records, originals, tests, changes, requested, added, broker):
+def run_tasks(temp, run_dir, config, records, originals, tests, changes, requested, added, broker, *, seed_workspace=None):
     results, checks, artifacts = [], [], {}
     for index, item in enumerate(records, start=1):
         task = item["task"]
@@ -507,7 +528,10 @@ def run_tasks(temp, run_dir, config, records, originals, tests, changes, request
             relative = f"gradle/{index:02d}/{phase}"
             files = {**originals, **(tests if phase == "baseline" else changes)}
             with tempfile.TemporaryDirectory(dir=temp, prefix=f"module-{index}-{phase}-") as work:
-                entry[phase] = gradle_phase(Path(work), files, item, config, run_dir, relative, broker)
+                work = Path(work).resolve()
+                if seed_workspace:
+                    seed_workspace(work)
+                entry[phase] = gradle_phase(work, files, item, config, run_dir, relative, broker)
             artifacts[task][phase] = relative + "/gradle.json"
         candidate = entry["candidate"]
         passing = observe(candidate, "passed")
@@ -545,8 +569,9 @@ def create_patch(scratch, baseline, changes):
 
 
 def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_id=None, *,
-                dispatch, before_review=None, review_dispatch=None, test_acceptance_ids=None, bound_paths=()):
-    from android_discovery import discover
+                dispatch, before_review=None, review_dispatch=None, test_acceptance_ids=None, bound_paths=(),
+                scope_selector=None, repair=None):
+    from android_discovery import StaticModelUnavailable, discover
 
     run_dir = Path(run_dir).resolve()
     run_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -586,7 +611,52 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["stages"][stage] = "passed"
 
         stage = "discovery"
-        plan = discover(trusted_repo, base, requirement, acceptance, bound_paths=bound_paths)
+        seed_workspace = None
+        if "android_gradle" in config:
+            from gradle_model import export_baseline, local_dependency_roots
+            from gradle_project import resolve
+
+            environment = resolve(trusted_repo,base,config["android_gradle"])
+            report["gradle_environment"] = environment
+            dependency_roots = local_dependency_roots(trusted_repo,base)
+            config.update(gradle_environment=environment,
+                          gradle_timeout_seconds=environment["timeout_seconds"],
+                          use_installed_toolchains=True,use_installed_node=bool(dependency_roots),
+                          copied_dependency_roots=dependency_roots)
+            seed_workspace = partial(export_baseline,trusted_repo,base,dependency_roots=dependency_roots,
+                                     gradle_environment=environment)
+        if repair is not None:
+            plan = repair["plan"]
+            prior = repair["first_evidence"].get("gradle_environment")
+            if prior != config.get("gradle_environment"):
+                raise WorkflowError("当前 Gradle 环境与首轮锁定证据不同。")
+            if seed_workspace is None:
+                from gradle_model import export_baseline, local_dependency_roots
+                dependency_roots = local_dependency_roots(trusted_repo,base)
+                seed_workspace = partial(export_baseline,trusted_repo,base,dependency_roots=dependency_roots)
+                config.update(use_installed_toolchains=True,use_installed_node=bool(dependency_roots),
+                              copied_dependency_roots=dependency_roots)
+            config["model_focus"] = repair["first_report"]["changed_production"]
+            if repair["first_model"] is not None:
+                model = repair["first_evidence"]["model_discovery"]
+                if sha(repair["first_model"]) != model["sha256"]:
+                    raise WorkflowError("首轮 Gradle 模型证据的摘要不符。")
+                (run_dir/"gradle-model.json").write_bytes(repair["first_model"])
+                report["model_discovery"] = model
+        else:
+            try:
+                plan = discover(trusted_repo, base, requirement, acceptance, bound_paths=bound_paths)
+            except StaticModelUnavailable as error:
+                from gradle_model import export_baseline, query_model, scoped_plan
+                report["model_discovery"] = {"method":"offline-gradle","static_limit":str(error),"status":"querying"}
+                model, dependency_roots, digest = query_model(trusted_repo,base,config,run_dir)
+                report["model_discovery"].update(status="queried",artifact="gradle-model.json",sha256=digest)
+                plan = scoped_plan(trusted_repo,base,model,requirement,acceptance,scope_selector,bound_paths=bound_paths)
+                report["model_discovery"].update(status="scoped",included_builds=model["included_builds"])
+                seed_workspace = partial(export_baseline,trusted_repo,base,dependency_roots=dependency_roots,
+                                         gradle_environment=config.get("gradle_environment"))
+                config.update(use_installed_toolchains=True,use_installed_node=bool(dependency_roots),
+                              copied_dependency_roots=dependency_roots,require_red=True,model_focus=plan["model_focus"])
         broker.check_public(plan)
         records, direct = task_plan(plan)
         originals, proots, troots, contexts = snapshot(trusted_repo, base, plan)
@@ -603,25 +673,55 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["artifacts"]["discovery"] = "discovery.json"
         report["stages"][stage] = "passed"
 
-        stage = "developer"
-        production = development_delivery(broker, originals, proots, contexts, direct, config,
-                                          requirement, models[stage], mode, report, acceptance)
-        if any(not any(p.startswith(module_prefix(i["module_dir"]) + "src/") for p in production)
-               for i in direct.values()):
-            raise WorkflowError("开发交付未覆盖发现的每个直接变更模块，请核对需求、模块划分和改动。")
-        report["stages"][stage] = "delivered"
+        if seed_workspace and repair is None:
+            from gradle_model import failure_detail
+            stage = "baseline"
+            report["baseline_probe"] = []
+            for index,item in enumerate(direct.values(),1):
+                relative = f"model-baseline/{index:02d}"
+                with tempfile.TemporaryDirectory(prefix="android-model-baseline-") as tmp:
+                    work = Path(tmp).resolve()
+                    seed_workspace(work)
+                    result = gradle_phase(work,{},item,config,run_dir,relative,broker)
+                report["baseline_probe"].append(result)
+                if result["status"] == "error":
+                    log = run_dir/relative/"gradle.log"
+                    detail = failure_detail(log) if log.is_file() else ""
+                    raise WorkflowError("基线 Gradle 单测未产出可验证用例："+(detail or result.get("summary","请查看基线日志。")))
+            report["stages"][stage] = "executed"
 
-        stage = "tester"
-        delivery = broker.call(stage, {"existing_tests":texts(originals, [p for p in originals if allowed_edit(p, troots, stage)]),
-                                      "owned_roots":troots, "gradle_tasks":list(direct.values())}, test_delivery_schema(test_acceptance_ids),
-                               models[stage], mode, report)
-        requested_tasks = delivery["gradle_tasks"]
-        if (not isinstance(requested_tasks, list) or not all(isinstance(t, str) for t in requested_tasks)
-                or sorted(requested_tasks) != sorted(direct)):
-            raise WorkflowError("测试者请求的 Gradle 任务须恰好覆盖所有直接变更模块。")
-        tests = edits(delivery, troots, originals, stage)
-        requested, new_tests = expected_methods(delivery, tests, originals, direct, test_acceptance_ids)
-        report["stages"][stage] = "requested_gradle"
+        if repair is not None:
+            from android_repair_phase import reproduce
+            stage = "reproduction"
+            tests, requested, expected, feedback = reproduce(
+                broker,originals,proots,troots,direct,config,repair,models,mode,report,seed_workspace,run_dir)
+            stage = "developer"
+            production = development_delivery(broker,originals,proots,contexts,direct,config,requirement,
+                                              models[stage],mode,report,acceptance,feedback=feedback)
+            report["stages"][stage] = "delivered"
+        else:
+            stage = "developer"
+            production = development_delivery(broker, originals, proots, contexts, direct, config,
+                                              requirement, models[stage], mode, report, acceptance)
+            if any(not any(p.startswith(module_prefix(i["module_dir"]) + "src/") for p in production)
+                   for i in direct.values()):
+                raise WorkflowError("开发交付未覆盖发现的每个直接变更模块，请核对需求、模块划分和改动。")
+            report["stages"][stage] = "delivered"
+
+            stage = "tester"
+            existing_tests = [p for p in originals if allowed_edit(p, troots, stage)]
+            if plan.get("model_tests"):
+                existing_tests = sorted(set(existing_tests) & set(plan["model_tests"]))
+            delivery = broker.call(stage, {"existing_tests":texts(originals, existing_tests),
+                                          "owned_roots":troots, "gradle_tasks":list(direct.values())}, test_delivery_schema(test_acceptance_ids),
+                                   models[stage], mode, report)
+            requested_tasks = delivery["gradle_tasks"]
+            if (not isinstance(requested_tasks, list) or not all(isinstance(t, str) for t in requested_tasks)
+                    or sorted(requested_tasks) != sorted(direct)):
+                raise WorkflowError("测试者请求的 Gradle 任务须恰好覆盖所有直接变更模块。")
+            tests = edits(delivery, troots, originals, stage)
+            requested, new_tests = expected_methods(delivery, tests, originals, direct, test_acceptance_ids)
+            report["stages"][stage] = "requested_gradle"
         combined = {**production, **tests}
         check_aliases(set(originals) | set(combined))
 
@@ -645,13 +745,43 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
             report["stages"][stage] = "captured"
 
             stage = "gradle"
-            results, checks, artifacts = run_tasks(temp, run_dir, config, records, originals, tests,
-                                                   combined, requested, new_tests, broker)
+            if repair is not None:
+                from android_repair_phase import cases
+                task, item = next(iter(direct.items()))
+                with tempfile.TemporaryDirectory(dir=temp,prefix="android-repaired-") as work:
+                    root=Path(work).resolve()
+                    seed_workspace(root)
+                    candidate=gradle_phase(root,combined,item,config,run_dir,"gradle/01/candidate",broker)
+                passed=(candidate["status"]=="passed" and candidate["executed"]==len(expected)
+                        and candidate["skipped"]==0 and cases(candidate)==expected
+                        and change!=repair["review"]["change_id"])
+                previous=report["reproduction"]
+                checks=[{**item,"baseline":previous["baseline"]["status"],"rejected":previous["rejected"]["status"],
+                         "candidate":candidate["status"],"passed":passed,"requested_tests_passed":passed,
+                         "new_test_failed_on_baseline":False,"new_test_failed_on_rejected":True,
+                         "declared_tests":[list(pair) for pair in sorted(requested[task])]}]
+                results=[{**item,**previous,"candidate":candidate,"checks":checks[0]}]
+                artifacts={task:{phase:entry["artifact_dir"]+"/gradle.json" for phase,entry in
+                                 {**previous,"candidate":candidate}.items()}}
+            else:
+                results, checks, artifacts = run_tasks(temp, run_dir, config, records, originals, tests,
+                                                       combined, requested, new_tests, broker, seed_workspace=seed_workspace)
         gate = all(row["passed"] for row in checks)
         report["gradle"] = {"passed":gate, "tasks":checks, "require_red":config.get("require_red", False)}
         report["artifacts"]["gradle_tasks"] = artifacts
         evidence = {"base_commit":base, "change_id":change, "tasks":results, "checks":report["gradle"]}
-        if test_acceptance_ids is not None:
+        if "baseline_probe" in report:
+            evidence["baseline_probe"] = report["baseline_probe"]
+        if repair is not None:
+            old=repair["review"]
+            evidence["review_rework"]={key:old[key] for key in ("change_id","evidence_id","reason")}
+            evidence["review_regression"]=report["repair_test"]
+        for name in ("model_discovery","gradle_environment"):
+            if name in report:
+                evidence[name] = report[name]
+        if repair is not None:
+            evidence["tests"] = repair["first_evidence"].get("tests",[])
+        elif test_acceptance_ids is not None:
             evidence["tests"] = delivery["expected_tests"]
         evidence_id = sha(canonical(evidence))
         report["evidence_id"] = evidence_id
@@ -659,7 +789,7 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         report["artifacts"]["evidence"] = "gradle-evidence.json"
         report["stages"][stage] = "passed" if gate else "needs_investigation"
 
-        if gate or before_review is None:
+        if gate or (repair is None and before_review is None):
             stage = "checkpoint"
             review_diff = before_review(patch, combined) if before_review is not None else {"diff": patch.decode()}
             fields = {"approved":{"type":"boolean"}, "reason":STRING,
@@ -694,13 +824,15 @@ def run_android(requirement, acceptance, config_path, run_dir, mode="live", run_
         if (sha((run_dir / "change.patch").read_bytes()) != patch_sha
                 or sha(canonical(json.loads((run_dir / "gradle-evidence.json").read_text()))) != evidence_id):
             raise WorkflowError("评审期间交付物版本发生变化，请重新派单。")
-        for entry in results:
-            for phase in ("baseline", "candidate"):
-                if phase in entry:
-                    result = entry[phase]
-                    for name, digest in result["xml_sha256"].items():
-                        if sha((run_dir / result["artifact_dir"] / name).read_bytes()) != digest:
-                            raise WorkflowError("评审期间模块 XML 证据发生变化，请重新派单。")
+        reports = [entry[phase] for entry in results for phase in ("baseline","rejected","candidate") if phase in entry]
+        if "model_discovery" in report:
+            if sha((run_dir/"gradle-model.json").read_bytes()) != report["model_discovery"]["sha256"]:
+                raise WorkflowError("评审期间 Gradle 模型发生变化，请重新派单。")
+        reports.extend(report.get("baseline_probe", []))
+        for result in reports:
+            for name, digest in result["xml_sha256"].items():
+                if sha((run_dir / result["artifact_dir"] / name).read_bytes()) != digest:
+                    raise WorkflowError("评审期间模块 XML 证据发生变化，请重新派单。")
         report["stages"][stage] = "passed"
         passed = gate and review["approved"]
         report["status"] = "passed" if passed else "needs_changes"

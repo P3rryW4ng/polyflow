@@ -120,7 +120,9 @@ class JobMeter:
 
     def record_contract(self, trace):
         with self._lock:
-            _attach_contract([row for row in self.raw["calls"] if row["step"] == self.step], trace)
+            rows = self.raw["calls"][trace["meter_offset"]:] if "meter_offset" in trace else [
+                row for row in self.raw["calls"] if row["step"] == self.step]
+            _attach_contract(rows, trace)
             self.publish()
 
     def finish(self):
@@ -181,7 +183,7 @@ def summary(record, *, details=False):
     # Only the last rejected attempt can be attributed to its terminal diagnostic.
     report = record.get("result", {})
     if "coordinator_run" in report:
-        _attach_contract(rows, report["coordinator_run"],
+        _attach_contract(rows[report["coordinator_run"].get("meter_offset", 0):], report["coordinator_run"],
                          last_ref_error=report.get("failed_stage") == "coordinator"
                          and report.get("reason") == "规格引用了不存在的原文片段。")
     for row in rows:

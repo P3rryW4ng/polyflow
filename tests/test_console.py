@@ -39,7 +39,9 @@ class TestConsole(unittest.TestCase):
             shutil.copy(HERE/f,self.package/f)
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
         (self.package/"workflow.py").write_text(
-            "import time\ndef run_job(config,title,files,out,meter=None):\n    time.sleep(.05)\n"
+            "import time\ndef run_ordinary_job(job,request,running,*,meter=None):\n"
+            "    config,title,files = (request[key] for key in ('config','title','files'))\n"
+            "    out = job/'artifacts'\n    time.sleep(.05)\n"
             "    out.mkdir();(out/'received').write_text(title)\n"
             "    return {'status':'passed','roles':config['roles'],'files':files,'received_strategy':config['coordinator_strategy']}")
         (self.package/"apply_change.py").write_text(
@@ -116,7 +118,7 @@ class TestConsole(unittest.TestCase):
         release = self.root / "release"
         (self.package / "workflow.py").write_text(
             "import time\nfrom pathlib import Path\n"
-            "def run_job(config,title,files,out,meter=None):\n"
+            "def run_ordinary_job(job,request,running,*,meter=None):\n"
             "    row = meter.begin('developer', False)\n"
             f"    release = Path({str(release)!r})\n"
             "    deadline = time.monotonic() + 10\n"

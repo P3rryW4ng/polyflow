@@ -102,7 +102,7 @@ class SkillInstallTests(unittest.TestCase):
     def test_skill_retries_same_request_uuid_in_either_case(self):
         (self.source / "workflow.py").write_text(
             "import os\nfrom pathlib import Path\n"
-            "def run_job(config, title, files, out, *, meter=None):\n"
+            "def run_ordinary_job(job, request, running, *, meter=None):\n"
             "    with (Path(os.environ['POLYFLOW_STATE']) / 'worker-starts').open('a') as stream:\n"
             "        stream.write(str(os.getpid()) + '\\n')\n"
             "    return {'status': 'passed'}\n"

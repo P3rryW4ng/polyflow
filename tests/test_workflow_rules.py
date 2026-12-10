@@ -10,7 +10,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from common import HERE, ROLES, WorkflowError, read, save, sha, git
 from apply_change import apply_job
 from rooms import Rooms
-from workflow import validate_contract, check_review, run_job, changes_for, expected_cases
+from workflow import validate_contract, check_review, run_job, changes_for, expected_cases, executed_case_statuses
 from policy import enforce
 from workspace import view
 
@@ -46,6 +46,17 @@ class RulesTests(unittest.TestCase):
                  {"source":"tests/t.py", "method_name":"test_extra_feature", "acceptance_ids":["R"]}]
         with self.assertRaises(WorkflowError):
             expected_cases({"cases":cases}, {"tests/t.py":"x"}, requirements)
+
+    def test_unittest_matches_qualified_methods_without_conflating_two_classes(self):
+        source = "tests/test_counts.py"
+        method = "test_zero"
+        cases = [{"source":source,"method_name":method,"class_name":"test_counts.First","status":"passed"},
+                 {"source":source,"method_name":method,"class_name":"test_counts.Second","status":"failed"}]
+        actual = executed_case_statuses(cases,"python-unittest")
+        self.assertEqual(actual[(source,"First.test_zero")],"passed")
+        self.assertEqual(actual[(source,"test_counts.Second.test_zero")],"failed")
+        self.assertNotIn((source,method),actual)
+        self.assertNotIn((source,"Other.test_zero"),actual)
 
     def test_protected_paths_and_test_ownership(self):
         with self.assertRaises(WorkflowError):enforce({"protected_paths":["src/locked/*"],"max_changed_files":2},["src/locked/a.py"])

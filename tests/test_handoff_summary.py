@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from chat_session import control
 from common import canonical, save, sha
 from server import _live_status, delivery_summary, handoff_fields
 
@@ -49,6 +50,9 @@ class HandoffSummaryTest(unittest.TestCase):
         for phase in ("candidate","targeted"):
             self.assertEqual(summary["tests"][phase], self.evidence[phase])
         self.assertEqual(response["writeback"], "not_applied")
+        self.assertIn("验收对象：Git 提交", response["handoff"]["reply"])
+        self.assertIn("候选提交："+self.commit,response["handoff"]["reply"])
+        self.assertIn("终审提交："+self.commit,response["handoff"]["reply"])
 
     def test_refuses_stale_review_or_targeted_tests_even_with_current_file_digests(self):
         for receipt in (self.evidence["targeted"], self.review):
@@ -87,6 +91,53 @@ class HandoffSummaryTest(unittest.TestCase):
         self.assertIsNone(response["candidate_commit"])
         self.assertIsNone(response["verification"]["review"]["commit"])
         self.assertIsNone(response["verification"]["tests"]["candidate"]["tested_commit"])
+
+
+    def gradle_patch(self, candidate):
+        change_id = "7"*64
+        self.report = {"status":"passed","profile":"android","change_id":change_id,
+                       "patch_sha256":self.report["patch_sha256"]}
+        self.review = {"approved":True,"standards_met":True,"change_id":change_id}
+        self.evidence = {"base_commit":self.commit,"change_id":change_id,
+                         "checks":{"tasks":[{"task":":sample:test","candidate":"passed","passed":True}]},
+                         "tasks":[{"task":":sample:test",
+                                   "baseline":{"status":"tests_failed","executed":13,"failures":1,"skipped":0},
+                                   "rejected":{"status":"tests_failed","executed":13,"failures":1,"skipped":0},
+                                   "candidate":candidate}]}
+        self.publish()
+        config = {"workspace":str(self.job.parent/"project")}
+        response = _live_status(self.job,config,{"config":config})
+        return response,change_id
+
+    def test_chat_patch_summary_separates_developer_and_verified_gradle_counts(self):
+        response,change_id=self.gradle_patch({"status":"passed","executed":13,"failures":0,"skipped":0})
+        evidence_id=self.report["evidence_id"]
+        response["android_review_repair"]={"attempts":1,"first":{"reason":"First review finding."},
+              "current":{"change_id":change_id,"evidence_id":evidence_id,"development":"I did not run Gradle."}}
+        host="a85b4f58-19ca-4c13-a67e-c7ca08bdc31a"
+        state=self.job.parent
+        save(state/"chats"/(host+".json"),{"enabled":True,"run_id":"example","changed_at":None})
+        (state/"chats"/(host+".lock")).touch()
+        chat=control("chat_status",state,host,lambda run:response)
+        reply=chat["reply"]
+        self.assertIn("终审通过，待确认写回",reply)
+        self.assertIn("验收对象：补丁快照",reply)
+        self.assertIn("候选标识："+change_id,reply)
+        self.assertIn("测试证据号："+evidence_id,reply)
+        self.assertIn("测试岗实测（Gradle/JUnit）：执行 13 项，全部通过",reply)
+        self.assertIn("开发者自述：I did not run Gradle.",reply)
+        self.assertNotIn("候选提交",reply)
+        self.assertNotIn("终审提交",reply)
+        self.assertEqual(reply.count(change_id),1)
+        self.assertEqual(reply.count(evidence_id),1)
+        self.assertEqual(response["verification"]["tests"]["candidate"]["executed"],13)
+
+    def test_legacy_gradle_receipt_without_counts_stays_unknown(self):
+        response,_=self.gradle_patch({"status":"passed"})
+        reply=response["handoff"]["reply"]
+        self.assertIn("验收对象：补丁快照",reply)
+        self.assertIn("测试岗实测（Gradle/JUnit）：执行项数未知",reply)
+        self.assertNotIn("全部通过",reply)
 
     def test_writeback_receipt_must_match_candidate_patch(self):
         digest = self.report["patch_sha256"]

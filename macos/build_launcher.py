@@ -19,15 +19,18 @@ AGENTS.md standards.md sample-policy.json
 manage.py server.py common.py workflow.py coordinator_strategy.py review_context.py subtask_flow.py dual_subtasks.py dual_recovery.py workspace.py rooms.py providers.py
 provider_claude.py provider_codex.py provider_common.py apply_change.py writeback_target.py archive_job.py revision_archive.py managed_worktrees.py job_usage.py job_handoff.py chat_session.py
 project.py typescript_vitest.py policy.py semantics.py intake.py extensions.py go_symbols.go
-android_bridge.py android_maintenance.py adapters/go_standard.py
+android_bridge.py android_maintenance.py android_review_repair.py adapters/go_standard.py
 adapters/android/android_discovery.py adapters/android/android_engine.py adapters/android/android_context.py
 adapters/android/gradle_runner.py adapters/android/device_runner.py adapters/android/instrumentation.init.gradle
+adapters/android/android_repair_phase.py adapters/android/gradle_model.py adapters/android/gradle_project.py adapters/android/project_model.init.gradle
 private-roles/coordinator.md private-roles/developer.md private-roles/tester.md
 private-roles/reviewer.md
 sample-inputs/01-配送提示.md sample-inputs/02-边界验收.xlsx sample-inputs/03-界面显示.pdf
 sample-project/PUBLIC-API.md sample-project/pyproject.toml
 sample-project/src/dispatch/__init__.py sample-project/src/dispatch/labels.py
 sample-project/tests/test_labels.py
+examples/markdown-sections/B.md
+examples/markdown-sections/resume-project/home.py examples/markdown-sections/resume-project/tests/test_home.py
 examples/typescript-shipping/README.md examples/typescript-shipping/QUALITY.md
 examples/typescript-shipping/package.json examples/typescript-shipping/package-lock.json
 examples/typescript-shipping/tsconfig.json examples/typescript-shipping/vitest.unit.config.ts

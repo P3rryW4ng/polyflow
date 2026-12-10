@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -40,6 +41,14 @@ def _profile(readable, writable, project_dirs=()):
 
 
 VERSION_PATTERN = r"[0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?"
+
+
+def _installed_toolchains():
+    cache = Path.home()/".gradle/jdks"
+    binaries = cache.glob("*/*/Contents/Home/bin/java")
+    binaries = [*binaries, *cache.glob("*/Contents/Home/bin/java"), *cache.glob("*/bin/java")]
+    return sorted({path.parent.parent.resolve() for path in binaries
+                   if path.is_file() and path.resolve().is_relative_to(cache.resolve())})
 
 
 def _select_gradle(workspace, config, dists):
@@ -157,6 +166,14 @@ def execute_sandboxed(workspace, config, module, arguments, log, *, read_only=()
     with tempfile.TemporaryDirectory(prefix="android-gradle-") as temporary:
         scratch = Path(temporary).resolve()
         writable = [scratch]
+        # Included package builds may update their generated metadata. Allow
+        # that only inside the copied dependency trees of this snapshot.
+        for relative in config.get("copied_dependency_roots", ()):
+            path = workspace/relative
+            if (Path(relative).is_absolute() or path.name != "node_modules"
+                    or path.resolve() != path or not path.is_relative_to(workspace) or not path.is_dir()):
+                raise ValueError("Gradle 本地依赖目录不在隔离快照内。")
+            writable.append(path)
         for folder in ("home", "tmp", "gradle-home", "android-home"):
             (scratch / folder).mkdir()
         projects = {workspace, module} | {
@@ -171,7 +188,27 @@ def execute_sandboxed(workspace, config, module, arguments, log, *, read_only=()
                     raise ValueError("构建输出目录不在当前快照内。")
                 path.mkdir(exist_ok=True)
                 writable.append(path)
-        readable = [workspace, sdk, java, deps, distribution, *read_only]
+        toolchains = _installed_toolchains() if config.get("use_installed_toolchains") else []
+        node_path = shutil.which("node") if config.get("use_installed_node") else None
+        node = Path(node_path) if node_path else None
+        # Homebrew's Node executable and its dylibs resolve into versioned
+        # tool directories. Grant read access to installed tools, not user config.
+        node_tools = [node.resolve().parent.parent] if node else []
+        if node and (node.parent.parent/"Cellar").is_dir():
+            node_tools.extend((node.parent.parent/"Cellar",node.parent.parent/"opt"))
+        if node:
+            for name in ("npm", "npx"):
+                executable_path = node.parent/name
+                if executable_path.is_file():
+                    node_tools.append(executable_path.resolve().parent.parent)
+        readable = [workspace, sdk, java, deps, distribution, *read_only, *toolchains]
+        readable.extend(node_tools)
+        if node:
+            readable.append(node.parent)
+        project = config.get("gradle_environment")
+        git_binary = Path(config["android_gradle"]["git_bin"]) if project else None
+        if git_binary:
+            readable.append(git_binary)
         profile = scratch / "gradle.sb"
         profile.write_text(_profile(readable, writable, sorted(dirs)))
         env = {"JAVA_HOME": str(java), "ANDROID_HOME": str(sdk), "ANDROID_SDK_ROOT": str(sdk),
@@ -180,9 +217,24 @@ def execute_sandboxed(workspace, config, module, arguments, log, *, read_only=()
                "TMPDIR": str(scratch / "tmp"), "LANG": "en_US.UTF-8",
                "PATH": f"{java}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
                "JAVA_TOOL_OPTIONS": f"-Djava.awt.headless=true -Djava.io.tmpdir={scratch}/tmp -Duser.home={scratch}/home -XX:-UsePerfData"}
+        if node:
+            env.update(PATH=f"{node.parent}:"+env["PATH"],npm_config_offline="true",
+                       npm_config_cache=str(scratch/"npm"),npm_config_update_notifier="false",
+                       OPENSSL_CONF=os.devnull)
         command = ["/usr/bin/sandbox-exec", "-f", str(profile), str(executable),
                 "--offline", "--no-daemon", "--no-build-cache", "--no-configuration-cache", "--console=plain",
-                "--max-workers=2", *arguments]
+                "--max-workers=2", "-Porg.gradle.java.installations.auto-download=false"]
+        if toolchains:
+            command.append("-Porg.gradle.java.installations.paths="+",".join(map(str,toolchains)))
+        if project:
+            from gradle_project import sandbox_git
+
+            env.update(PATH=f"{git_binary.parent}:"+env["PATH"],GIT_OPTIONAL_LOCKS="0",GIT_CONFIG_NOSYSTEM="1",
+                       GIT_CONFIG_GLOBAL=os.devnull,GIT_ATTR_NOSYSTEM="1",GIT_NO_REPLACE_OBJECTS="1",
+                       GIT_ALLOW_PROTOCOL="")
+            sandbox_git(command[:3],workspace,git_binary,env,project)
+            command.extend("-P"+key+"="+value for key,value in sorted(project["properties"].items()))
+        command.extend(arguments)
         with log.open("wb") as stream:
             proc = subprocess.Popen(command, env=env, cwd=workspace, stdout=stream, stderr=subprocess.STDOUT,
                                     start_new_session=True)
@@ -216,6 +268,8 @@ def run_gradle(workspace, config, results_dir):
         result["exit_code"], result["gradle_distribution"] = execute_sandboxed(
             workspace, config, module, ["--rerun-tasks", task], log)
         result["offline"] = True
+        if config.get("gradle_environment"):
+            result["gradle_environment"] = config["gradle_environment"]
         result["log"] = log.name
         result["gradle_tasks"] = _logged_tasks(log)
         outcomes = {t["outcome"] for t in result["gradle_tasks"] if t["path"] == task}

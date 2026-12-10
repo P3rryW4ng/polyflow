@@ -10,6 +10,25 @@
 
 运行时来自 [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases)，默认安装到 `~/.local/share/polyflow`。维护者可用 `python3 build_release.py 版本 输出目录` 生成清单和 ZIP。公开版本需要把两个文件一起附到对应的 `v版本` Release。验证待审代码时可设置 `POLYFLOW_RELEASE_DIR` 指向可信的本地发行目录，设置 `POLYFLOW_SKILL_HOME` 使用独立安装目录。本地包实测只验证该发行包。
 
+### 从 v0.1.3 升级
+
+`$polyflow on` 会更新已安装的运行时，并保留原聊天绑定和工单。Skill 目录由 Codex 单独管理。从 v0.1.3 启用澄清答复和 Android 返工命令时，还须更新 Skill。
+
+1. 从同一版本的已核对源码取完整的 `skills/polyflow/`。备份已装 Skill 到技能目录之外，再用同名目录替换，确保 `SKILL.md` 和 `scripts/polyflow.py` 一起更新。
+2. 留在原聊天，下一回合使用更新后的 Skill，发送 `$polyflow on`。按提示批准运行时升级。用 `$polyflow status` 核对原工单号。若运行时已先升级，再次开启会复用该版本。
+
+本地候选使用本地候选源码和发行 ZIP。公开使用正式标签时，从与运行时同版本的标签安装整份 Skill。[下一版候选清单](roadmap.md#下一版候选清单)
+
+### 在原工单回答澄清问题
+
+v0.1.4 本地候选支持普通工单在同一聊天答复。派单时可附上已登记项目目录或需求资料目录里的 Markdown。收到工单号后，用 `$polyflow status` 查看协调者的问题，再在原聊天直接回答。Skill 从当前工单读取问题号并提交原话。协调者重新核对需求和答复后才开始开发。重试同一句只返回原单，已经受理的问题不能换成另一句答复。此入口需要工单返回问题号，正式 v0.1.3 的普通待澄清回执尚无该字段。[实测和适用范围](roadmap.md)
+
+### 普通 Android 工单终审退回后继续修复
+
+v0.1.4 本地候选在 macOS 上验证了已登记构建环境、一个直接变更模块的 Gradle Debug 单测，以及原聊天、原工单的一轮返工。先准备匹配项目 Wrapper 的 Gradle、JDK、Android SDK 和本机离线依赖。需要固定项目属性和本地锁定 Git 依赖时，在项目状态目录执行 `python3 manage.py --state STATE register-android-gradle PROFILE.json`。依赖提交按业务基线的锁文件校验。
+
+单测通过、终审退回后，在原聊天发送「按终审意见继续修复」。重复发送沿用同一轮返工。独立测试者先在原版和退回候选执行同一个新反例，确认行为差异后才派开发。修正候选重新执行模块单测，包括首轮全部用例和新增反例。用 `$polyflow status` 查看首轮意见、修复说明和重新绑定的终审证据。实测范围为模块 JUnit 单测。设备验证有独立的维护流程。[实测范围](roadmap.md#下一版候选清单) · [构建环境与测试绑定](architecture.md#哪些判断由程序做)
+
 ## 试跑 TypeScript 配送示例
 
 1. 解压发行 ZIP，把 `examples/typescript-shipping` 复制到临时目录。也可以从同版本源码复制该目录。打开普通 Codex 聊天，发送 `$polyflow on` 并指定副本的绝对路径。
@@ -36,7 +55,11 @@ python3 manage.py init --workspace ../polyflow-demo/project --input-root ./sampl
 
 ## 按工单号接手
 
-在绑定该工单的 `console` 项目里开一个新聊天，把完整工单号作为唯一一条消息发出。首轮直接调用 `polyflow.status` 查询当前版本，无需查阅历史聊天。若工单仅交付了补丁，候选提交号显示为空。发送编号只会查询状态。
+在绑定该工单的 `console` 项目里开一个新聊天，把完整工单号作为唯一一条消息发出。首轮直接调用 `polyflow.status` 查询当前版本，无需查阅历史聊天。发送编号只会查询状态。
+
+普通聊天用 `$polyflow status` 查看同一份交付摘要。收到「终审通过，待确认写回」后，先核对验收对象和写回目标。补丁工单显示「补丁快照」、候选标识和测试证据号，可在 `delivery.review_sources.binding` 核对同一份补丁。按 Git 提交交付的工单显示候选和终审提交，测试也须引用同一提交。
+
+「测试岗实测」来自执行器保存的测试回执，例如「执行 25 项，全部通过」来自已验收的 Gradle/JUnit 记录。「开发者自述」是开发交付时提供的说明。历史材料缺少实测计数时，摘要显示未知。
 
 在终端查看同一份回执时，将命令里的 `RUN_ID` 换成实际工单号。
 
@@ -206,8 +229,8 @@ python3 manage.py --state ../polyflow-state set-strategy markdown-sections-v1
 python3 manage.py --state ../polyflow-state set-strategy classic-v1
 ```
 
-所有策略都交回同一格式的验收条件和澄清问题。有待澄清的问题时，工单在派发开发前暂停。Markdown 策略处理 `.md` 和 `.markdown` 的 `#` 至 `######` 标题。没有 Markdown 附件时沿用直接分析。[Markdown 标题对照](../examples/markdown-sections/README.md) · [原有两种策略对照](../examples/coordinator-strategies/README.md)
+所有策略都交回同一格式的验收条件和澄清问题。有待澄清的问题时，工单在派发开发前暂停。Markdown 策略处理 `.md` 和 `.markdown` 的 `#` 至 `######` 标题。分章后仍受单次 190,000 字节的来源 JSON 上限约束。没有 Markdown 附件时沿用直接分析。[Markdown 标题对照](../examples/markdown-sections/README.md) · [原有两种策略对照](../examples/coordinator-strategies/README.md)
 
 - **岗位和模型。** 在窗口说“列出可用的模型和当前四个岗位的配置”，再指定要换的岗位、后端和具体模型。目录反映可选模型，每次作业的回执记录实际使用的模型。
 - **岗位说明。** 仓库中 `private-roles/` 保存四份可公开分发的默认模板。团队内部文档保存在工具及业务仓库之外，用 `--private-root` 绑定包含 `coordinator.md`、`developer.md`、`tester.md`、`reviewer.md` 的独立目录。各角色收到自己的说明和公共标准。
-- **技术栈。** 支持已有测试的无外部依赖 Python `unittest` 与 Node.js `node:test` 项目。Android 适配器处理可静态识别的 Kotlin、Java、布局 XML 与 Gradle 单元测试，需要本机 JDK、Android SDK、匹配的 Gradle 和离线依赖。标准 Go 单模块通过 `--adapter "$PWD/adapters/go_standard.py"` 登记。工具会说明无法执行的项目类型或阶段。
+- **技术栈。** 支持已有测试的无外部依赖 Python `unittest` 与 Node.js `node:test` 项目。单包 TypeScript 需要 macOS、Node.js、npm、`sandbox-exec`、既有 Vitest 测试、唯一可识别的 `vitest run` 脚本及配置。锁文件使用 npm 官方 registry 的完整性摘要，测试在禁止外网的沙箱中运行。[TypeScript 示例与完整条件](#试跑-typescript-配送示例) Android 适配器处理可静态识别的 Kotlin、Java、布局 XML 和 Gradle 单元测试，需要本机 JDK、Android SDK、匹配的 Gradle 和离线依赖。本地候选还验证了复合构建发现、已登记环境下的离线锁定依赖，以及单模块同号返工。[普通 Android 返工范围](#普通-android-工单终审退回后继续修复)标准 Go 单模块通过 `--adapter "$PWD/adapters/go_standard.py"` 登记。执行器会报告不能执行的条件。
