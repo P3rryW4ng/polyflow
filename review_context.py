@@ -69,7 +69,11 @@ def _candidate(repo, base, patch, docs, merge_parents=None, preceding_commit=Non
                     or git(store, "rev-parse", commit + "^{tree}").stdout.decode().strip() != tree):
                 raise WorkflowError("评审候选与指定子任务提交不匹配。")
             binding["commit"] = commit
-            if merge_parents is not None:
+            if "task_graph" in evidence:
+                _check_graph_history(store, base, commit, evidence)
+                binding["plan_digest"] = evidence["task_graph"]["plan_digest"]
+                binding["parents"] = parents
+            elif merge_parents is not None:
                 if (len(parents) != 2 or len(set(parents)) != 2 or evidence.get("merge_parents") != parents
                         or any(git(store, "rev-list", "--parents", "-n", "1", parent).stdout.decode().split() != [parent, base]
                                for parent in parents)):
@@ -86,6 +90,25 @@ def _candidate(repo, base, patch, docs, merge_parents=None, preceding_commit=Non
         if docs["diff"] != diff.decode():
             raise WorkflowError("送审差异与指定候选不匹配。")
         yield store, binding
+
+
+def _check_graph_history(store, base, commit, evidence):
+    """Every reviewed ancestor after base must be a tested node or a recorded join."""
+    graph = evidence["task_graph"]
+    nodes = graph["nodes"]
+    supplied = {row["id"]:row["commit"] for row in nodes}
+    expected = {row["id"]:row["commit"] for row in evidence["branches"]}
+    history = {row["commit"]:[row["parent"]] for row in nodes}
+    history.update({row["commit"]:row["parents"] for row in graph["merges"]})
+    if (not nodes or len(supplied) != len(nodes) or expected != supplied or
+            len(history) != len(nodes) + len(graph["merges"]) or
+            any(len(set(row["parents"])) != 2 for row in graph["merges"])):
+        raise WorkflowError("任务图提交与分支测试记录不一致。")
+    lines = git(store,"rev-list","--parents",commit,"^"+base).stdout.decode().splitlines()
+    actual = {line.split()[0]:line.split()[1:] for line in lines}
+    if (history != actual or any(parent != base and parent not in actual
+                                 for parents in actual.values() for parent in parents)):
+        raise WorkflowError("最终提交历史与受测任务图不一致。")
 
 
 def _directory(store, tree, paths):

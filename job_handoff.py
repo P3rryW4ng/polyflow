@@ -10,6 +10,41 @@ UNKNOWN = "未知"
 BASELINE_DONE = "baseline_satisfies_requirement"
 
 
+def copy_regression_lines(result, *, retry_hint=True):
+    """Keep approval-time tests separate from fresh reads of the written copy."""
+    attempt = result.get("attempt", 1)
+    lines = []
+    check = result.get("typecheck")
+    if check:
+        if check["status"] == "passed":
+            lines.append("副本严格类型检查（tsc）：通过")
+        else:
+            lines.extend(f"副本严格类型检查未通过：{d['file']}:{d['line']} {d['code']} {d['message']}"
+                         for d in check["diagnostics"][:5])
+    if business := result.get("business"):
+        case = business["case"]
+        outcome = "通过" if business["status"] == "passed" else "失败"
+        lines.append(f"独立副本业务用例{outcome}。{case['function']} 测试预期「{case['expected']}」，"
+                     f"实际「{business['actual']}」。")
+    if attempt > 1:
+        lines.append(f"副本回归第 {attempt} 轮，保留前 {attempt-1} 轮记录。")
+    if result.get("status") == "passed":
+        lines.append(f"写回后副本完整回归（Vitest）：{result['executed']} 项全部通过，0 跳过")
+        return lines
+    if result.get("vitest_status") == "passed":
+        lines.append(f"副本 Vitest {result['executed']} 项通过，完整回归未通过。")
+    elif result.get("status") == "failed":
+        lines.append(f"副本第 {attempt} 轮回归未通过。执行 {result['executed']} 项，"
+                     f"失败 {result['failures']} 项，错误 {result['errors']} 项，跳过 {result['skipped']} 项。")
+        lines.extend("未通过用例：" + case for case in result.get("failed_cases", [])[:5])
+    else:
+        lines.append("副本已写入，写回后回归未完成或证据不完整，不能视为验收完成。")
+    if retry_hint and result.get("approval_id") and result.get("status") in ("failed", "incomplete"):
+        lines.append(f"回归轮号：{attempt}，写回确认标识：{result['approval_id']}")
+        lines.append("排除故障后可回复「继续副本回归」。只重测本单副本，不重新写入。")
+    return lines
+
+
 def _commit(value):
     return value if isinstance(value, str) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", value) else None
 
@@ -93,6 +128,12 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     code = None
     phase, message = "unknown", "当前交付阶段未知"
     product = _product_delivery(job, config, response)
+    confirmation = response.get("impact_confirmation")
+    copy = confirmation and response.get("writeback_target", {}).get("kind") == "copy"
+    if confirmation:
+        original_writeback = "not_applied"
+        if not copy:
+            target = None
     result = product.get("status") or report.get("status")
 
     if state in {"archived", "archiving"}:
@@ -144,13 +185,22 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
             else:
                 code = f"Git bundle {bundle}，补丁 {code}"
         writeback = response.get("writeback")
-        if writeback == "applied":
+        if confirmation and writeback == "not_applied":
+            phase, message = "confirmed_preview_passed", "按已确认的预览完成，独立终审通过，仅交付隔离补丁"
+            if copy:
+                message = "独立终审通过，尚未写回副本"
+        elif copy and writeback != "applied":
+            phase, message = "needs_revalidation", "副本状态或回执待核对，请勿重复写回"
+        elif writeback == "applied":
             phase, message = "written_back", "已写回副本" if target_kind == "copy" else "已写回原工作区"
             code = f"{target}，交付证据 {code}"
         elif writeback == "not_applied":
             phase, message = "awaiting_writeback_confirmation", "终审通过，待确认写回"
         else:
             phase, message = "verified", "终审通过，写回状态待核对"
+    elif state == "finished" and result == "not_reproduced":
+        phase, message = result, "原版已通过复现用例，未派发开发"
+        original_writeback = "not_applied"
     elif state == "running":
         phase, message = state, "工单执行中"
     elif state == "failed":
@@ -173,6 +223,41 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     delivery = response.get("delivery", {})
     subject = delivery.get("acceptance_subject")
     lines = [message]
+    if repair := response.get("copy_repair"):
+        if repair["code"] == "business":
+            lines.append("V1 已写回副本，常规单测和严格编译通过，独立业务用例失败。")
+        else:
+            lines.append(f"V1 已写回副本，类型检查失败（{repair['file']} {repair['code']}）。")
+        if state == "running":
+            lines.append("原工单正在核对原因并按证据返工，未授权写回 V2。")
+        elif repair.get("typecheck") == "passed":
+            lines.append("测试岗归因：" + repair["diagnosis"])
+            lines.append("V2 保留原测试，严格编译和独立终审通过。")
+            if repair.get("business") == "passed":
+                lines.append("V2 已在送审前通过首版失败的同一业务用例。")
+        else:
+            lines.append("V2 尚无可用批准，已停止自动返工。")
+    if diagnosis := response.get("copy_diagnosis"):
+        label = {"test":"测试预期不符", "environment":"运行配置影响结果"}.get(
+            diagnosis.get("classification"), "证据不足")
+        lines.append(f"副本诊断为{label}，未自动修改代码或测试。{diagnosis['reason']}")
+    if confirmation:
+        lines.append(f"已确认预览：{confirmation['preview_id']}")
+        if phase in ("confirmed_preview_passed", "written_back"):
+            plan = delivery["confirmed_plan"]
+            counts = plan["counts"]
+            before = delivery["actual_tests"]["baseline"]
+            if guard := plan.get("compatibility"):
+                case = guard["case"]
+                action = "补建" if guard["action"] == "add" else "保留"
+                lines.append(f'兼容保护（{action}）{case["function"]} 旧版与终审版均实测「{case["expected"]}」。')
+                if guard["repaired"]:
+                    lines.append(f'写回前拦截首版「{guard["initial"]}」，原单返工 1 次，复测同一用例通过。')
+            lines.extend((f"实际更新 {counts['update']} 条，补建 {counts['add']} 条，保留 {counts['keep']} 条断言",
+                          f"旧源码配新测试：{before['executed']} 项中 {before['failures']} 项失败",
+                          f"逐条断言 {plan['assertions']} 项、可达输入对照 {plan['combinations']} 项均通过（另计）"))
+        elif result in ("blocked", "needs_changes") and report.get("reason"):
+            lines.append(report["reason"])
     if subject and subject["kind"] == "patch_snapshot":
         lines.extend(("验收对象：补丁快照", f"候选标识：{subject.get('candidate_id') or UNKNOWN}",
                       f"测试证据号：{subject.get('evidence_id') or UNKNOWN}"))
@@ -184,11 +269,33 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
             lines.append(tested)
         elif "gradle_tasks" in delivery["actual_tests"]:
             lines.append(f"测试岗实测（Gradle/JUnit）：执行项数{UNKNOWN}")
-    lines.extend((f"代码保存位置：{code or UNKNOWN}", f"原工作区写回：{writeback}"))
-    if not subject or subject["kind"] != "patch_snapshot":
+        if trace := delivery.get("call_trace"):
+            if added := delivery["actual_tests"].get("additions"):
+                lines.append(f"关联验收项的新增 Vitest 用例 {added['candidate_passed']} 项，关联 {added['acceptance_count']} 条验收项，"
+                             f"基线失败 {added['baseline_failed']} 项，候选通过 {added['candidate_passed']} 项。"
+                             "已登记的原有测试入口文件未修改。")
+            if trace["state"] == "resolved":
+                lines.append("基线调用链（静态分析） " + " → ".join(trace["functions"]))
+            else:
+                lines.append("基线调用链未能确认。")
+    if not confirmation or code:
+        lines.append(f"代码保存位置：{code or UNKNOWN}")
+    lines.append(f"原工作区写回：{writeback}")
+    if not confirmation and (not subject or subject["kind"] != "patch_snapshot"):
         lines.extend((f"候选提交：{candidate or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
                       f"终审提交：{review_commit or ('无' if phase == BASELINE_DONE else UNKNOWN)}"))
-    lines.append(f"写回目标：{target or UNKNOWN}")
+    if copy:
+        lines.append(f"仅限已登记副本：{target}")
+        if phase == "confirmed_preview_passed":
+            lines.append("发送「查看实际改动和测试结果」预览副本写回。")
+        elif phase == "written_back":
+            regression = response.get("copy_regression", {})
+            lines.extend(copy_regression_lines(regression))
+            if regression.get("status") != "passed":
+                phase = "copy_regression_failed"
+                lines[0] = "副本已写入，回归未通过或未完成"
+    else:
+        lines.append("本次确认不授权写回。" if confirmation else f"写回目标：{target or UNKNOWN}")
     reply = "\n".join(lines)
     delivery_review = delivery.get("review")
     if isinstance(delivery_review, dict):

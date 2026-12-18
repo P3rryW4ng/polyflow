@@ -6,11 +6,11 @@
 
 ## 安装与使用
 
-需要 macOS、Python 3.11+、Git、Codex 和已登录的 Codex CLI。安装整个 Polyflow Skill 目录，在普通聊天发送 `$polyflow on`，按 Codex 提示批准安装。指定项目时在开启前提供项目绝对路径。开启后在同一聊天提需求，用 `$polyflow status` 查工单、测试、终审和写回状态。[安装 Skill 与首次开启](docs/guide.md#从普通-codex-聊天开启)
+需要 macOS、Python 3.11+、Git、Codex 和已登录的 Codex CLI。安装完整的 [v0.1.4 Skill](https://github.com/P3rryW4ng/polyflow/tree/v0.1.4/skills/polyflow) 目录，在普通聊天发送 `$polyflow on`，按 Codex 提示批准安装。指定项目时在开启前提供项目绝对路径。开启后在同一聊天提需求，用 `$polyflow status` 查工单、测试、终审和写回状态。[安装 Skill 与首次开启](docs/guide.md#从普通-codex-聊天开启)
 
 先试配送文案，可以从发行包复制 TypeScript 示例，用 Node.js 和 npm 跑一张「今天发货」工单。[TypeScript 示例与回执](docs/guide.md#试跑-typescript-配送示例)
 
-也可以从源码生成项目控制台。
+以下命令从 `main` 源码生成项目控制台。`main` 含尚未发布的影响预览和写回前兼容检查。普通聊天默认从正式发行包安装，克隆源码不会升级运行时。[能力对照](docs/roadmap.md) · [维护与复测](docs/refactoring-v0.2.md#从干净检出复测)
 
 ```sh
 git clone https://github.com/P3rryW4ng/polyflow.git

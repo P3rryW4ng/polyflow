@@ -275,6 +275,108 @@ class ArchiveTests(ArchiveFixture):
 
 
 class ArchiveWorkflowVariants(ArchiveFixture):
+    def test_android_release_uses_only_the_third_accepted_round(self):
+        flow = test_android_bridge.BridgeTest()
+        flow.setUp()
+        self.register(flow, "Normalize negative counts to zero.")
+        flow.fixture("android")
+
+        def model(backend, selected, role, docs, schema):
+            result, receipt = flow.model(backend, selected, role, docs, schema)
+            if role == "tester" and attempt > 1:
+                test = result["files"][0]
+                name = f"Keep{attempt}Test"
+                test["path"] = test["path"].replace("NegativeTest", name)
+                test["content"] = (test["content"].replace("NegativeTest", name)
+                                   .replace("negativesToZero", "positive").replace("0, Counter.normalize(-1)",
+                                                                                   f"{attempt}, Counter.normalize({attempt})"))
+                case = result["expected_tests"][0]
+                case.pop("acceptance_ids")
+                case.update(class_name="product." + name, method_name="positive")
+            if role == "developer":
+                file = result["files"][0]
+                if attempt < 3:
+                    file["content"] = file["content"].replace("return Math", f"return n == {attempt + 1} ? 0 : Math")
+                if "decision" in schema["required"]:
+                    result["decision"] = "Keep positives unchanged."
+                if "read_more" in schema["required"]:
+                    result["read_more"] = []
+            if role == "reviewer" and attempt < 3:
+                result.update(approved=False, reason=f"Check positive value {attempt + 1}.")
+            return result, receipt
+
+        def gradle(snapshot, config, results_dir):
+            result = flow.gradle(snapshot, config, results_dir)
+            body = (snapshot / test_android_bridge.JAVA).read_text()
+            for i in range(2, attempt + 1):
+                result["cases"].append({"class_name":f"product.Keep{i}Test", "method_name":"positive",
+                                        "status":"failed" if f"n == {i} ?" in body else "passed"})
+            failures = sum(row["status"] == "failed" for row in result["cases"])
+            result.update(executed=attempt, failures=failures, skipped=0,
+                          status="tests_failed" if failures else "passed")
+            return result
+
+        with patch("providers.call_role", side_effect=model), test_android_bridge.stub_gradle(gradle), \
+             patch.object(server, "_launch_worker", side_effect=lambda job, active, initial: server.work(job.name)):
+            attempt = 1
+            server.work(self.run_id)
+            first = server.status(self.run_id)
+            self.assertEqual(first["result"]["status"], "needs_changes", first)
+            attempt = 2
+            second = server.resume_android_review(self.run_id, expected_attempt=1)
+            self.assertEqual(second.get("result", {}).get("status"), "needs_changes", second)
+            with self.assertRaises(ValueError):
+                self.archive(flow.revision)
+            previous = [self.out, Path(second["artifacts_dir"])]
+            saved = {p:p.read_bytes() for d in previous for p in d.rglob("*") if p.is_file()}
+            attempt = 3
+            current = server.resume_android_review(self.run_id, expected_attempt=2)
+        self.assertEqual(current.get("result", {}).get("status"), "passed", current)
+        out = Path(current["artifacts_dir"])
+        target = server.preview_change(self.run_id)
+        identity = {key:target[key] for key in ("candidate_id", "evidence_id")}
+        self.assertEqual(identity["candidate_id"], current["result"]["change_id"])
+        with self.assertRaises(ValueError):
+            server.apply_change(self.run_id, True, candidate_id=second["result"]["change_id"],
+                                evidence_id=second["result"]["evidence_id"])
+        self.assertEqual(server.apply_change(self.run_id, True, **identity)["status"], "applied")
+        release = self.commit("publish third round in fixture")
+        note = out / "unrelated.txt"
+        note.write_text("private note")
+        foreign = out / "foreign-link"
+        foreign.symlink_to(self.repo)
+        with self.assertRaises(ValueError):
+            self.archive(release, True)
+        foreign.unlink()
+        receipt = out / "applied.json"
+        applied = read(receipt)
+        save(receipt, {**applied, "evidence_id":second["result"]["evidence_id"]})
+        with self.assertRaises(ValueError):
+            self.archive(release, True)
+        save(receipt, applied)
+        for path in (out/"android/reproduction/rejected/junit-1.xml", out/"review.json",
+                     previous[-1]/"android/change.patch"):
+            original = path.read_bytes()
+            path.write_bytes(original + b" ")
+            with self.assertRaises(ValueError):
+                self.archive(release, True)
+            path.write_bytes(original)
+        self.assertFalse((self.job / "archive.json").exists())
+        preview = self.archive(release)
+        self.assertEqual(preview["review_attempt"], 3)
+        self.assertIn(str(note.relative_to(self.job)), preview["retained"])
+        for d in previous:
+            self.assertIn(str(d.relative_to(self.job)), preview["retained"])
+        for phase in ("reproduction/baseline", "reproduction/rejected", "gradle/01/candidate"):
+            self.assertIn(str(out.relative_to(self.job)/"android"/phase/"junit-1.xml"), preview["files"])
+        self.assertEqual(self.archive(release, True)["state"], "archived")
+        index = server.status(self.run_id)
+        self.assertEqual({key:index[key] for key in identity}, identity)
+        self.assertEqual(index["writeback"], "applied")
+        self.assertEqual(saved, {p:p.read_bytes() for p in saved})
+        self.assertEqual(note.read_text(), "private note")
+        self.assertFalse(any((self.job / name).exists() for name in preview["files"]))
+
     def test_extension_test_artifacts_are_selected_by_recorded_name_and_hash(self):
         from archive_job import _check_outputs
         with TemporaryDirectory() as tmp:

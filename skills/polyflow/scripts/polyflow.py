@@ -1,6 +1,6 @@
 """Set up an installed Polyflow runtime from an approved release and call its CLI."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
 import hashlib
 import io
@@ -24,6 +24,7 @@ MANIFEST = "polyflow-release.json"
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_KIT = 32 * 1024 * 1024
+IMPACT_PREVIEW = "impact-preview"
 EMPTY = {"enabled": False, "run_id": None, "active_roles": [],
          "reply": "当前聊天：已关闭\n绑定工单：未绑定\n当前在岗：无"}
 
@@ -77,7 +78,13 @@ def runtime_dir(root, release):
 
 def project(root, identity, workspace):
     ref = root / "chats" / (identity + ".json")
-    previous = Path(json.loads(ref.read_bytes())["workspace"]) if ref.exists() else None
+    previous, preview_only = None, False
+    if ref.exists():
+        record = json.loads(ref.read_bytes())
+        if not isinstance(record, dict) or type(record.get("preview_only", False)) is not bool:
+            raise ValueError("当前聊天的只读预览设置无效，已停止派单。")
+        previous = Path(record["workspace"])
+        preview_only = record.get("preview_only", False)
     target = location(workspace) if workspace else previous or root / "sample" / "project"
     if previous is not None and target != previous:
         raise ValueError("当前聊天已绑定另一项目，请在该项目的聊天中开启。")
@@ -87,10 +94,26 @@ def project(root, identity, workspace):
         if not target.is_dir():
             raise ValueError("指定的项目目录不存在。")
         state = root / "projects" / hashlib.sha256(os.fsencode(target)).hexdigest()
-    return ref, target, state
+    return ref, target, state, preview_only
 
 
-def plan(root, identity, workspace):
+def plan(root, identity, workspace, writeback_copy=None):
+    _, workspace, state, _ = project(root, identity, workspace)
+    selection = {}
+    if writeback_copy is not None:
+        if not writeback_copy.is_absolute():
+            raise ValueError("--writeback-copy 须为已有独立 Git 副本的绝对路径。")
+        target = writeback_copy.resolve(strict=True)
+        if target.is_relative_to(workspace) or workspace.is_relative_to(target):
+            raise ValueError("写回副本须与原工作区分开。")
+        if not (target / ".git").is_dir() or (target / ".git").is_symlink():
+            raise ValueError("写回副本须有独立的 .git 目录。")
+        config = state / "config.json"
+        if config.is_file():
+            previous = json.loads(config.read_bytes()).get("writeback_copy")
+            if previous is not None and previous["path"] != str(target):
+                raise ValueError("该项目已登记其他写回副本，不能更换目标。")
+        selection["writeback_copy"] = str(target)
     override = os.environ.get("POLYFLOW_RELEASE_DIR")
     source = location(override) if override else None
     manifest = source / MANIFEST if source is not None else RELEASES + "/latest/download/" + MANIFEST
@@ -107,8 +130,7 @@ def plan(root, identity, workspace):
             if release != current:
                 raise ValueError("同版本的发行包摘要与已安装版本不一致。")
             action = "same"
-    _, workspace, _ = project(root, identity, workspace)
-    return {**release, "action": action, "current_version": current["version"] if current else None,
+    return {**release, **selection, "action": action, "current_version": current["version"] if current else None,
             "source": str(package), "manifest": str(manifest), "local_release": source is not None,
             "target": str(runtime_dir(root, release)), "workspace": str(workspace), "chat_id": identity}
 
@@ -121,10 +143,10 @@ def write_json(path, data):
 
 
 @contextmanager
-def install_lock(root):
+def install_lock(root, *, shared=False):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / "install.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
         yield
 
 
@@ -146,9 +168,9 @@ def unpack(data, target):
             destination.write_bytes(kit.read(item))
 
 
-def cli(runtime, *args):
+def cli(runtime, *args, timeout=90):
     result = subprocess.run([sys.executable, "-I", str(runtime / "manage.py"), *map(str, args)],
-                            capture_output=True, text=True, timeout=90)
+                            capture_output=True, text=True, timeout=timeout)
     if result.returncode:
         raise ValueError(result.stderr.strip() or "Polyflow CLI 执行失败。")
     return result.stdout
@@ -188,30 +210,132 @@ def sample(root, runtime):
 
 
 def chat(runtime, release, identity, workspace, state, operation, *args):
-    result = json.loads(cli(runtime, "--state", state, "chat", operation, *args))
+    # Let the runtime finish recording write-back and its individually timed regression steps.
+    result = json.loads(cli(runtime, "--state", state, "chat", operation, *args,
+                            timeout=None if operation in ("confirm-copy", "retry-copy") else 90))
     if (result["chat_id"], result["workspace"], result["version"]) != (identity, str(workspace), release["version"]):
         raise ValueError("运行时回执的聊天、项目或版本与登记不一致。")
     return result
 
 
-def activate(root, identity, workspace, checksum):
+def show_mode(result, preview_only):
+    result["preview_only"] = preview_only
+    if preview_only:
+        result["reply"] += "\n本聊天新工单：只读影响预览，不自动开发。"
+        if result.get("workflow") != IMPACT_PREVIEW and any(
+                result.get(key) for key in ("pending_question", "can_resume_graph", "can_repair_android_review")):
+            result["reply"] += "\n本模式下无法答复或重试开发单。"
+    elif result.get("workflow") == IMPACT_PREVIEW:
+        result["reply"] += "\n本聊天新工单：默认派单。"
+    return result
+
+
+def activate(root, identity, workspace, checksum, preview_only=None, writeback_copy=None):
     with install_lock(root):
-        release = plan(root, identity, workspace)
+        release = plan(root, identity, workspace, writeback_copy)
         if release["sha256"] != checksum:
             raise ValueError("发行清单已变化，请重新查看安装计划。")
         runtime = Path(release["target"])
         if release["action"] != "same":
             install(release, runtime)
         verify(runtime, release["version"])
-        ref, workspace, state = project(root, identity, workspace)
-        if not (state / "config.json").exists():
+        ref, workspace, state, previous_mode = project(root, identity, workspace)
+        if preview_only is None:
+            preview_only = previous_mode
+        if writeback_copy is not None or not (state / "config.json").exists():
             extra = sample(root, runtime) if workspace == root / "sample" / "project" else ()
+            if writeback_copy is not None:
+                extra += ("--writeback-copy", release["writeback_copy"])
             cli(runtime, "--state", state, "init", "--headless", "--workspace", workspace, *extra)
-        write_json(ref, {"workspace": str(workspace)})
         result = chat(runtime, release, identity, workspace, state, "on")
+        write_json(ref, {"workspace": str(workspace), "preview_only": preview_only})
         if release["action"] != "same":
             write_json(root / "current.json", release_record(release))
-        return {**release, **result}
+        if previous_mode and not preview_only:
+            result["reply"] += "\n本聊天新工单已恢复默认派单。"
+        if writeback_copy is not None:
+            result["reply"] += "\n已登记写回副本：" + release["writeback_copy"]
+        return show_mode({**release, **result}, preview_only)
+
+
+def start_arguments(args, preview_only):
+    if len(args.workflow) > 1:
+        raise ValueError("一次派单只能指定一个 workflow。")
+    workflow = args.workflow[0] if args.workflow else None
+    if preview_only or workflow == IMPACT_PREVIEW:
+        if workflow not in (None, IMPACT_PREVIEW) or args.graph_concurrency is not None:
+            raise ValueError("只读影响预览不能与开发流程或依赖图调度同时使用。")
+        workflow = IMPACT_PREVIEW
+    request = ["--title="+args.title, "--request-id="+args.request_id]
+    if workflow is not None:
+        request.append("--workflow="+workflow)
+    if args.graph_concurrency is not None:
+        request.append(f"--graph-concurrency={args.graph_concurrency}")
+    request.extend("--file="+path for path in args.file)
+    return request
+
+
+def bound_command(root, identity, args):
+    release = installed(root)
+    ref, workspace, state, preview_only = project(root, identity, None)
+    if not (release and ref.is_file() and (state / "config.json").is_file()):
+        if args.command in {"status", "off"}:
+            return {**EMPTY, "chat_id": identity, "version": release["version"] if release else None}
+        raise ValueError("当前聊天没有已安装且绑定的 Polyflow 项目，请先发送 $polyflow on。")
+
+    runtime = runtime_dir(root, release)
+    if preview_only and args.command in ("resume-graph", "repair-android"):
+        raise ValueError("当前聊天仅限只读影响预览，不能继续开发。")
+    request = []
+    if args.command == "start":
+        request = start_arguments(args, preview_only)
+    elif args.command == "set-role-strategy":
+        request = ["--role="+args.role, "--strategy="+args.strategy]
+    elif args.command == "confirm-preview":
+        if len(args.run_id) != 1 or len(args.preview_id) != 1:
+            raise ValueError("确认预览须各提供一次 --run-id 和 --preview-id。")
+        request = ["--run-id="+args.run_id[0], "--preview-id="+args.preview_id[0]]
+    elif args.command in ("preview-copy", "confirm-copy", "retry-copy"):
+        if len(args.run_id) != 1:
+            raise ValueError("须提供一次 --run-id。")
+        request = ["--run-id="+args.run_id[0]]
+        if args.command in ("confirm-copy", "retry-copy"):
+            if len(args.approval_id) != 1:
+                raise ValueError("须提供一次 --approval-id。")
+            request.append("--approval-id="+args.approval_id[0])
+        if args.command == "retry-copy":
+            if len(args.expected_attempt) != 1 or args.expected_attempt[0] < 1:
+                raise ValueError("继续副本回归须提供一次 --expected-attempt，轮号须为正整数。")
+            request.append(f"--expected-attempt={args.expected_attempt[0]}")
+    elif args.command == "answer":
+        if preview_only:
+            bound = chat(runtime, release, identity, workspace, state, "status")
+            if (bound.get("workflow") != IMPACT_PREVIEW or bound.get("impact_confirmation") or
+                    bound.get("pending_question", {}).get("question_id") != args.question_id):
+                raise ValueError("只读模式只能答复当前预览工单的待澄清问题。")
+        request = ["--question-id="+args.question_id, "--answer="+args.answer]
+    elif args.command in ("repair-android", "resume-graph") and args.expected_attempt is not None:
+        request.append(f"--expected-attempt={args.expected_attempt}")
+    result = chat(runtime, release, identity, workspace, state, args.command, *request)
+    if args.command in ("preview-copy", "confirm-copy", "retry-copy"):
+        if (result["run_id"] != args.run_id[0] or result["writeback_target"]["kind"] != "copy"
+                or args.command != "preview-copy" and result["approval_id"] != args.approval_id[0]):
+            raise ValueError("回执与所选工单、副本或确认标识不一致。")
+        if args.command == "retry-copy":
+            regression = result.get("regression")
+            if (not isinstance(regression, dict) or regression.get("approval_id") != result["approval_id"]
+                    or type(regression.get("attempt")) is not int or regression["attempt"] < 1):
+                raise ValueError("副本回归回执缺少可核对的确认标识或轮号。")
+        return result
+    if args.command == "confirm-preview":
+        confirmation = result.get("impact_confirmation")
+        if (result["run_id"] != args.run_id[0] or
+                confirmation and confirmation.get("preview_id") != args.preview_id[0]):
+            raise ValueError("确认回执与所展示的预览不一致。")
+        detail = result.get("handoff", {}).get("reply") or f"预览确认已受理，工单状态：{result['state']}"
+        result["reply"] = f"绑定工单：{result['run_id']}\n" + detail
+        return show_mode(result, preview_only)
+    return show_mode(result, preview_only) if args.command == "status" else result
 
 
 def main():
@@ -220,43 +344,62 @@ def main():
     for name in ("check", "activate"):
         command = commands.add_parser(name)
         command.add_argument("--workspace", type=Path)
+        command.add_argument("--writeback-copy", type=Path, action="append", help="已有独立 Git 副本的绝对路径")
         if name == "activate":
             command.add_argument("--sha256", required=True)
+            modes = command.add_mutually_exclusive_group()
+            modes.add_argument("--preview-only", action="store_true", default=None,
+                               help="本聊天新单只预览影响，不派开发")
+            modes.add_argument("--no-preview-only", action="store_false", dest="preview_only",
+                               help="本聊天恢复默认派单")
     commands.add_parser("status")
     commands.add_parser("off")
-    commands.add_parser("repair-android")
+    commands.add_parser("roles")
+    strategy = commands.add_parser("set-role-strategy")
+    strategy.add_argument("role")
+    strategy.add_argument("strategy")
+    repair = commands.add_parser("repair-android")
+    repair.add_argument("--expected-attempt", type=int, help="继续修复所依据的 Android 执行轮号，默认为 1")
+    resume = commands.add_parser("resume-graph")
+    resume.add_argument("--expected-attempt", type=int, required=True)
     start = commands.add_parser("start")
     start.add_argument("--request-id", required=True)
+    start.add_argument("--workflow", choices=("feature", "bugfix", IMPACT_PREVIEW), action="append", default=[])
+    start.add_argument("--graph-concurrency", type=int, choices=(1,2))
     start.add_argument("--title", default="")
     start.add_argument("--file", action="append", default=[])
     answer = commands.add_parser("answer")
     answer.add_argument("--question-id", required=True)
     answer.add_argument("--answer", required=True)
+    confirm = commands.add_parser("confirm-preview")
+    confirm.add_argument("--run-id", action="append", required=True, help="已展示的预览工单号")
+    confirm.add_argument("--preview-id", action="append", required=True, help="该次预览的完整标识")
+    for name in ("preview-copy", "confirm-copy", "retry-copy"):
+        command = commands.add_parser(name)
+        command.add_argument("--run-id", action="append", required=True, help="已展示的工单号")
+        if name in ("confirm-copy", "retry-copy"):
+            command.add_argument("--approval-id", action="append", required=True, help="已展示的副本写回确认标识")
+        if name == "retry-copy":
+            command.add_argument("--expected-attempt", action="append", type=int, required=True,
+                                 help="已展示的副本回归失败轮号")
     args = parser.parse_args()
     root = location(os.environ.get("POLYFLOW_SKILL_HOME", "~/.local/share/polyflow"))
     try:
         identity = host_chat()
+        if args.command in ("check", "activate"):
+            if len(args.writeback_copy or []) > 1:
+                raise ValueError("一次只能登记一个 --writeback-copy。")
+            writeback_copy = args.writeback_copy[0] if args.writeback_copy else None
         if args.command == "check":
-            result = plan(root, identity, args.workspace)
+            result = plan(root, identity, args.workspace, writeback_copy)
         elif args.command == "activate":
-            result = activate(root, identity, args.workspace, args.sha256)
+            result = activate(root, identity, args.workspace, args.sha256, args.preview_only, writeback_copy)
         else:
-            release = installed(root)
-            ref, workspace, state = project(root, identity, None)
-            if release and ref.is_file() and (state / "config.json").is_file():
-                request = []
-                if args.command == "start":
-                    request.extend(("--title="+args.title,"--request-id="+args.request_id))
-                    for path in args.file:
-                        request.append("--file="+path)
-                elif args.command == "answer":
-                    request.extend(("--question-id="+args.question_id,"--answer="+args.answer))
-                result = chat(runtime_dir(root, release), release, identity, workspace, state,
-                              args.command, *request)
-            elif args.command in {"start","answer","repair-android"}:
-                raise ValueError("当前聊天没有已安装且绑定的 Polyflow 项目，请先发送 $polyflow on。")
-            else:
-                result = {**EMPTY, "chat_id": identity, "version": release["version"] if release else None}
+            # Activation must not change the selected mode between reading it and dispatching a job.
+            dispatch = args.command in {"start", "answer", "confirm-preview", "preview-copy", "confirm-copy", "retry-copy",
+                                        "repair-android", "resume-graph"}
+            with install_lock(root, shared=True) if dispatch and root.exists() else nullcontext():
+                result = bound_command(root, identity, args)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
         previous = installed(root) if args.command == "activate" else None
         error = f"本次未开启，保留先前版本 {previous['version']}。{exc}" if previous else str(exc)

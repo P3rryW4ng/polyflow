@@ -164,9 +164,9 @@ def _generic_suite(tree, commit, config, out, fixed_test=None):
 
 
 def _regression(tree, commit, config, accepted, out, profile, *, fixed_test=None, required_tests=()):
-    from rooms import Rooms
+    from role_notes import rooms_for_job
     from workflow import executed_case_statuses
-    rooms = Rooms(tree, config["roles"], config.get("private_root"))
+    rooms = rooms_for_job(tree, config)
     expected = {(test["source"], test["method"]) for test in required_tests}
     for evidence in accepted:
         if profile == "android":

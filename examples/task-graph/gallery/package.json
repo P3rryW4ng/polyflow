@@ -1,0 +1,14 @@
+{
+  "name": "gallery-ticket",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check:tickets": "vitest run --config vitest.config.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "6.4.1",
+    "vitest": "3.2.6"
+  }
+}

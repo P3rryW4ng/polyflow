@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import secrets
 from common import HERE, ROLES, WorkflowError, canonical, sha
+import role_strategies
 
 
 def private_locations(config):
@@ -32,6 +33,10 @@ def require_shared_path(path, private):
 class Rooms:
     def __init__(self, repo, role_map, private_root=None, *, meter=None, scope=None):
         self.role_map=role_map
+        self.strategies = {
+            role: role_strategies.resolve(role, settings.get("strategy", role_strategies.DEFAULT))
+            for role, settings in self.role_map.items()
+        }
         self.meter=meter
         self.review_rework=False
         self.rework_reason=None
@@ -76,13 +81,31 @@ class Rooms:
     def call(self,role,docs,schema):
         from providers import call_role, check_shape
         self.check(docs)
-        payload={**docs,"private_note":self.read_note(role,role)}
-        self.check(payload,allow=role)
+        if role not in self.strategies:
+            raise WorkflowError("未配置此岗位。")
+        strategy = self.strategies[role]
         backend=self.role_map[role]["backend"]; model=self.role_map[role]["model"]
-        attempt={"role":role,"backend":backend,"requested_model":model,"inputs":sorted(payload),"foreign_markers":0}
+        attempt={"role":role,"strategy":strategy.id,"backend":backend,"requested_model":model,
+                 "inputs":[],"foreign_markers":0}
+        note = self.read_note(role,role)
         if self.scope is not None:
-            attempt["private_marker_sha256"] = sha(payload["private_note"]["marker"].encode())
+            attempt["private_marker_sha256"] = sha(note["marker"].encode())
         self.calls.append(attempt)
+        field = next((name for name in ("reason", "decision") if name in schema["required"]), "")
+        try:
+            guidance = strategy.guidance(field)
+            if not isinstance(guidance, str):
+                raise WorkflowError("岗位策略须返回文本。")
+            payload = dict(docs)
+            if guidance:
+                self.check(guidance)
+                payload["role_contract"] = (payload.get("role_contract", "") + "\n" + guidance).strip()
+        except Exception:
+            attempt["failure_kind"] = "strategy_error"
+            raise WorkflowError(f"{role} 岗位策略 {strategy.id} 执行失败。") from None
+        payload["private_note"] = note
+        self.check(payload,allow=role)
+        attempt["inputs"] = sorted(payload)
         rework = self.rework_reason
         if self.review_rework:
             rework = "review_rework"
@@ -104,10 +127,11 @@ class Rooms:
                 raise WorkflowError("角色交付字段与约定不一致。")
             attempt["receipt"]=receipt
         except Exception as exc:
+            invalid = receipt is not None or getattr(exc, "kind", None) == "invalid_delivery"
+            attempt["failure_kind"] = "invalid_delivery" if invalid else "provider_error"
             if self.meter is not None:
                 usage = receipt.get("usage") if receipt is not None else getattr(exc, "usage", None)
-                invalid = receipt is not None or getattr(exc, "kind", None) == "invalid_delivery"
-                self.meter.end(row, usage, "invalid_delivery" if invalid else "provider_error")
+                self.meter.end(row, usage, attempt["failure_kind"])
             raise
         if self.meter is not None:
             self.meter.end(row, receipt.get("usage"), "succeeded")

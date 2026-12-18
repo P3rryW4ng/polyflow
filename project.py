@@ -212,6 +212,8 @@ from pathlib import Path
 root = Path.cwd()
 sys.path[:0] = [str(root / "src"), str(root)]
 cases = []
+obtain_assertions = sys.argv[1:] == ["--record-assertions"]
+assertions = []
 class Results(unittest.TestResult):
     def record(self, test, status):
         ident = test.id()
@@ -227,6 +229,8 @@ class Results(unittest.TestResult):
         super().addSuccess(t); self.record(t, "passed")
     def addFailure(self, t, err):
         super().addFailure(t, err); self.record(t, "failed")
+        if issubclass(err[0], AssertionError):
+            assertions.append(t.id())
     def addError(self, t, err):
         super().addError(t, err); self.record(t, "error")
     def addSkip(self, t, why):
@@ -237,14 +241,22 @@ class Results(unittest.TestResult):
         super().addUnexpectedSuccess(t); self.record(t, "failed")
     def addSubTest(self, t, sub, err):
         super().addSubTest(t, sub, err)
+        if err and issubclass(err[0], AssertionError):
+            assertions.append(t.id())
         if err and not any(c["class_name"]+"."+c["method_name"] == t.id() for c in cases):
             self.record(t, "failed" if issubclass(err[0], t.failureException) else "error")
 r = Results()
+if obtain_assertions:
+    sys.argv.pop()
 with contextlib.redirect_stdout(sys.stderr):
     unittest.defaultTestLoader.discover("tests", pattern="test*.py").run(r)
 for _, problem in r.errors+r.failures:
     print(problem[-12000:], file=sys.stderr)
-print(json.dumps(dict(tests_run=r.testsRun,cases=cases),ensure_ascii=True))
+report = dict(tests_run=r.testsRun,cases=cases)
+if obtain_assertions:
+    report.update(assertions=assertions, errors=len(r.errors), skips=len(r.skipped),
+                  expected_failures=len(r.expectedFailures), unexpected_successes=len(r.unexpectedSuccesses))
+print(json.dumps(report,ensure_ascii=True))
 raise SystemExit(0 if r.wasSuccessful() else 1)
 """
 
@@ -272,9 +284,9 @@ def _seatbelt(work, scratch, runtime, runtime_dirs, *, executables=(), writable=
 """
 
 
-def _run_bounded(argv, work, env):
+def _run_bounded(argv, work, env, *, stdin=subprocess.DEVNULL):
     proc = subprocess.Popen(argv, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            stdin=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+                            stdin=stdin, start_new_session=True, close_fds=True)
     chunks = {proc.stdout:bytearray(), proc.stderr:bytearray()}
     deadline = time.monotonic() + 45
     try:
@@ -329,7 +341,7 @@ def _node_cases(data, work):
     return cases
 
 
-def run_checks(repo_snapshot, profile, out_dir):
+def run_checks(repo_snapshot, profile, out_dir, *, record_assertions=False):
     """Run one fresh checkout. The trusted parent captures case evidence outside the sandbox."""
     kind = profile.get("profile") if isinstance(profile,dict) else profile
     out = Path(out_dir).resolve()
@@ -368,6 +380,8 @@ def run_checks(repo_snapshot, profile, out_dir):
             if real.is_file():
                 runtime = real.resolve(strict=True)
             args = ["-I", "-S", "-B", "-c", PY_HARNESS]
+            if record_assertions:
+                args.append("--record-assertions")
             result["command"] = PY_COMMAND.copy()
             result["harness_sha256"] = hashlib.sha256(PY_HARNESS.encode()).hexdigest()
         elif kind == "node-test":

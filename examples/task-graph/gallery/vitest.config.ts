@@ -1,0 +1,6 @@
+import { defineConfig } from 'vitest/config';
+
+export default defineConfig({
+  server: { host: '127.0.0.1' },
+  test: { include: ['specs/**/*.spec.ts'], environment: 'node', pool: 'threads' },
+});

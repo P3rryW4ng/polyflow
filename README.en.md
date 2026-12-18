@@ -6,11 +6,11 @@ Describe a feature in one Codex chat. Polyflow is a local Python scheduler that 
 
 ## Install and run
 
-Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete Polyflow Skill directory. Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. To use a specific project, give its absolute path before enabling. Send a request in the same chat and use `$polyflow status` to see the job, tests, review, and write-back status. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
+Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete [v0.1.4 Skill directory](https://github.com/P3rryW4ng/polyflow/tree/v0.1.4/skills/polyflow). Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. To use a specific project, give its absolute path before enabling. Send a request in the same chat and use `$polyflow status` to see the job, tests, review, and write-back status. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
 
 To try a shipping message change, copy the bundled TypeScript example and run a job with Node.js and npm. [TypeScript example and receipts](docs/guide.en.md#try-the-typescript-shipping-example)
 
-You can also generate a project console from source.
+The commands below create a project console from `main`. This branch includes unreleased impact previews and compatibility checks before write-back. Ordinary chats install the published runtime by default. Cloning the source leaves that runtime unchanged. [Feature matrix](docs/roadmap.md) · [Reproduce the checks](docs/refactoring-v0.2.md#从干净检出复测)
 
 ```sh
 git clone https://github.com/P3rryW4ng/polyflow.git

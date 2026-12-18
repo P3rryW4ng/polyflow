@@ -19,7 +19,10 @@ if __name__ == "__main__":
 from common import project_binding as binding
 import chat_session
 import job_usage
+import lifecycle
+from delivery import delivery_summary, StaleDelivery, MissingDeliveryEvidence
 import job_handoff
+import role_strategies
 from coordinator_strategy import DEFAULT_STRATEGY, STRATEGIES, configured_strategy, describe_strategy, resolve_strategy
 
 DEFAULT_STATE = HERE / "local-state"
@@ -27,6 +30,8 @@ ROLES = ("coordinator", "developer", "tester", "reviewer")
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STR = {"type":"string"}
 RID = {"run_id":{"type":"string","format":"uuid"}}
+DEFAULT_WORKFLOW = object()  # Omitting the ordinary workflow also permits specialist routes.
+WORKFLOWS = ("feature", "bugfix", "impact-preview")
 
 
 def tool(name, desc, fields=None, required=(), read_only=False):
@@ -44,33 +49,42 @@ TOOLS = [
     tool("list_models","读取已安装后端的实时模型目录、隔离身份和模型可用性说明。",read_only=True),
     tool("inspect_project","识别当前项目、模块、受控测试入口及适配范围。",read_only=True),
     tool("get_roles","查看当前项目四个角色的后端和模型。",read_only=True),
+    tool("set_role_strategy","仅替换指定岗位的已登记执行策略。下一张新工单生效。",
+         {"role":{"type":"string","enum":list(ROLES)}, "strategy":STR}, ["role","strategy"]),
     tool("set_roles","按实际隔离身份与目录，持久化指定角色的具体模型；已启动的任务继续使用派单时的配置。",
          {"roles":{"type":"object","properties":dict.fromkeys(ROLES,assignment),"minProperties":1,
                    "additionalProperties":False}},["roles"]),
     tool("get_coordinator_strategy","查看新派单将使用的需求分析流程及其可选版本。",read_only=True),
     tool("set_coordinator_strategy","为后续派单选择协调者的需求分析流程。每个作业及其所有子任务沿用派单时的版本。",
          {"strategy":{"type":"string","enum":list(STRATEGIES)}},["strategy"]),
-    tool("start_job","派发需求和附件。subtasks 指定有序的分次提交。subtask_concurrency 选择自动拆为两个独立子任务，两项各自测试、提交后合并并终审。两种方式择一。重复传输沿用 request_id。",
+    tool("start_job","派发需求和附件。普通单、分次提交、双子任务、依赖图和设备维护各用一个入口。重复传输沿用 request_id。",
          {"title":{"type":"string","maxLength":12000},"files":{"type":"array","maxItems":12,"items":STR},
+          "workflow":{"type":"string","enum":list(WORKFLOWS),
+                      "description":"普通单默认 feature，bugfix 先复现再开发，impact-preview 只预览调用方和历史测试影响。子任务和设备维护单省略本参数。"},
           "subtasks":{"type":"array","minItems":1,"maxItems":12,"uniqueItems":True,
                       "items":{"type":"string","minLength":1,"maxLength":2000}},
           "subtask_concurrency":{"type":"integer","enum":[1,2]},
+          "graph_concurrency":{"type":"integer","enum":[1,2],"description":"依赖图调度。1 串行，2 允许两个就绪任务并行。"},
           "android_maintenance":{"type":"object","properties":{"module":STR,
               "source_paths":{"type":"array","items":STR,"minItems":1,"maxItems":24},
               "context_paths":{"type":"array","items":STR,"maxItems":24}},
               "required":["source_paths"],"additionalProperties":False,
               "description":"在指定 Android 产品文件上先复现设备断言并暂停，可在新会话按原编号续修。"},
           "request_id":{"type":"string","minLength":1,"maxLength":128}},[]),
+    tool("resume_graph","继续失败或受阻的依赖图工单。expected_attempt 取自当前 graph_attempt，同一请求重传时保持不变。",
+         dict(RID,expected_attempt={"type":"integer","minimum":1}),["run_id","expected_attempt"]),
     tool("resume_android_repair","从该 Android 维护单已冻结的设备失败继续修复、模块回归及同提交终审。失败后用当前 attempt 作为 retry_of 重试。",
          dict(RID,retry_of={"type":"integer","minimum":1}),["run_id"]),
+    tool("resume_android_review","从普通 Android 工单的退回轮或中断轮续修。重试传同一个轮号。",
+         dict(RID,expected_attempt={"type":"integer","minimum":1}),["run_id"]),
     tool("status","查看本次派单状态、岗位用量与公开产物。handoff.reply 是当前交付阶段、代码位置和原工作区写回状态的首轮答复。active_roles 来自尚未结束的岗位调用，空列表表示无，null 表示未知。step 可读取某笔子任务的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
-    tool("answer_job","用用户的答复原话继续等待澄清的普通工单或双子任务。question_id 来自该单当前状态。",
+    tool("answer_job","用用户的答复原话继续等待澄清的普通工单、双子任务或依赖图。question_id 来自该单当前状态。",
          dict(RID,question_id=STR,answer={"type":"string","minLength":1,"maxLength":12000}),["run_id","question_id","answer"]),
     tool("preview_change","预览已验收补丁对已登记目标的实际文件改动，返回确认所需的候选、测试证据和批准提交。",RID,["run_id"],True),
     tool("apply_change","明确确认后写回到预览的目标。版本单须传回预览中的候选提交、测试证据号和终审提交。",
-         dict(RID,confirmed={"type":"boolean","const":True},candidate_commit=STR,evidence_id=STR,review_commit=STR),
+         dict(RID,confirmed={"type":"boolean","const":True},candidate_commit=STR,evidence_id=STR,review_commit=STR,candidate_id=STR),
          ["run_id","confirmed"]),
     tool("create_worktree","需要临时 Git 工作树时，为指定作业创建并登记；同一用途重试沿用 key。返回独立的工作树路径。",
          dict(RID,key={"type":"string","pattern":"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"}),["run_id","key"]),
@@ -159,14 +173,27 @@ def default_roles(catalog):
 
 
 def get_roles():
-    return {"roles":load_config()["roles"], "availability":"目录允许选择，实际执行以每个角色的运行回执为准。"}
+    roles = load_config()["roles"]
+    return {"roles":roles, "availability":"目录允许选择，实际执行以每个角色的运行回执为准。",
+            "strategies":{r: {"selected":roles[r].get("strategy","default-v1"),
+                              "available":role_strategies.available(r)} for r in ROLES}}
+
+
+def set_role_strategy(role, strategy):
+    selected = role_strategies.resolve(role, strategy)
+    with assignment_lock():
+        config = load_config()
+        config["roles"][role]["strategy"] = selected.id
+        save_json(state_dir()/"config.json",config)
+    return {"role": role, "strategy": selected.id}
 
 
 def set_roles(roles):
     select_roles(roles,list_models())
     with assignment_lock():
         conf=load_config()
-        conf["roles"] = {**conf["roles"],**roles}
+        for role, spec in roles.items():
+            conf["roles"][role] = {**conf["roles"].get(role, {}), **spec}
         save_json(state_dir()/"config.json",conf)
         return {"roles":conf["roles"],"availability":"已核对目录与独立身份，模型实际可调用性以本次回执为准。"}
 
@@ -205,7 +232,8 @@ def job_dir(run_id):
     return state_dir() / "jobs" / run_id
 
 
-def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurrency=None,android_maintenance=None):
+def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurrency=None,android_maintenance=None,
+              workflow=DEFAULT_WORKFLOW,graph_concurrency=None):
     from archive_job import archive_index, job_lock, matches_request
     files=[] if files is None else files
     if (not isinstance(title,str) or len(title)>12000 or not isinstance(files,list) or len(files)>12 or
@@ -213,6 +241,16 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
         raise ValueError("请提供有效需求或至多 12 个附件路径。")
     if request_id is not None and (not isinstance(request_id,str) or not 1<=len(request_id.strip())<=128):
         raise ValueError("request_id 须为 1–128 个字符。")
+    if workflow is DEFAULT_WORKFLOW:
+        workflow = "feature"
+    elif workflow not in WORKFLOWS:
+        raise ValueError("普通工单的 workflow 须为 feature、bugfix 或 impact-preview。")
+    elif any(value is not None for value in (subtasks, subtask_concurrency, android_maintenance, graph_concurrency)):
+        raise ValueError("普通工单的 workflow 不能与子任务或设备维护同时使用。")
+    if graph_concurrency is not None and (
+            type(graph_concurrency) is not int or graph_concurrency not in (1,2)
+            or any(value is not None for value in (subtasks, subtask_concurrency, android_maintenance))):
+        raise ValueError("依赖图并发度须为 1 或 2，不能与分次提交、双子任务或设备维护同时使用。")
     if subtasks is not None and (not isinstance(subtasks,list) or not 1<=len(subtasks)<=12
             or any(not isinstance(step,str) or not step.strip() or len(step)>2000 for step in subtasks)
             or len({s.strip() for s in subtasks})!=len(subtasks)):
@@ -232,13 +270,44 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
                  "polyflow:"+str(state)+":"+request_id))
     job = job_dir(run_id)
     submitted = {"title":title, "files":files}
+    if workflow != "feature":
+        submitted["workflow"] = workflow
     if android_maintenance is not None:
         submitted["android_maintenance"] = android_maintenance
     if subtasks is not None:
         submitted["subtasks"]=subtasks
     if subtask_concurrency is not None:
         submitted["subtask_concurrency"]=subtask_concurrency
-    initial = {"state":"running","run_id":run_id,"_meter":job_usage.initial()}
+    if graph_concurrency is not None:
+        submitted["graph_concurrency"]=graph_concurrency
+
+    def replay():
+        with job_lock(job):
+            index = archive_index(job,config)
+            if index is not None:
+                if graph_concurrency is None and subtask_concurrency is None and matches_request(job,title,files,config,subtasks,android_maintenance,workflow):
+                    return index
+            else:
+                old=read_json(job/"request.json")
+                if (old["title"]==title and old["files"]==files and old.get("subtasks")==subtasks
+                        and old.get("workflow","feature")==workflow
+                        and old.get("subtask_concurrency")==subtask_concurrency
+                        and old.get("graph_concurrency")==graph_concurrency
+                        and old.get("android_maintenance")==android_maintenance
+                        and binding(old["config"])==binding(config)):
+                    return _current_status(job,config)
+            raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
+
+    if job.exists():
+        return replay()
+    for role in ROLES:
+        role_strategies.resolve(role, config["roles"][role].get("strategy","default-v1"))
+    from role_notes import capture
+    config["role_notes"] = capture(config)
+    initial = {"state":"running","run_id":run_id,"_meter":job_usage.initial(),
+               "_request_sha256":lifecycle.request_digest(dict(submitted,config=config))}
+    if graph_concurrency is not None:
+        initial["_graph_attempt"] = 1
     if job.parent.resolve()!=job.parent:
         raise ValueError("作业目录路径含有符号链接。")
     job.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -254,19 +323,7 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
             except OSError as exc:
                 if exc.errno not in {errno.EEXIST,errno.ENOTEMPTY}:
                     raise
-                with job_lock(job):
-                    index = archive_index(job,config)
-                    if index is not None:
-                        if subtask_concurrency is None and matches_request(job,title,files,config,subtasks,android_maintenance):
-                            return index
-                    else:
-                        old=read_json(job/"request.json")
-                        if (old["title"]==title and old["files"]==files and old.get("subtasks")==subtasks
-                                and old.get("subtask_concurrency")==subtask_concurrency
-                                and old.get("android_maintenance")==android_maintenance
-                                and binding(old["config"])==binding(config)):
-                            return _current_status(job,config)
-                    raise ValueError("该 request_id 已绑定其他输入或项目。请为不同派单使用不同的 request_id。")
+                return replay()
             _launch_worker(job, active, initial)
     return status(run_id)
 
@@ -278,8 +335,39 @@ def _launch_worker(job, active, initial):
                pass_fds=(active.fileno(),),env=env,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                stderr=subprocess.DEVNULL,start_new_session=True)
     except OSError:
-        initial["_meter"]["elapsed_ms"]=(time.monotonic_ns()-initial["_meter"]["started_ns"])//1_000_000
+        job_usage.JobMeter(initial["_meter"], lambda: None).finish()
         save_json(job/"status.json",{**initial,"state":"failed","error":"未能启动后台进程。"})
+        return False
+    return True
+
+
+def resume_graph(run_id, expected_attempt):
+    """Resume one failed execution without dispatching successful siblings again."""
+    from archive_job import archive_index, job_lock
+    if type(expected_attempt) is not int or expected_attempt < 1:
+        raise ValueError("expected_attempt 须为状态返回的依赖图执行轮号。")
+    job = job_dir(run_id)
+    config = load_config()
+    with job_lock(job):
+        if archive_index(job, config) is not None:
+            raise ValueError("已归档工单不能重试。")
+        request = read_json(job/"request.json")
+        if "graph_concurrency" not in request:
+            raise ValueError("仅依赖图工单使用 resume_graph。")
+        current = _live_status(job, config, request)
+        attempt = current["graph_attempt"]
+        if expected_attempt < attempt:
+            return current
+        if expected_attempt != attempt or not current["can_resume_graph"]:
+            raise ValueError("只可按当前执行轮号重试失败或受阻的依赖图。")
+        raw = read_json(job/"status.json")
+        with (job/"active.lock").open("r") as active:
+            fcntl.flock(active, fcntl.LOCK_EX)
+            initial = lifecycle.continue_job(raw, "technical_retry",
+                                             _graph_attempt=attempt+1, _graph_retry=True)
+            save_json(job/"status.json", initial)
+            _launch_worker(job, active, initial)
+    return status(run_id)
 
 
 def resume_android_repair(run_id, retry_of=None):
@@ -314,17 +402,17 @@ def resume_android_repair(run_id, retry_of=None):
         checkpoint = result.get("checkpoint_id", raw.get("_android_checkpoint"))
         with (job/"active.lock").open("r") as active:
             fcntl.flock(active, fcntl.LOCK_EX)
-            initial = {"state":"running", "run_id":run_id, "_meter":raw["_meter"],
-                       "_android_attempt":prior_attempt+1, "_android_checkpoint":checkpoint}
+            reason = "device_resume" if state == "paused_before_development" else "technical_retry"
+            initial = lifecycle.continue_job(raw, reason, _android_attempt=prior_attempt+1,
+                                             _android_checkpoint=checkpoint)
             save_json(job/"status.json", initial)
             _launch_worker(job, active, initial)
     return status(run_id)
 
 
-def resume_android_review(run_id):
+def resume_android_review(run_id, expected_attempt=1):
     from android_review_repair import freeze
     from archive_job import archive_index, job_lock
-    from common import utc_now
 
     job = job_dir(run_id)
     config = load_config()
@@ -334,14 +422,19 @@ def resume_android_review(run_id):
         request = read_json(job/"request.json")
         if binding(request["config"]) != binding(config):
             raise ValueError("只能续修本聊天所绑定项目的工单。")
+        public = _live_status(job,config,request)
         current = read_json(job/"status.json")
-        if "_review_repair" in current:
-            return _live_status(job,config,request)
-        checkpoint = freeze(job,request,current)
+        action = lifecycle.next_review_action(current, expected_attempt)
+        if not action:
+            return public
+        if action == "technical_retry":
+            frozen = current["_review_repair"]
+        else:
+            frozen = freeze(job,request,current)
+        checkpoint = lifecycle.repair_checkpoint(current, frozen)
         with (job/"active.lock").open("r") as active:
             fcntl.flock(active,fcntl.LOCK_EX)
-            initial = {"state":"running","run_id":run_id,"_meter":job_usage.initial(),
-                       "_review_repair":{**checkpoint,"started_at":utc_now()}}
+            initial = lifecycle.continue_job(current, action, _review_repair=checkpoint)
             save_json(job/"status.json",initial)
             _launch_worker(job,active,initial)
     return status(run_id)
@@ -356,9 +449,10 @@ def answer_job(run_id, question_id, answer):
     with job_lock(job):
         request = read_json(job/"request.json")
         if binding(request["config"]) != binding(config) or "subtasks" in request or "android_maintenance" in request:
-            raise ValueError("答复只适用于当前项目的普通工单或双子任务。")
+            raise ValueError("答复只适用于当前项目的普通工单、双子任务或依赖图。")
         reply = {"question_id":question_id,"answer":answer}
         current = read_json(job/"status.json")
+        lifecycle.check_request(current, request)
         result = current.get("result", {})
         decisions = [*current.get("_previous_answers", []), *result.get("clarifications", [])]
         if "_answer" in current:
@@ -371,7 +465,7 @@ def answer_job(run_id, question_id, answer):
         if current["state"] != "finished" or result.get("status") != "needs_clarification" or result.get("question_id") != question_id:
             raise ValueError("工单当前没有这个待确认的问题。")
         checkpoint = None
-        if "subtask_concurrency" not in request:
+        if "subtask_concurrency" not in request and "graph_concurrency" not in request:
             from workflow import load_clarification
             checkpoint = result["clarification_checkpoint"]
             load_clarification(job/"artifacts", checkpoint)
@@ -379,8 +473,10 @@ def answer_job(run_id, question_id, answer):
             reply.update(questions=result["questions"], source_ref=f"answer-{len(previous)+1}", answered_at=utc_now())
         with (job/"active.lock").open("r") as active:
             fcntl.flock(active,fcntl.LOCK_EX)
-            initial = {"state":"running","run_id":run_id,"_meter":current["_meter"],"_answer":reply,
-                       "_previous_answers":list(previous.values())}
+            initial = lifecycle.continue_job(current, "clarification", _answer=reply,
+                                             _previous_answers=list(previous.values()))
+            if "graph_concurrency" in request:
+                initial["_graph_attempt"] = current.get("_graph_attempt",1)
             if checkpoint is not None:
                 initial["_clarification_checkpoint"] = checkpoint
             save_json(job/"status.json",initial)
@@ -388,111 +484,36 @@ def answer_job(run_id, question_id, answer):
     return status(run_id)
 
 
-class StaleDelivery(ValueError):
-    def __init__(self, candidate, reviewed):
-        super().__init__("测试或终审提交与候选提交不一致。")
-        self.commits = (job_handoff._commit(candidate), job_handoff._commit(reviewed))
-
-
-class MissingDeliveryEvidence(ValueError):
-    pass
-
-
-def _gradle_candidate_counts(evidence):
-    """Read candidate JUnit counts from the verified runner evidence."""
-    rows = evidence.get("tasks")
-    if not isinstance(rows,list) or not rows:
-        return None
-    counts = {"executed":0,"failures":0,"skipped":0}
-    for row in rows:
-        run = row.get("candidate") if isinstance(row,dict) else None
-        if (not isinstance(run,dict) or run.get("status")!="passed"
-                or any(type(run.get(key)) is not int or run[key]<0 for key in counts)
-                or run["executed"]==0 or run["failures"]!=0):
-            return None
-        for key in counts:
-            counts[key] += run[key]
-    return {"status":"passed",**counts,"errors":0}
-
-
-def _patch_subject(report, evidence, review):
-    from common import canonical, sha
-    subject = {"kind":"patch_snapshot"}
-    change = evidence.get("change_id")
-    evidence_id = sha(canonical(evidence))
-    if (isinstance(change,str) and re.fullmatch(r"[0-9a-f]{64}",change)
-            and change==report.get("change_id")==review.get("change_id")
-            and evidence_id==report.get("evidence_id")==review.get("evidence_id")):
-        subject.update(candidate_id=change,evidence_id=evidence_id)
-    return subject
-
-
-def delivery_summary(folder,report):
-    """Expose the accepted public evidence to a chat without filesystem permissions."""
-    from archive_job import _data
-    from common import canonical, sha
-    def verified(name,raw=False):
-        data=_data(folder/name)
-        if sha(data)!=report["artifact_sha256"][name]:
-            raise ValueError("公开交付材料在验收后有变化。")
-        return data if raw else json.loads(data)
-    contract=verified("contract.json")
-    sources=verified("sources.json")
-    verified("project.json")
-    evidence=verified("evidence.json")
-    review=verified("review.json")
-    source_names={s["id"]:d["name"] for d in sources for s in d["segments"]}
-    index=verified("public-symbols.json") if "public-symbols.json" in report["artifact_sha256"] else []
-    targets={row["id"]:row for row in index}
-    terms=[{**b,"target":targets.get(b["target_id"]),"documents":list(dict.fromkeys(source_names[r] for r in b["refs"]))}
-           for b in contract["bindings"]]
-    if report.get("profile") == "android-maintenance":
-        checks = {"regression":evidence["regression"], "device":evidence["device"], "baseline":evidence["baseline"]}
-    elif "candidate" in evidence:
-        fields=("status","executed","failures","errors","skipped","tested_commit")
-        counts={phase:{k:evidence[phase].get(k) for k in fields}
-                for phase in ("original","baseline","candidate","targeted") if phase in evidence}
-        checks={**counts,"cases":evidence["tests"]}
-    else:
-        checks={"gradle_tasks":evidence["checks"]["tasks"]}
-        if candidate_counts := _gradle_candidate_counts(evidence):
-            checks["candidate"] = candidate_counts
-    patch=verified("change.patch",raw=True).decode("utf-8")
-    delivery = {"summary":contract["summary"],"terms":terms,"acceptance":contract["acceptance"],
-            "diff":{"text":patch[:16000],"complete":len(patch)<=16000,"path":"change.patch"},
-            "actual_tests":checks,"review":review,"material_files":sorted(report["artifact_sha256"])}
-    commit = evidence.get("candidate_commit")
-    if report.get("candidate_commit") is not None and commit != report["candidate_commit"]:
-        if commit is None:
-            raise MissingDeliveryEvidence("缺少候选提交的测试证据。")
-        raise StaleDelivery(report["candidate_commit"], review.get("commit"))
-    if report.get("profile") == "polyflow-native-unittest":
-        if (evidence.get("gate") is not True or report.get("evidence_passed") is not True
-                or report.get("review_passed") is not True or evidence["candidate"].get("status") != "passed"
-                or ("targeted" in evidence and evidence["targeted"].get("status") != "passed")):
-            raise ValueError("当前候选的测试或终审尚未通过。")
-    if commit is not None:
-        if review.get("commit") is None or any(
-            evidence[phase].get("tested_commit") is None for phase in ("candidate","targeted") if phase in evidence
-        ):
-            raise MissingDeliveryEvidence("缺少测试或终审绑定的提交。")
-        if review.get("commit") != commit or any(
-            evidence[phase].get("tested_commit") != commit for phase in ("candidate","targeted") if phase in evidence
-        ):
-            raise StaleDelivery(commit, review.get("commit"))
-        if (not review.get("approved") or not review.get("standards_met")
-                or not sha(canonical(evidence)) == review.get("evidence_id") == report.get("evidence_id")
-                or not evidence.get("change_id") == review.get("change_id") == report.get("change_id")
-                or not evidence.get("patch_sha256") == report.get("patch_sha256") == report["artifact_sha256"]["change.patch"]):
-            raise ValueError("终审、测试证据或补丁与该提交的交付记录不一致。")
-        delivery["candidate_commit"] = commit
-        delivery["acceptance_subject"] = {"kind":"git_commit"}
-    elif review.get("commit") is None:
-        delivery["acceptance_subject"] = _patch_subject(report,evidence,review)
-    if "review-context.json" in report["artifact_sha256"]:
-        audit = verified("review-context.json")
-        delivery["review_sources"] = {key: audit[key] for key in ("binding", "requests", "deliveries")}
-    return delivery
+def confirm_preview(run_id, preview_id):
+    """Skill-only transition. The caller holds the bound chat lock."""
+    from archive_job import job_lock
+    from common import utc_now
+    from impact_execution import verify_confirmation
+    job = job_dir(run_id)
+    config = load_config()
+    with job_lock(job):
+        request = read_json(job/"request.json")
+        current = read_json(job/"status.json")
+        lifecycle.check_request(current, request)
+        if (current.get("run_id") != run_id or not current.get("_request_sha256")
+                or request.get("workflow") != "impact-preview" or binding(request["config"]) != binding(config)):
+            raise ValueError("只能确认当前项目中已核验的影响预览。")
+        prior = current.get("_confirmed_preview")
+        if prior:
+            if prior["preview_id"] != preview_id:
+                raise ValueError("确认与原工单预览不一致。")
+            return _live_status(job, config, request)
+        report = current.get("result", {})
+        if current["state"] != "finished" or report.get("status") != "impact_preview":
+            raise ValueError("工单没有可确认的明确预览。")
+        with (job/"active.lock").open("r") as active:
+            fcntl.flock(active, fcntl.LOCK_EX)
+            verify_confirmation(job, request, report, preview_id)
+            checkpoint = dict(preview_id=preview_id, confirmed_at=utc_now(), report=report)
+            initial = lifecycle.continue_job(current, "preview_confirmation", _confirmed_preview=checkpoint)
+            save_json(job/"status.json", initial)
+            _launch_worker(job, active, initial)
+    return status(run_id)
 
 
 def handoff_fields(folder, report, delivery=None):
@@ -508,7 +529,10 @@ def handoff_fields(folder, report, delivery=None):
                 receipt = None
             digest = report.get("patch_sha256")
             matches = digest and isinstance(receipt, dict) and receipt.get("patch_sha256") == digest
-            if matches and ("candidate_commit" in receipt or "evidence_id" in receipt):
+            if matches and "candidate_id" in receipt:
+                matches = (report.get("change_id") == receipt["candidate_id"]
+                           and report.get("evidence_id") == receipt.get("evidence_id"))
+            elif matches and ("candidate_commit" in receipt or "evidence_id" in receipt):
                 matches = all(report.get(key) and receipt.get(key)==report[key]
                               for key in ("candidate_commit","evidence_id"))
             writeback = state if matches else "unverified_receipt"
@@ -536,27 +560,57 @@ def _writeback_handoff(job, config, version, report, delivery, *, folder=None):
     target, receipts, kind = resolve_target(state_dir(), config, job, version)
     if folder is not None and kind == "workspace":
         receipts = folder
-    return {"writeback_target": {"kind": kind, "path": str(target)},
-            **handoff_fields(receipts, report, delivery)}
+    fields = handoff_fields(receipts, report, delivery)
+    if kind == "copy" and report.get("workflow") == "impact-preview" and fields["writeback"] != "not_applied":
+        from impact_writeback import copy_status
+        fields.update(copy_status(job, config, folder, report, delivery, target, receipts))
+    return {"writeback_target": {"kind": kind, "path": str(target)}, **fields}
 
 
 def _status_delivery(job, config, version, folder, report, response, *, accepted):
     """An older approval remains visible but cannot authorize the current candidate."""
     delivery = mismatch = None
+    if report.get("graph") and report.get("status") == "dual_subtasks_passed":
+        from task_graph import verify_delivery
+        try:
+            response["artifacts_dir"] = str(verify_delivery(job, config, report))
+        except (OSError, ValueError, KeyError, TypeError):
+            mismatch = (None, job_handoff._commit(report.get("review",{}).get("commit")))
     if accepted:
         try:
             delivery = delivery_summary(folder, report)
+            if response.get("copy_repair"):
+                from impact_writeback import checked_patch
+                from writeback_target import resolve_target
+                target, _, _ = resolve_target(state_dir(), config, job, version)
+                _, _, evidence, _ = checked_patch(job, dict(response, delivery=delivery), config, target)
+                response["copy_repair"] = dict(response["copy_repair"],
+                    diagnosis=evidence["repair_diagnosis"]["reason"], typecheck=evidence["typecheck"]["status"])
+                if "business" in evidence:
+                    response["copy_repair"]["business"] = evidence["business"]["status"]
+            if response.get("impact_confirmation") and (
+                    delivery.get("confirmed_plan", {}).get("preview_id") != response["impact_confirmation"]["preview_id"]):
+                raise ValueError("受测方案与已确认的预览不一致。")
         except StaleDelivery as error:
             mismatch = error.commits
         except (MissingDeliveryEvidence, FileNotFoundError, KeyError):
-            pass
-    for key in ("handoff", "delivery", "verification", "candidate_commit", "writeback", "writeback_target"):
+            if response.get("impact_confirmation"):
+                delivery, mismatch = None, (None, None)
+        except (ValueError, OSError):
+            if not response.get("impact_confirmation"):
+                raise
+            delivery, mismatch = None, (None, None)
+    for key in ("handoff", "delivery", "verification", "candidate_commit", "writeback", "writeback_target",
+                "copy_regression"):
         response.pop(key, None)
     fields = _writeback_handoff(job, config, version, report, delivery,folder=folder)
     header = {key: response[key] for key in ("run_id", "version", "state") if key in response}
     response = {**header, **fields, **response}
     if delivery is not None:
         response["delivery"] = delivery
+    if response.get("copy_diagnosis"):
+        from copy_repair import public_finding
+        response["copy_diagnosis"] = public_finding(job, config, response)
     original = handoff_fields(folder, report)["writeback"] if delivery is not None else None
     handoff = job_handoff.summarize(
         job, config, response, original_writeback=original, review_mismatch=mismatch)
@@ -571,6 +625,7 @@ def _live_status(job, config, request=None, *, usage_only=False):
     if binding(request["config"])!=binding(config):
         raise ValueError("作业所属工作区配置已改变。")
     res=read_json(job/"status.json")
+    lifecycle.check_request(res, request)
     if res["state"]=="running":
         with (job/"active.lock").open("r") as active:
             try:
@@ -587,27 +642,44 @@ def _live_status(job, config, request=None, *, usage_only=False):
         return {"run_id":job.name, "state":res["state"], "outcome":job_usage.outcome(res),
                 "problem":job_usage.problem(res, usage.get("operations",())), "usage":usage}
     active_roles = job_usage.active_roles(res)
-    folder=job/"artifacts"
-    if "_review_repair" in res:
-        from android_review_repair import artifact_dir
-        folder=artifact_dir(job,res)
+    if lifecycle.review_action(res):
+        res["next_review_attempt"] = lifecycle.review_attempt(res)
+    folder = lifecycle.artifacts(job, res)
+    confirmation = res.pop("_confirmed_preview", None)
+    copy_repair = res.pop("_copy_repair", None)
     repair=res.pop("_review_repair",None)
     res.pop("_meter", None)
+    res.pop("_request_sha256", None)
     res.pop("_answer", None)
     res.pop("_android_attempt", None)
     res.pop("_android_checkpoint", None)
+    graph_attempt = res.pop("_graph_attempt", 1)
+    res.pop("_graph_retry", None)
     res.pop("_previous_answers", None)
     res.pop("_clarification_checkpoint", None)
     report=res.get("result",{})
     response={"run_id":job.name, "state":res["state"], **res,
               "usage":usage, "active_roles":active_roles, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(folder), "status_file":str(job/"status.json")}
-    response = _status_delivery(job, config, 1, folder, report, response,
-                               accepted=res["state"] == "finished" and report.get("status") == "passed"
-                               and bool(report.get("artifact_sha256")))
+    if request.get("workflow") == "impact-preview" and not confirmation:
+        from impact_preview import handoff
+        response["handoff"] = handoff(folder, response)
+        response["writeback"] = "not_applied"
+    else:
+        if confirmation:
+            response["impact_confirmation"] = {k:confirmation[k] for k in ("preview_id", "confirmed_at")}
+        if copy_repair:
+            response.update(copy_repair=copy_repair, version=2)
+        response = _status_delivery(job, config, 2 if copy_repair else 1, folder, report, response,
+                                   accepted=res["state"] == "finished" and report.get("status") == "passed"
+                                   and bool(report.get("artifact_sha256")))
+        if confirmation and "delivery" in response:
+            response["impact_confirmation"].update(response["delivery"]["confirmed_plan"])
     if repair:
-        response["android_review_repair"] = {"attempts":1, "started_at":repair["started_at"],
-             "first":{k:repair[k] for k in ("reason","change_id","evidence_id")},
+        attempt = repair.get("attempt", 2)
+        first = (repair.get("history") or [repair])[0]
+        response["android_review_repair"] = {"attempts":attempt-1, "attempt":attempt, "started_at":repair["started_at"],
+            "first":{k:first[k] for k in ("reason","change_id","evidence_id")},
              "first_artifacts_dir":str(job/"artifacts"),
              "current":{k:report[k] for k in ("status","reason","change_id","evidence_id","changed_sources","changed_tests","review_reason") if k in report}}
         decision=report.get("developer_context",{}).get("decision")
@@ -625,10 +697,20 @@ def _live_status(job, config, request=None, *, usage_only=False):
         progress=job/"artifacts"/"subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
             response["subtask_progress"]=read_json(progress)
-    if "subtask_concurrency" in request and res["state"] in {"running","failed"}:
+    if ("subtask_concurrency" in request or "graph_concurrency" in request) and res["state"] in {"running","failed"}:
         progress=job/"artifacts"/"dual-subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
             response["subtask_progress"]=read_json(progress)
+    response["execution"] = lifecycle.progress(response)
+    if "graph_concurrency" in request:
+        response.update(graph_concurrency=request["graph_concurrency"], graph_attempt=graph_attempt,
+                        can_resume_graph=res["state"] == "failed" or (
+                            res["state"] == "finished" and report.get("status") == "blocked"))
+    elif not any(key in request for key in ("subtasks","subtask_concurrency","android_maintenance")):
+        response["workflow"] = request.get("workflow","feature")
+    response["role_strategies"] = {role:spec.get("strategy", "default-v1")
+                                   for role,spec in request["config"].get("roles",{}).items()}
+    response["private_notes_pinned"] = "role_notes" in request["config"]
     return response
 
 
@@ -681,7 +763,7 @@ def _current_status(job, config, *, usage_only=False):
     if usage_only:
         return {**header, "outcome": job_usage.outcome(item), "usage": job_usage.summary(item, details=True)}
     report = item.get("result", {})
-    artifacts = folder/"artifacts"
+    artifacts = lifecycle.artifacts(job, item, versions[-1])
     accepted = state == "finished" and report.get("status") == "passed"
     if accepted:
         if (read_record(artifacts/"report.json") != report or report.get("version") != versions[-1]
@@ -746,29 +828,61 @@ def work(run_id):
     raw=running.get("_meter")
     meter=job_usage.JobMeter(raw,lambda: save_json(path,running)) if raw is not None else None
     try:
+        lifecycle.check_request(running, req)
         if binding(req["config"])!=binding(load_config()):
             raise ValueError("工作区设置在派单后改变。")
-        req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
+        if "_review_repair" not in running:
+            req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
         if "android_maintenance" in req:
             from android_maintenance import run_android_maintenance
             result = run_android_maintenance(job, req, running.get("_android_attempt", 1),
                                              running.get("_android_checkpoint"), meter)
-        elif "subtask_concurrency" in req:
+        elif "subtask_concurrency" in req or "graph_concurrency" in req:
             from dual_subtasks import run_dual_subtasks
             resume = {"answer":running["_answer"]} if "_answer" in running else {}
-            result=run_dual_subtasks(job,req["config"],req["title"],req["files"],req["subtask_concurrency"],meter=meter,**resume)
+            if "graph_concurrency" in req:
+                if running.get("_graph_retry"):
+                    # A worker can fail to start before the journal records an accepted answer.
+                    journal = job/"artifacts"/"dual-subtasks.json"
+                    from archive_job import _json
+                    saved = _json(journal) if "answer" in resume and journal.is_file() else {}
+                    awaiting = (saved.get("status") == "needs_clarification" and
+                                saved.get("question_id") == resume["answer"]["question_id"])
+                    if not awaiting:
+                        resume = {"retry":True}
+                resume["graph"] = True
+            limit = req.get("graph_concurrency", req.get("subtask_concurrency"))
+            result=run_dual_subtasks(job,req["config"],req["title"],req["files"],limit,meter=meter,**resume)
         elif "subtasks" in req:
             from subtask_flow import run_subtasks
             result=run_subtasks(job,req["config"],req["title"],req["files"],req["subtasks"],meter=meter)
         elif "_review_repair" in running:
             from android_review_repair import resume
             result=resume(job,req,running["_review_repair"],meter)
+        elif "_copy_repair" in running:
+            import copy_repair
+            result, diagnosis = copy_repair.run(job, load_config(), running["_copy_repair"], meter)
+            if result is None:
+                from archive_job import _json
+                from common import canonical, sha
+                result = _json(job/"confirmed"/"artifacts"/"report.json")
+                if sha(canonical(result)) != running["_copy_repair"]["report_sha256"]:
+                    raise ValueError("原回执已变化。")
+                running.pop("_copy_repair")
+                running["copy_diagnosis"] = diagnosis
+        elif "_confirmed_preview" in running:
+            from impact_execution import run_confirmed
+            result=run_confirmed(job,req,running,meter)
         else:
             from workflow import run_ordinary_job
             result=run_ordinary_job(job,req,running,meter=meter)
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
+    if "_request_sha256" in running:
+        final["_request_sha256"] = running["_request_sha256"]
+    if "graph_concurrency" in req:
+        final["_graph_attempt"] = running.get("_graph_attempt", 1)
     if "android_maintenance" in req:
         final.update(_android_attempt=running.get("_android_attempt", 1),
                      _android_checkpoint=running.get("_android_checkpoint"))
@@ -776,10 +890,78 @@ def work(run_id):
         final.update(_answer=running["_answer"], _previous_answers=running["_previous_answers"])
     if "_review_repair" in running:
         final["_review_repair"]=running["_review_repair"]
+    if "_confirmed_preview" in running:
+        final["_confirmed_preview"]=running["_confirmed_preview"]
+    for key in ("_copy_repair", "copy_diagnosis"):
+        if key in running:
+            final[key] = running[key]
     if meter is not None:
         meter.finish()
         final["_meter"]=raw
     save_json(path,{**final,"run_id":run_id})
+
+
+def _start_copy_diagnosis(job, meta, response):
+    """Caller holds the job lock. Preserve the applied V1 if spawning the worker failed."""
+    current = read_json(job/"status.json")
+    with (job/"active.lock").open("r") as active:
+        fcntl.flock(active, fcntl.LOCK_EX)
+        initial = lifecycle.continue_job(current, "copy_repair",
+            _confirmed_preview=current["_confirmed_preview"], _copy_repair=meta)
+        save_json(job/"status.json", initial)
+        if _launch_worker(job, active, initial) is False:
+            message = "未能启动对照诊断，保留原版本和失败回执。"
+            save_json(job/"status.json", dict(current, copy_diagnosis=dict(classification="uncertain", reason=message)))
+            return dict(response, reply=response["reply"] + "\n" + message)
+    failure = job_handoff.copy_regression_lines(response["regression"], retry_hint=False)
+    return dict(response, status="repair_started", reply="\n".join([
+        f"工单：{job.name}", f"V1 已写回副本：{response['writeback_target']['path']}", *failure,
+        "已在原工单启动对照诊断。仅在确认代码缺陷后返工，修正版本须重新终审和确认写回。"]))
+
+
+def _copy_action(run_id, approval_id, *, retry_of=None):
+    """The Skill holds the enabled chat binding. Never accept a path from a confirmation."""
+    from archive_job import archive_index, job_lock
+    from impact_writeback import process
+    job = job_dir(run_id)
+    with job_lock(job):
+        config = load_config()
+        if archive_index(job, config) is not None:
+            raise ValueError("已归档工单不能写回。")
+        record = _current_status(job, config)
+        if (record.get("workflow") != "impact-preview" or not record.get("impact_confirmation")
+                or record["state"] != "finished" or record.get("result", {}).get("status") != "passed"
+                or "delivery" not in record or record.get("run_id") != run_id):
+            raise ValueError("仅限已确认开发、测试与独立终审通过且证据完整的原工单。")
+        if retry_of is not None:
+            from impact_writeback import retry
+            return retry(job, config, record, approval_id, retry_of)
+        response = process(job, config, record, approval_id)
+        if approval_id is not None and (response.get("regression") or {}).get("typecheck"):
+            from copy_repair import checkpoint
+            meta = checkpoint(record, response)
+            if meta:
+                return _start_copy_diagnosis(job, meta, response)
+        return response
+
+
+def preview_copy(run_id):
+    return _copy_action(run_id, None)
+
+
+def confirm_copy(run_id, approval_id):
+    if not isinstance(approval_id, str) or not re.fullmatch(r"[a-f0-9]{64}", approval_id):
+        raise ValueError("请使用已展示的完整副本写回确认标识。")
+    return _copy_action(run_id, approval_id)
+
+
+def retry_copy(run_id, approval_id, expected_attempt):
+    """Retry the regression only. A missing attempt must never become a write."""
+    if type(expected_attempt) is not int or expected_attempt < 1:
+        raise ValueError("请使用已显示的副本回归轮号。")
+    if not isinstance(approval_id, str) or not re.fullmatch(r"[a-f0-9]{64}", approval_id):
+        raise ValueError("请使用原副本写回确认标识。")
+    return _copy_action(run_id, approval_id, retry_of=expected_attempt)
 
 
 def _change(run_id, *, preview, approval=None):
@@ -793,6 +975,10 @@ def _change(run_id, *, preview, approval=None):
             raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
         record=_current_status(job,config)
         report=record.get("result",{})
+        if record.get("workflow") == "impact-preview":
+            if record.get("impact_confirmation"):
+                raise ValueError("仅凭开发确认不能写回。请在原聊天单独查看实际改动并确认写回已登记的副本。")
+            raise ValueError("只读影响预览不产生可写回的补丁。")
         if record["handoff"]["phase"] == "needs_revalidation":
             raise ValueError("当前候选待重新验收，旧批准不能用于写回。")
         if report.get("artifact_sha256") and "delivery" not in record:
@@ -810,21 +996,23 @@ def _change(run_id, *, preview, approval=None):
         }
         if version>1 and not all(authorization.values()):
             raise ValueError("当前版本缺少已核验的候选提交、测试证据或终审提交。")
-        if not preview and (version>1 or any(value is not None for value in approval.values())):
-            mismatched=[key for key,value in authorization.items() if not value or approval[key]!=value]
+        subject = record.get("delivery", {}).get("acceptance_subject", {})
+        snapshot = subject.get("kind") == "patch_snapshot"
+        if snapshot:
+            authorization = {"candidate_id": subject.get("candidate_id"), "evidence_id": subject.get("evidence_id")}
+        if not preview and (version>1 or record.get("android_review_repair") or any(value is not None for value in approval.values())):
+            mismatched=[key for key,value in authorization.items() if not value or approval.get(key)!=value]
+            mismatched.extend(key for key in approval if key not in authorization and approval[key] is not None)
             if mismatched:
                 raise ValueError(f"批准与当前 V{version} 的交付不一致，请核对预览中的 " + ", ".join(mismatched))
 
-        folder=job if version==1 else job/f"revision-v{version}"
         target, receipts, kind=resolve_target(state_dir(),config,job,version)
         options={"preview":True} if preview else {}
         if kind=="copy":
             options.update(target_workspace=target,receipts=receipts)
-        if version==1 and record.get("android_review_repair"):
-            from android_review_repair import artifact_dir
-            artifacts=artifact_dir(job,read_json(job/"status.json"))
-        else:
-            artifacts=folder/"artifacts"
+        artifacts = lifecycle.artifacts(job, read_json(job/"status.json"), version)
+        if report.get("artifact_sha256") and read_json(artifacts/"report.json") != report:
+            raise ValueError("有效交付报告已改变，请重新验收。")
         result=apply_job(config,artifacts,**options)
         return {**result,"run_id":run_id,"version":version,**authorization,
                 "writeback_target":{"kind":kind,"path":str(target)}}
@@ -834,11 +1022,11 @@ def preview_change(run_id):
     return _change(run_id,preview=True)
 
 
-def apply_change(run_id,confirmed,candidate_commit=None,evidence_id=None,review_commit=None):
+def apply_change(run_id,confirmed,candidate_commit=None,evidence_id=None,review_commit=None,candidate_id=None):
     if confirmed is not True:
         raise ValueError("此工具需要用户明确确认写回该版本。")
     return _change(run_id,preview=False,approval={"candidate_commit":candidate_commit,
-                   "evidence_id":evidence_id,"review_commit":review_commit})
+                   "evidence_id":evidence_id,"review_commit":review_commit,"candidate_id":candidate_id})
 
 
 def archive_job(run_id,revision,confirmed=False,*,cleanup_manifest_sha256=None,release_tag=None):
@@ -856,8 +1044,8 @@ def archive_job(run_id,revision,confirmed=False,*,cleanup_manifest_sha256=None,r
                                 cleanup_manifest_sha256=cleanup_manifest_sha256, release_tag=release_tag)
         if cleanup_manifest_sha256 is not None or release_tag is not None:
             raise ValueError("清单摘要和附加标签校验只适用于独立副本版本单。")
-        if (job/"request.json").is_file() and "subtask_concurrency" in read_json(job/"request.json"):
-            raise ValueError("双子任务工单暂不支持通过 archive_job 清理。")
+        if (job/"request.json").is_file() and {"subtask_concurrency","graph_concurrency"}.intersection(read_json(job/"request.json")):
+            raise ValueError("双子任务和依赖图工单暂不支持通过 archive_job 清理。")
         return archive(job,config,revision,confirmed)
 
 def create_worktree(run_id,key):
@@ -872,13 +1060,15 @@ def create_worktree(run_id,key):
         state=read_json(job/"status.json")
         if binding(request["config"])!=binding(config) or state.get("run_id")!=run_id:
             raise ValueError("工作树申请与登记的作业或项目不符。")
+        if request.get("workflow") == "impact-preview":
+            raise ValueError("只读影响预览不能创建工作树。")
         if state.get("state") not in {"running","finished"}:
             raise ValueError("该作业当前不能申请工作树。")
         return create(job,config,key)
 
 
 HANDLERS={fn.__name__:fn for fn in (list_models,inspect_project,get_roles,set_roles,get_coordinator_strategy,
-                                     set_coordinator_strategy,start_job,status,get_usage,answer_job,resume_android_repair,preview_change,apply_change,create_worktree,archive_job)}
+                                     set_coordinator_strategy,set_role_strategy,start_job,status,get_usage,answer_job,resume_graph,resume_android_repair,resume_android_review,preview_change,apply_change,create_worktree,archive_job)}
 
 
 def dispatch(message):

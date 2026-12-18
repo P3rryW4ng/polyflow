@@ -1,0 +1,6 @@
+import { lookupLabel } from './repository';
+
+export function serviceLabel(status: 'active' | 'used' | 'expired', online: boolean, running: boolean): string {
+  const source = Reflect.get(globalThis, 'ticketLookup') ?? lookupLabel;
+  return source(online, status, !running);
+}

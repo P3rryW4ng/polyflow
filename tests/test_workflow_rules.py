@@ -115,6 +115,30 @@ class RulesTests(unittest.TestCase):
         save(self.out/"review.json",{"approved":True})
         with self.assertRaises(WorkflowError):apply_job(self.config,self.out)
 
+    def test_legacy_snapshot_rejects_changed_patch_even_with_refreshed_manifest(self):
+        from common import canonical
+        from delivery import delivery_summary
+        self.run_product()
+        report = read(self.out/"report.json")
+        evidence = read(self.out/"evidence.json")
+        review = read(self.out/"review.json")
+        self.assertEqual(evidence.pop("patch_sha256"), report["patch_sha256"])
+        # v0.1.4 Python receipts carried the digest inside change_id.
+        review["evidence_id"] = report["evidence_id"] = sha(canonical(evidence))
+        for name, data in (("review.json",review),("evidence.json",evidence)):
+            save(self.out/name,data)
+            report["artifact_sha256"][name] = sha((self.out/name).read_bytes())
+        self.assertEqual(delivery_summary(self.out,report)["acceptance_subject"]["candidate_id"],
+                         report["change_id"])
+        patch_path = self.out/"change.patch"
+        patch_path.write_bytes(patch_path.read_bytes() + b"\n")
+        report["artifact_sha256"]["change.patch"] = report["patch_sha256"] = sha(patch_path.read_bytes())
+        save(self.out/"report.json",report)
+        with self.assertRaisesRegex(WorkflowError,"受测快照"):
+            delivery_summary(self.out,report)
+        with self.assertRaisesRegex(WorkflowError,"受测快照"):
+            apply_job(self.config,self.out)
+
     def test_apply_verifies_source_review_receipt_and_supports_older_deliveries(self):
         self.run_product()
         audit = self.out / "review-context.json"

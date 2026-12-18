@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 import fcntl
 import os
+import re
 from uuid import UUID
 
 from archive_job import _json
@@ -59,7 +60,7 @@ def locked(state, identity, *, read_only=False):
         yield path, record
 
 
-def control(command, state, identity, status):
+def control(command, state, identity, status, *, allow_preview_confirmation=False):
     with locked(state, identity, read_only=command == "chat_status") as (path, record):
         changed = False
         if command != "chat_status":
@@ -82,8 +83,26 @@ def control(command, state, identity, status):
         if command == "chat_status":
             roles = [] if snapshot is None else snapshot.get("active_roles")
             if snapshot is not None:
-                result["handoff"] = snapshot["handoff"]
-                lines.append(snapshot["handoff"]["reply"])
+                handoff = result["handoff"] = snapshot["handoff"]
+                # The Skill's version identifies the installed runtime, not the current patch.
+                if "version" in snapshot:
+                    result["job_version"] = snapshot["version"]
+                for field in ("workflow", "copy_regression", "copy_repair", "copy_diagnosis"):
+                    if field in snapshot:
+                        result[field] = snapshot[field]
+                lines.append(handoff["reply"])
+                if "impact_confirmation" in snapshot:
+                    result["impact_confirmation"] = snapshot["impact_confirmation"]
+                elif (allow_preview_confirmation and snapshot.get("workflow") == "impact-preview"
+                      and handoff.get("can_confirm_preview") is True):
+                    lines.append(f"预览标识：{handoff['preview_id']}")
+                    if record["enabled"]:
+                        lines.append("如需在本单继续开发，请回复「确认按这份预览继续开发」。本次确认不授权写回。")
+                if "graph_attempt" in snapshot:
+                    result.update({key:snapshot[key] for key in ("graph_concurrency","graph_attempt","can_resume_graph")})
+                    lines.append(f"依赖图执行轮号：{snapshot['graph_attempt']}，并发上限：{snapshot['graph_concurrency']}")
+                    if snapshot["can_resume_graph"]:
+                        lines.append("如需继续本单，请回复「重试依赖图」。")
                 pending = snapshot.get("result", {})
                 if (snapshot["state"] == "finished" and pending.get("status") == "needs_clarification"
                         and pending.get("question_id") and pending.get("questions")):
@@ -107,10 +126,20 @@ def control(command, state, identity, status):
                         lines.append("终审意见："+current["review_reason"])
                     elif current.get("reason"):
                         lines.append("本轮结果："+current["reason"])
-                elif (snapshot["state"] == "finished" and pending.get("profile") == "android"
-                      and pending.get("failure_kind") == "review_changes_requested"):
+                expected = snapshot.get("next_review_attempt")
+                if not rework and "next_review_attempt" not in snapshot and (
+                        snapshot["state"] == "finished" and pending.get("status") == "needs_changes"
+                        and pending.get("profile") == "android"
+                        and pending.get("failure_kind") == "review_changes_requested"):
+                    expected = 1  # Pre-v0.2 first review receipt
+                if type(expected) is int and expected > 0:
                     result["can_repair_android_review"] = True
-                    lines.append("终审退回："+pending["reason"])
+                    result["next_review_attempt"] = expected
+                    if not rework and pending.get("reason"):
+                        lines.append("终审退回："+pending["reason"])
+                    if rework and snapshot["state"] == "failed":
+                        lines.append("返工中断："+snapshot.get("error", "后台任务未完成。"))
+                    lines.append(f"如需从第 {expected} 轮继续，请回复「按终审意见继续修复」。")
             result["active_roles"] = roles
             active = "未知" if roles is None else "、".join(ROLES[role] for role in roles) or "无"
             lines.append(f"当前在岗：{active}")
@@ -136,8 +165,54 @@ def answer_bound_job(state, identity, question_id, answer, consume):
             raise ValueError("当前聊天没有绑定工单。")
         return consume(record["run_id"], question_id, answer)
 
-def repair_bound_android_job(state, identity, consume):
+
+def _consume_bound(state, identity, run_id, consume, *credentials):
+    """Keep the chat enabled and bound to the displayed job throughout the operation."""
+    with locked(state, identity, read_only=True) as (_, record):
+        if record["enabled"] is not True:
+            raise ValueError("当前聊天已关闭，请先发送 $polyflow on。")
+        if not record["run_id"]:
+            raise ValueError("当前聊天没有绑定工单。")
+        if run_id != record["run_id"] or request_uuid(run_id) != run_id:
+            raise ValueError("当前聊天绑定的工单与已展示的工单不一致，请重新查看。")
+        return consume(run_id, *credentials)
+
+
+def confirm_bound_preview(state, identity, run_id, preview_id, consume):
+    if not isinstance(preview_id, str) or not re.fullmatch(r"[a-f0-9]{64}", preview_id):
+        raise ValueError("确认须使用所展示预览的完整 preview_id。")
+    return _consume_bound(state, identity, run_id, consume, preview_id)
+
+
+def preview_bound_copy(state, identity, run_id, consume):
+    return _consume_bound(state, identity, run_id, consume)
+
+
+def _copy_approval(approval_id):
+    if not isinstance(approval_id, str) or not re.fullmatch(r"[a-f0-9]{64}", approval_id):
+        raise ValueError("请使用已展示的完整副本写回标识 approval_id。")
+
+
+def confirm_bound_copy(state, identity, run_id, approval_id, consume):
+    _copy_approval(approval_id)
+    return _consume_bound(state, identity, run_id, consume, approval_id)
+
+
+def retry_bound_copy(state, identity, run_id, approval_id, expected_attempt, consume):
+    _copy_approval(approval_id)
+    if type(expected_attempt) is not int or expected_attempt < 1:
+        raise ValueError("继续副本回归须提供已展示的失败轮号，必须是正整数。")
+    return _consume_bound(state, identity, run_id, consume, approval_id, expected_attempt)
+
+
+def resume_bound_job(state, identity, consume, *, expected_attempt):
+    if type(expected_attempt) is not int or expected_attempt < 1:
+        raise ValueError("续办所依据的轮号必须是正整数。")
     with locked(state,identity,read_only=True) as (_,record):
         if not record["run_id"]:
             raise ValueError("当前聊天没有绑定工单。")
-        return consume(record["run_id"])
+        return consume(record["run_id"], expected_attempt=expected_attempt)
+
+
+def repair_bound_android_job(state, identity, consume, *, expected_attempt=1):
+    return resume_bound_job(state, identity, consume, expected_attempt=expected_attempt)

@@ -23,6 +23,8 @@ def runtime_version():
 
 # Only update unmodified factory instructions in an existing console.
 LEGACY_INSTRUCTIONS_SHA256={
+    "9bdc59a96da5b52b2898fb67b754ea3544abe5fc177cbed2b102bb566ba4d235",
+    "606e1811be41d306bde78dd1c70115032fe2d6d1e6d4c6ca461dee9823e8833c",
     "d3df44f3586247d719049d7e79e2f53a10698bee5f6548680b41f56913f47324",
     "f678ad4d1a6c964bf5e64136de8dc0c78146e16a2619673b1120615f47b248e3",
     "fb92d269cf6a2571cad5482d5de44a4c6575f660f611868e876a9715a38fbde4",
@@ -169,6 +171,13 @@ def register_android_gradle(profile_path):
             "profile_sha256":hashlib.sha256(raw).hexdigest(), "environment":evidence}
 
 
+class _SelectWorkflow(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not server.DEFAULT_WORKFLOW:
+            parser.error("一次派单只能指定一个 workflow。")
+        setattr(namespace, self.dest, values)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version",action="version",version=runtime_version())
@@ -187,6 +196,9 @@ def main():
                    help="登记操作者审核过的 Python 适配器绝对路径，可多次提供")
     cmd("models")
     cmd("roles")
+    p=cmd("set-role-strategy")
+    p.add_argument("role", choices=server.ROLES)
+    p.add_argument("strategy")
     cmd("strategy")
     p=cmd("set-strategy")
     p.add_argument("strategy", choices=list(server.STRATEGIES))
@@ -198,21 +210,38 @@ def main():
     p.add_argument("backend")
     p.add_argument("model")
     p=cmd("run")
+    p.add_argument("--workflow", choices=server.WORKFLOWS, action=_SelectWorkflow, default=server.DEFAULT_WORKFLOW,
+                   help="普通工单默认 feature。bugfix 先复现再开发。impact-preview 只预览测试影响。")
     p.add_argument("--title",default="")
     p.add_argument("--file",action="append",default=[])
     p.add_argument("--request-id")
     p.add_argument("--subtask",action="append",help="按执行顺序重复提供，每项独立测试、提交和评审")
     p.add_argument("--subtask-concurrency",type=int,choices=(1,2),help="让协调者拆为两个独立子任务并合并终审")
+    p.add_argument("--graph-concurrency",type=int,choices=(1,2),help="按依赖图调度，指定并发上限")
     p.add_argument("--android-module", help="Android 维护模块，例如 :feature:home")
     p.add_argument("--android-source", action="append", help="受控维护的生产文件相对路径，可重复")
     p.add_argument("--android-context", action="append", help="供岗位只读的相关源码路径，可重复")
     p=cmd("chat")
-    p.add_argument("operation",choices=("on","off","status","start","answer","repair-android"))
+    p.add_argument("operation",choices=("on","off","status","start","answer","confirm-preview",
+                                        "preview-copy","confirm-copy","retry-copy","repair-android",
+                                        "resume-graph","roles","set-role-strategy"))
+    p.add_argument("--graph-concurrency",type=int,choices=(1,2))
+    p.add_argument("--workflow", choices=server.WORKFLOWS, action=_SelectWorkflow, default=server.DEFAULT_WORKFLOW)
+    p.add_argument("--role",choices=server.ROLES)
+    p.add_argument("--strategy")
     p.add_argument("--title")
     p.add_argument("--request-id")
     p.add_argument("--file",action="append",default=[])
     p.add_argument("--question-id")
     p.add_argument("--answer")
+    p.add_argument("--run-id",action="append",help="已展示的工单号。")
+    p.add_argument("--preview-id",action="append",help="该次预览的完整标识。")
+    p.add_argument("--approval-id",action="append",help="已展示的副本写回确认标识。")
+    p.add_argument("--expected-attempt", type=int, action="append",
+                   help="续办所依据的执行轮号。依赖图和副本回归必须传入，Android 默认 1。")
+    p=cmd("resume-graph")
+    p.add_argument("run_id")
+    p.add_argument("--expected-attempt",required=True,type=int)
     p=cmd("resume-android")
     p.add_argument("run_id")
     p.add_argument("--retry-of", type=int)
@@ -229,7 +258,7 @@ def main():
     p=cmd("apply")
     p.add_argument("run_id")
     p.add_argument("--confirmed",action="store_true")
-    for k in ("candidate-commit", "evidence-id", "review-commit"):
+    for k in ("candidate-commit", "evidence-id", "review-commit", "candidate-id"):
         p.add_argument("--"+k)
     p=cmd("preview-change")
     p.add_argument("run_id")
@@ -255,6 +284,8 @@ def main():
             result=server.list_models()
         elif args.action=="roles":
             result=server.get_roles()
+        elif args.action=="set-role-strategy":
+            result=server.set_role_strategy(args.role,args.strategy)
         elif args.action=="strategy":
             result=server.get_coordinator_strategy()
         elif args.action=="set-strategy":
@@ -269,28 +300,73 @@ def main():
                 scope = {"source_paths": args.android_source or [], "context_paths": args.android_context or []}
                 if args.android_module:
                     scope["module"] = args.android_module
-            result=server.start_job(args.title,args.file,args.request_id,args.subtask,args.subtask_concurrency,scope)
+            result=server.start_job(args.title,args.file,args.request_id,args.subtask,args.subtask_concurrency,scope,
+                                    workflow=args.workflow, graph_concurrency=args.graph_concurrency)
+        elif args.action=="resume-graph":
+            result=server.resume_graph(args.run_id, args.expected_attempt)
         elif args.action=="resume-android":
             result=server.resume_android_repair(args.run_id,args.retry_of)
         elif args.action=="chat":
-            from chat_session import answer_bound_job, chat_id, control, dispatch_job, repair_bound_android_job, request_uuid
+            from chat_session import (answer_bound_job, chat_id, confirm_bound_copy, confirm_bound_preview, control,
+                                      dispatch_job, preview_bound_copy, resume_bound_job, request_uuid, retry_bound_copy)
             identity=chat_id(os.environ.get("CODEX_THREAD_ID"))
             config=server.load_config()
             state=server.state_dir()
+            if args.operation not in ("repair-android","resume-graph","retry-copy") and args.expected_attempt is not None:
+                raise ValueError("只有 Android 终审续修、依赖图重试和副本回归重试支持 --expected-attempt。")
+            if len(args.expected_attempt or []) > 1:
+                raise ValueError("只能提供一次 --expected-attempt。")
+            attempt = args.expected_attempt[0] if args.expected_attempt else None
             if args.operation!="answer" and (args.question_id is not None or args.answer is not None):
                 raise ValueError("只有答复支持问题编号和答复原话。")
-            if args.operation!="start" and (args.title is not None or args.request_id is not None or args.file):
-                raise ValueError("只有派单支持 title、request_id 和附件。")
-            if args.operation=="start":
+            if args.operation!="confirm-preview" and args.preview_id:
+                raise ValueError("只有确认预览支持 --preview-id。")
+            if args.operation not in ("confirm-copy", "retry-copy") and args.approval_id:
+                raise ValueError("只有确认写回副本和继续副本回归支持 --approval-id。")
+            if args.operation not in ("confirm-preview", "preview-copy", "confirm-copy", "retry-copy") and args.run_id:
+                raise ValueError("只有确认预览、查看改动、确认写回副本和继续副本回归支持 --run-id。")
+            if args.operation!="start" and (args.title is not None or args.request_id is not None or args.file
+                                             or args.workflow is not server.DEFAULT_WORKFLOW or args.graph_concurrency is not None):
+                raise ValueError("只有派单支持 title、request_id、workflow、graph_concurrency 和附件。")
+            if args.operation!="set-role-strategy" and (args.role is not None or args.strategy is not None):
+                raise ValueError("只有设置岗位策略支持 --role 和 --strategy。")
+            if args.operation=="roles":
+                result=server.get_roles()
+            elif args.operation=="set-role-strategy":
+                if not control("chat_status",state,identity,server.status)["enabled"]:
+                    raise ValueError("请先开启本聊天。")
+                result=server.set_role_strategy(args.role,args.strategy)
+            elif args.operation=="start":
                 request_id = request_uuid(args.request_id)
                 result=dispatch_job(state,identity,None,{"title":args.title or "", "files":args.file,
-                    "request_id":f"codex-cli:{identity}:{request_id}"},server.start_job)
+                    "request_id":f"codex-cli:{identity}:{request_id}", "workflow":args.workflow,
+                    "graph_concurrency":args.graph_concurrency},server.start_job)
             elif args.operation=="answer":
                 result=answer_bound_job(state,identity,args.question_id,args.answer,server.answer_job)
+            elif args.operation=="confirm-preview":
+                if len(args.run_id or [])!=1 or len(args.preview_id or [])!=1:
+                    raise ValueError("确认预览须各提供一次 --run-id 和 --preview-id。")
+                result=confirm_bound_preview(state, identity, args.run_id[0], args.preview_id[0], server.confirm_preview)
+            elif args.operation=="preview-copy":
+                if len(args.run_id or [])!=1:
+                    raise ValueError("查看改动须提供一次 --run-id。")
+                result=preview_bound_copy(state, identity, args.run_id[0], server.preview_copy)
+            elif args.operation in ("confirm-copy", "retry-copy"):
+                if len(args.run_id or [])!=1 or len(args.approval_id or [])!=1:
+                    raise ValueError("须各提供一次 --run-id 和 --approval-id。")
+                if args.operation == "retry-copy":
+                    if attempt is None:
+                        raise ValueError("继续副本回归须提供一次 --expected-attempt。")
+                    result=retry_bound_copy(state, identity, args.run_id[0], args.approval_id[0], attempt, server.retry_copy)
+                else:
+                    result=confirm_bound_copy(state, identity, args.run_id[0], args.approval_id[0], server.confirm_copy)
+            elif args.operation=="resume-graph":
+                result=resume_bound_job(state,identity,server.resume_graph,expected_attempt=attempt)
             elif args.operation=="repair-android":
-                result=repair_bound_android_job(state,identity,server.resume_android_review)
+                result=resume_bound_job(state,identity,server.resume_android_review,
+                    expected_attempt=1 if attempt is None else attempt)
             else:
-                result=control(f"chat_{args.operation}",state,identity,server.status)
+                result=control(f"chat_{args.operation}",state,identity,server.status,allow_preview_confirmation=True)
             result={**result,"chat_id":identity,"workspace":config["workspace"],"version":runtime_version()}
         elif args.action=="status":
             result=server.status(args.run_id,args.wait,args.step)
@@ -301,7 +377,7 @@ def main():
         elif args.action=="preview-change":
             result=server.preview_change(args.run_id)
         elif args.action=="apply":
-            result=server.apply_change(args.run_id,args.confirmed,args.candidate_commit,args.evidence_id,args.review_commit)
+            result=server.apply_change(args.run_id,args.confirmed,args.candidate_commit,args.evidence_id,args.review_commit,args.candidate_id)
         elif args.action=="worktree":
             result=server.create_worktree(args.run_id,args.key)
         elif args.action=="archive":

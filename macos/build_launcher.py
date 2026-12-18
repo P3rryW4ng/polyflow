@@ -16,9 +16,13 @@ PROJECT = MACOS.parent
 # project, state directory, real role notes, or files added beside the examples.
 KIT_FILES = """
 AGENTS.md standards.md sample-policy.json
-manage.py server.py common.py workflow.py coordinator_strategy.py review_context.py subtask_flow.py dual_subtasks.py dual_recovery.py workspace.py rooms.py providers.py
+lifecycle.py delivery.py decision_review.py role_strategies.py role_notes.py orchestration.py
+manage.py server.py common.py workflow.py coordinator_strategy.py review_context.py subtask_flow.py dual_subtasks.py dual_recovery.py graph_plan.py task_graph.py workspace.py rooms.py providers.py
 provider_claude.py provider_codex.py provider_common.py apply_change.py writeback_target.py archive_job.py revision_archive.py managed_worktrees.py job_usage.py job_handoff.py chat_session.py
-project.py typescript_vitest.py policy.py semantics.py intake.py extensions.py go_symbols.go
+project.py typescript_vitest.py typescript_trace.py policy.py semantics.py intake.py extensions.py go_symbols.go
+examples/task-graph/vitest_forward.cjs examples/task-graph/vitest_domain.cjs
+compatibility.py preflight_probe.py
+impact_preview.py impact_suite.py impact_execution.py impact_writeback.py copy_regression.py copy_repair.py copy_typecheck.py copy_business.py business_diagnosis.py typescript_history.py examples/task-graph/vitest_inventory.cjs examples/task-graph/vitest_routes.cjs
 android_bridge.py android_maintenance.py android_review_repair.py adapters/go_standard.py
 adapters/android/android_discovery.py adapters/android/android_engine.py adapters/android/android_context.py
 adapters/android/gradle_runner.py adapters/android/device_runner.py adapters/android/instrumentation.init.gradle

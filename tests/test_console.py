@@ -34,9 +34,11 @@ class TestConsole(unittest.TestCase):
         self.workspace.mkdir()
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
-        for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py","writeback_target.py",
-                  "coordinator_strategy.py","job_usage.py","job_handoff.py","chat_session.py","AGENTS.md"):
+        for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py","writeback_target.py","lifecycle.py",
+                  "coordinator_strategy.py","job_usage.py","job_handoff.py","chat_session.py","delivery.py","decision_review.py",
+                  "role_strategies.py","role_notes.py","rooms.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
+        shutil.copytree(HERE/"private-roles",self.package/"private-roles")
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))
         (self.package/"workflow.py").write_text(
             "import time\ndef run_ordinary_job(job,request,running,*,meter=None):\n"
@@ -50,7 +52,16 @@ class TestConsole(unittest.TestCase):
             "def run_subtasks(job,config,title,files,subtasks,meter=None):\n"
             "    return {'status':'subtasks_passed','received':subtasks,'received_strategy':config['coordinator_strategy']}")
         (self.package/"dual_subtasks.py").write_text(
-            "def run_dual_subtasks(job,config,title,files,concurrency,meter=None):\n"
+            "def run_dual_subtasks(job,config,title,files,concurrency,meter=None,*,graph=False,retry=False,answer=None):\n"
+            "    if graph:\n"
+            "        with (job/'attempts').open('a') as log:\n"
+            "            log.write(f'{concurrency} {retry} {answer is not None}\\n')\n"
+            "        if retry:\n"
+            "            assert answer is None\n"
+            "        elif title=='clarify' and answer is None:\n"
+            "            return {'status':'needs_clarification','question_id':'q','questions':['which one?']}\n"
+            "        else:\n"
+            "            return {'status':'blocked'}\n"
             "    return {'status':'dual_subtasks_passed','title':title,'concurrency':concurrency}\n")
         self.env=dict(os.environ,POLYFLOW_STATE=str(self.state))
         self.cli("init","--workspace",str(self.workspace),"--input-root",str(self.inputs),"--require-red")
@@ -83,7 +94,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(self.tool("list_models"),MODELS)
         self.assertEqual({tool["name"] for tool in self.rpc("tools/list",{})["tools"]},
                          {"chat_on","chat_off","chat_status","list_models","get_roles","set_roles","inspect_project","start_job","status","get_usage",
-                          "get_coordinator_strategy","set_coordinator_strategy","answer_job","preview_change","apply_change","archive_job","create_worktree","resume_android_repair"})
+                          "get_coordinator_strategy","set_coordinator_strategy","set_role_strategy","answer_job","preview_change","apply_change","archive_job","create_worktree","resume_android_repair","resume_android_review","resume_graph"})
         self.assertFalse((self.workspace/".git").exists())
         self.assertTrue(json.loads((self.state/"config.json").read_text())["require_red"])
         before=self.tool("get_roles")["roles"]
@@ -210,6 +221,87 @@ class TestConsole(unittest.TestCase):
         self.assertNotEqual(r.returncode,0)
         self.assertEqual(json.loads((self.state/"config.json").read_text())["workspace"],str(self.workspace))
 
+    def test_workflow_is_frozen_on_cli_and_mcp_retries(self):
+        original = {"title":"配送提示", "request_id":"default"}
+        feature = self.tool("start_job", original)
+        self.assertEqual(feature["workflow"], "feature")
+        path = self.state / "jobs" / feature["run_id"] / "request.json"
+        self.assertNotIn("workflow", json.loads(path.read_text()))
+        self.assertEqual(self.tool("start_job", {**original, "workflow":"feature"})["run_id"], feature["run_id"])
+        self.tool("start_job", {**original, "workflow":"bugfix"}, error=True)
+        request = {"title":"配送提示", "request_id":"fix", "workflow":"bugfix"}
+        for extra in ({"workflow":None}, {"workflow":"foo"}, {"subtasks":["one"]}, {"subtask_concurrency":1},
+                      {"android_maintenance":{"source_paths":["app/A.kt"]}}, {"workflow":"feature","subtasks":["A"]}):
+            self.tool("start_job", {**request, **extra}, error=True)
+        repair = self.cli("run","--workflow","bugfix","--title",request["title"],"--request-id","fix")
+        run_id = repair["run_id"]
+        self.assertEqual(repair["workflow"], "bugfix")
+        self.assertEqual(self.tool("status", {"run_id":run_id,"wait_seconds":5})["workflow"], "bugfix")
+        self.assertEqual(self.tool("start_job", request)["run_id"], run_id)
+        self.tool("start_job", {**original,"request_id":"fix"}, error=True)
+        self.assertEqual(json.loads((path.parents[1]/run_id/"request.json").read_text())["workflow"], "bugfix")
+
+    def test_workflow_is_part_of_the_archived_request_fingerprint(self):
+        from archive_job import request_fingerprint
+        from common import canonical, project_binding, sha
+        config = json.loads((self.state/"config.json").read_text())
+        title = "配送提示"
+        old = sha(canonical([title, [], project_binding(config)]))
+        self.assertEqual(request_fingerprint(title, [], config, workflow="feature"), old)
+        digest = request_fingerprint(title, [], config, workflow="bugfix")
+        self.assertNotEqual(digest, old)
+        request = {"title":title, "request_id":"fix", "workflow":"bugfix"}
+        run_id = self.tool("start_job", request)["run_id"]
+        self.tool("status", {"run_id":run_id, "wait_seconds":5})
+        # The miniature console uses a stub worker, so use a real-format synthetic index.
+        index = {"run_id":run_id, "phase":"archived", "release_commit":"f"*40, "workflow":"bugfix",
+                 "binding_sha256":sha(canonical(project_binding(config))), "workspace_id":sha(str(self.workspace).encode()),
+                 "file_count":1, "byte_count":1, "request_sha256":digest}
+        (self.state/"jobs"/run_id/"archive.json").write_text(json.dumps(index))
+        self.assertEqual(self.tool("start_job", request)["state"], "archived")
+        self.assertEqual(self.tool("status", {"run_id":run_id})["workflow"], "bugfix")
+        self.tool("start_job", {**request, "workflow":"feature"}, error=True)
+
+    def test_graph_concurrency_is_bound_to_request_and_clarified_retry(self):
+        request = {"title":"clarify","request_id":"graph","graph_concurrency":2}
+        for extra in ({"graph_concurrency":False},{"graph_concurrency":3},{"graph_concurrency":"1"},
+                      {"subtasks":["A"]},{"subtask_concurrency":2},{"workflow":"feature"},{"workflow":"bugfix"},
+                      {"android_maintenance":{"source_paths":["app/A.kt"]}}):
+            self.tool("start_job",{**request,**extra},error=True)
+        first=self.cli("run","--title","clarify","--request-id","graph","--graph-concurrency","2")
+        run=first["run_id"]
+        status=lambda: self.tool("status",{"run_id":run,"wait_seconds":5})
+        self.assertEqual(self.tool("start_job",request)["run_id"],run)
+        self.tool("start_job",{**request,"graph_concurrency":1},error=True)
+        job=self.state/"jobs"/run
+        self.assertEqual(json.loads((job/"request.json").read_text())["graph_concurrency"],2)
+        pending=status()
+        self.assertNotIn("workflow",pending)
+        self.assertEqual(pending["result"]["status"],"needs_clarification")
+        retry={"run_id":run,"expected_attempt":1}
+        self.tool("resume_graph",retry,error=True)
+        answer={"run_id":run,"question_id":"q","answer":"today first"}
+        self.tool("answer_job",answer)
+        blocked=status()
+        self.assertTrue(blocked["can_resume_graph"])
+        self.assertEqual(blocked["graph_attempt"],1)
+        for invalid in (0, True, 2):
+            self.tool("resume_graph",dict(retry,expected_attempt=invalid),error=True)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            attempts=list(pool.map(lambda _:self.tool("resume_graph",retry),range(2)))
+        self.assertEqual([x["graph_attempt"] for x in attempts],[2,2])
+        final=status()
+        self.assertFalse(final["can_resume_graph"])
+        self.assertEqual(final["result"]["status"],"dual_subtasks_passed")
+        self.assertEqual(final["usage"]["rounds"][-1]["reason"],"technical_retry")
+        self.assertEqual(self.cli("resume-graph",run,"--expected-attempt","1")["graph_attempt"],2)
+        self.tool("resume_graph",dict(retry,expected_attempt=2),error=True)
+        self.assertEqual(self.tool("answer_job",answer)["graph_attempt"],2)
+        self.tool("answer_job",dict(answer,answer="pack first"),error=True)
+        self.assertEqual((job/"attempts").read_text().splitlines(),["2 False False","2 False True","2 True False"])
+        self.tool("apply_change",{"run_id":run,"confirmed":True},error=True)
+        self.tool("archive_job",{"run_id":run,"revision":"a"*40},error=True)
+
     def test_dual_subtasks_dispatches_original_request_and_freezes_concurrency(self):
         request = {"title":"实现两个公开接口", "request_id":"two", "subtask_concurrency":2}
         for extra in ({"subtask_concurrency":True}, {"subtask_concurrency":3}, {"subtasks":["自填子任务"]}):
@@ -220,6 +312,7 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(result, {"status":"dual_subtasks_passed", "title":request["title"], "concurrency":2})
         self.assertEqual(self.tool("start_job", request)["run_id"], run_id)
         self.tool("start_job", {**request,"subtask_concurrency":1}, error=True)
+        self.tool("resume_graph",{"run_id":run_id,"expected_attempt":1},error=True)
         self.tool("apply_change", {"run_id":run_id,"confirmed":True}, error=True)
 
     def test_strategy_is_a_project_setting_independent_of_models_and_frozen_at_dispatch(self):
@@ -250,11 +343,55 @@ class TestConsole(unittest.TestCase):
         self.assertEqual(self.tool("start_job",batch)["run_id"],run_id)
         self.assertEqual(self.tool("start_job",batch)["coordinator_strategy"],"extract-check-v1")
         request=json.loads((self.state/"jobs"/run_id/"request.json").read_text())
-        self.assertEqual(request["config"],{**stored,"coordinator_strategy":"extract-check-v1"})
+        self.assertIn("role_notes", request["config"])
+        self.assertEqual({k:v for k,v in request["config"].items() if k!="role_notes"},
+                         {**stored,"coordinator_strategy":"extract-check-v1"})
         classic=self.tool("status",{"run_id":original["run_id"],"wait_seconds":5})
         self.assertEqual(classic["result"]["received_strategy"],"classic-v1")
         self.assertEqual(self.cli("set-strategy", "markdown-sections-v1")["coordinator_strategy"], "markdown-sections-v1")
         self.assertEqual(self.tool("get_roles")["roles"], stored["roles"])
+
+    def test_only_developer_strategy_changes_and_existing_jobs_keep_their_choice(self):
+        roles = self.tool("get_roles")
+        self.assertIn("impact-v1", roles["strategies"]["developer"]["available"])
+        before = self.tool("start_job", {"title":"before"})
+        self.tool("set_role_strategy", {"role":"tester", "strategy":"impact-v1"}, error=True)
+        self.tool("set_role_strategy", {"role":"developer", "strategy":"impact-v1"})
+        selected = self.cli("roles")
+        expected = {**roles["roles"], "developer":{**roles["roles"]["developer"],"strategy":"impact-v1"}}
+        self.assertEqual(selected["roles"], expected)
+        after = self.tool("start_job", {"title":"after"})
+        self.tool("set_roles", {"roles":{"developer":{"backend":"codex","model":"real-astra"}}})
+        self.assertEqual(self.cli("roles")["roles"]["developer"]["strategy"],"impact-v1")
+        self.cli("set-role-strategy","developer","default-v1")
+        for job, strategy in ((before,"default-v1"), (after,"impact-v1")):
+            snapshot=self.tool("status",{"run_id":job["run_id"],"wait_seconds":5})
+            self.assertEqual(snapshot["role_strategies"]["developer"], strategy)
+            self.assertTrue(snapshot["private_notes_pinned"])
+            self.assertNotIn("private-roles",json.dumps(snapshot))
+
+    def test_generalize_is_opt_in_and_pinned_to_new_tester_jobs(self):
+        initial = self.tool("get_roles")
+        for role, options in initial["strategies"].items():
+            self.assertEqual(options["selected"], "default-v1")
+            self.assertEqual("generalize-v1" in options["available"], role == "tester")
+        self.tool("set_role_strategy", {"role":"developer", "strategy":"generalize-v1"}, error=True)
+        self.assertEqual(self.tool("get_roles"), initial)
+        before = self.tool("start_job", {"title":"before"})
+        self.cli("set-role-strategy", "tester", "generalize-v1")
+        selected = self.tool("get_roles")
+        self.assertEqual(selected["strategies"]["tester"]["selected"], "generalize-v1")
+        roles = initial["roles"]
+        expected = {**roles, "tester":{**roles["tester"], "strategy":"generalize-v1"}}
+        self.assertEqual(selected["roles"], expected)
+        after = self.tool("start_job", {"title":"after"})
+        self.tool("set_role_strategy", {"role":"tester", "strategy":"default-v1"})
+        self.assertEqual(self.cli("roles")["strategies"], initial["strategies"])
+        for job, assigned in ((before, roles), (after, expected)):
+            snapshot = self.tool("status", {"run_id":job["run_id"], "wait_seconds":5})
+            self.assertEqual(snapshot["result"]["roles"], assigned)
+            self.assertEqual(snapshot["role_strategies"],
+                             {role:spec.get("strategy", "default-v1") for role, spec in assigned.items()})
 
     def test_worker_replays_pre_upgrade_request_using_original_default(self):
         import uuid

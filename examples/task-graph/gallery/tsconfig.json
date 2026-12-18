@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "target": "ES2022",
+    "noEmit": true
+  },
+  "include": ["lib", "specs", "vitest.config.ts"]
+}

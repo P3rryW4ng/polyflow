@@ -46,6 +46,8 @@ def _native_tree(source, report, evidence, patch):
 
 
 def _verified_patch(config, out, report):
+    if report.get("workflow") == "impact-preview":
+        raise WorkflowError("确认预览仅允许在隔离副本中开发，不能写回。")
     if report.get("status")!="passed" or not report.get("evidence_passed") or not report.get("review_passed"):
         raise WorkflowError("只可写回已测试且评审通过的交付。")
     if report["workspace_id"] != sha(str(Path(config["workspace"]).resolve()).encode()):
@@ -69,7 +71,7 @@ def _verified_patch(config, out, report):
         validate_delivery(out,report)
     elif profile=="android":
         for row in evidence["tasks"]:
-            for phase in ("baseline","candidate"):
+            for phase in ("baseline","rejected","candidate"):
                 if row.get(phase):
                     result=row[phase]
                     for name,digest in result["xml_sha256"].items():
@@ -85,6 +87,9 @@ def _verified_patch(config, out, report):
                     raise WorkflowError("测试用例的原始证据已改变。")
     patch = _data(out/"change.patch")
     review = _json(out/"review.json")
+    if not report.get("candidate_commit") and not evidence.get("candidate_commit"):
+        from delivery import validate_snapshot
+        validate_snapshot(report, evidence, review, contract=_json(out/"contract.json"), standards=frozen_rules)
     if (not review.get("approved") or not review.get("standards_met") or
         review.get("change_id")!=report["change_id"] or review.get("evidence_id")!=report["evidence_id"] or
         sha(patch)!=report["patch_sha256"] or
@@ -151,6 +156,8 @@ def apply_job(config, out, *, preview=False, target_workspace=None, receipts=Non
         receipt = {"patch_sha256": report["patch_sha256"]}
         if native:
             receipt.update(candidate_commit=report["candidate_commit"], evidence_id=report["evidence_id"])
+        elif report.get("rework_attempt"):
+            receipt.update(candidate_id=report["change_id"], evidence_id=report["evidence_id"])
         started = False
         for name in ("applied.json", "applying.json"):
             marker = receipts/name
@@ -158,7 +165,7 @@ def apply_job(config, out, *, preview=False, target_workspace=None, receipts=Non
                 continue
             saved = _json(marker)
             if (not isinstance(saved, dict) or saved.get("patch_sha256") != receipt["patch_sha256"]
-                    or (native and ("candidate_commit" in saved or "evidence_id" in saved)
+                    or ((native or "candidate_id" in receipt) and ("candidate_commit" in saved or "evidence_id" in saved or "candidate_id" in saved)
                         and any(saved.get(key) != value for key, value in receipt.items()))):
                 raise WorkflowError("写回回执与当前验收版本不一致。")
             if _matches_files(folder, report["postimages"], modes):

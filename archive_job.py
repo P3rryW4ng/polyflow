@@ -10,6 +10,7 @@ import stat
 from common import WorkflowError, canonical, git, project_binding, safe_path, sha
 from coordinator_strategy import configured_strategy
 import managed_worktrees
+import lifecycle
 
 
 PUBLIC = {"contract.json", "project.json", "sources.json", "standards.json", "evidence.json",
@@ -30,12 +31,14 @@ def _reject(message):
     raise WorkflowError(message)
 
 
-def request_fingerprint(title, files, config, subtasks=None, android_maintenance=None):
+def request_fingerprint(title, files, config, subtasks=None, android_maintenance=None, workflow="feature"):
     fields = [title, files, project_binding(config)]
     if subtasks is not None:
         fields.append(subtasks)
     if android_maintenance is not None:
         fields.append({"android_maintenance":android_maintenance})
+    if workflow != "feature":
+        fields.append({"workflow": workflow})
     return sha(canonical(fields))
 
 
@@ -114,17 +117,25 @@ def _record(job, config):
             or record["candidate_commit"] != record["review_commit"]
             or not SHA256.fullmatch(str(record.get("evidence_id")))):
         _reject("版本归档索引与当前副本登记不一致。")
+    if "review_attempt" in record and (
+            "version" in record or type(record["review_attempt"]) is not int or record["review_attempt"] < 2
+            or record.get("writeback_state") != "applied"
+            or not all(SHA256.fullmatch(str(record.get(key))) for key in ("candidate_id", "evidence_id"))):
+        _reject("Android 返工归档索引缺少验收版本。")
     return record
 
 
 def _summary(record):
     from job_usage import UNAVAILABLE
     keys = ("run_id", "workspace_id", "release_commit", "file_count", "byte_count", "worktree_count",
+            "review_attempt", "candidate_id", "workflow",
             "version", "release_tree", "candidate_commit", "review_commit", "evidence_id", "writeback_state")
     result = {**{key: record[key] for key in keys if key in record}, "state": record["phase"],
               "coordinator_strategy": configured_strategy(record), "usage":record.get("usage",dict(UNAVAILABLE))}
     if "version" in record:
         result.update(writeback=record["writeback_state"], cleanup_manifest_sha256=record["pending_sha256"])
+    elif "review_attempt" in record:
+        result["writeback"] = record["writeback_state"]
     return result
 
 
@@ -138,9 +149,10 @@ def archive_index(job, config):
     return result
 
 
-def matches_request(job, title, files, config, subtasks=None, android_maintenance=None):
+def matches_request(job, title, files, config, subtasks=None, android_maintenance=None, workflow="feature"):
     record = _record(job, config)
-    return record is not None and record["request_sha256"] == request_fingerprint(title, files, config, subtasks, android_maintenance)
+    return record is not None and record["request_sha256"] == request_fingerprint(
+        title, files, config, subtasks, android_maintenance, workflow)
 
 
 def _git(folder, *args, **options):
@@ -207,9 +219,11 @@ def _verify_files(folder, commit, post):
 
 
 def _delivery(job, config, folder, commit):
+    from lifecycle import check_request
     request = _json(job / "request.json")
     status = _json(job / "status.json")
-    out = job / "artifacts"
+    check_request(status, request)
+    out = lifecycle.artifacts(job, status)
     if project_binding(request["config"]) != project_binding(config):
         _reject("作业所属工作区配置已改变。")
     if status.get("state") != "finished" or status.get("run_id") != job.name:
@@ -219,7 +233,7 @@ def _delivery(job, config, folder, commit):
         if status.get("result") != report or report.get("workspace_id") != sha(str(folder).encode()):
             _reject("子任务报告与已完成的作业或工作区不符。")
         files = _batch_files(job, folder, commit, request["subtasks"], report)
-        return request, report, files
+        return request, report, files, {}
     report = _json(out / "report.json")
     if (status.get("result") != report or report.get("status") != "passed"
             or report.get("review_passed") is not True or report.get("evidence_passed") is not True
@@ -227,21 +241,57 @@ def _delivery(job, config, folder, commit):
         _reject("公开交付、验收结果或工作区标识不符。")
     hashes = _approved_artifacts(out, report)
     review = _json(out / "review.json")
+    evidence = _json(out / "evidence.json")
+    if report.get("profile") not in {"android-maintenance", "polyflow-native-unittest"}:
+        from delivery import validate_snapshot
+        validate_snapshot(report, evidence, review, contract=_json(out/"contract.json"),
+                          standards=_json(out/"standards.json"))
     if (not os.path.lexists(out / "applied.json")
-            or _json(out / "applied.json").get("patch_sha256") != hashes["change.patch"]
             or report.get("patch_sha256") != hashes["change.patch"]
             or review.get("approved") is not True or review.get("standards_met") is not True
             or review.get("change_id") != report.get("change_id")
             or review.get("evidence_id") != report.get("evidence_id")):
         _reject("找不到与验收版本一致的写回记录。")
+    identity = {}
+    if "_review_repair" in status:
+        identity = _repair_identity(job, status, request, report, evidence)
+    elif "review_rework" in evidence:
+        _reject("缺少 Android 返工来源。")
     paths = [safe_path(name) for name in report["changed_sources"] + report["changed_tests"]]
     post = report["postimages"]
     if not paths or len(set(paths)) != len(paths) or set(paths) != set(post) or "." in paths:
         _reject("交付的源码与测试文件清单不符。")
     _verify_files(folder, commit, post)
-    files = _allowed(job, report, Path("artifacts"))
-    files.update(Path("artifacts") / name for name in ("applied.json","applying.json"))
-    return request, report, files
+    relative = out.relative_to(job)
+    files = _allowed(job, report, relative)
+    for name in ("applied.json", "applying.json"):
+        if name == "applying.json" and not os.path.lexists(out / name):
+            continue
+        receipt = _json(out / name)
+        if not isinstance(receipt, dict) or receipt.get("patch_sha256") != hashes["change.patch"] or (
+                identity and ("candidate_id" in receipt or "evidence_id" in receipt)
+                and any(receipt.get(k) != identity[k] for k in ("candidate_id", "evidence_id"))):
+            _reject("写回回执与当前验收版本不符。")
+        files.add(relative / name)
+    return request, report, files, identity
+
+
+def _repair_identity(job, status, request, report, evidence):
+    """The retained rejected round is provenance, never the release candidate."""
+    from android_review_repair import INPUTS, attempt_dir, collect
+    checkpoint = status["_review_repair"]
+    attempt = lifecycle.review_attempt(status)
+    source = checkpoint.get("source_attempt", 1)
+    if (report.get("profile") != "android" or type(source) is not int or not 1 <= source < attempt
+            or report.get("rework_attempt") != attempt - 1 or report.get("source_attempt", 1) != source
+            or checkpoint.get("request_sha256") != sha(canonical(request))
+            or checkpoint.get("base_commit") != report["base_commit"]
+            or evidence.get("review_rework") != {k: checkpoint[k] for k in ("change_id","evidence_id","reason")}
+            or any(report["artifact_sha256"][name] != checkpoint["files"][name] for name in INPUTS)):
+        _reject("Android 返工来源、验收条件或轮次已改变。")
+    collect(attempt_dir(job, source), checkpoint["files"])
+    return {"review_attempt": attempt, "candidate_id": report["change_id"],
+            "evidence_id": report["evidence_id"], "writeback_state": "applied"}
 
 
 def _approved_artifacts(out, report):
@@ -331,6 +381,49 @@ def _check_outputs(job, prefix, evidence, *, phases=PHASES):
     return allowed
 
 
+def _android_files(job, out, report, evidence):
+    """Rebuild runner paths from phase and task order, never from arbitrary input."""
+    android = out / "android"
+    files = {android / name for name in ANDROID}
+    if (sha(_data(job / android / "change.patch")) != report["patch_sha256"]
+            or _json(job / android / "gradle-evidence.json") != evidence):
+        _reject("Android 交付与已验收补丁或证据不同。")
+    if model := evidence.get("model_discovery"):
+        if sha(_data(job / android / "gradle-model.json")) != model["sha256"]:
+            _reject("Gradle 模型与验收证据不符。")
+        files.add(android / "gradle-model.json")
+
+    def register(relative, result):
+        if relative != result["artifact_dir"]:
+            _reject("Gradle 归档目录与验收证据不符。")
+        phase_dir = android / relative
+        if _json(job / phase_dir / "gradle.json") != result:
+            _reject("Gradle 回执与验收证据不符。")
+        files.add(phase_dir / "gradle.json")
+        if result.get("log") == "gradle.log":
+            files.add(phase_dir / "gradle.log")
+        for name, digest in result["xml_sha256"].items():
+            if not re.fullmatch(r"junit-[1-9]\d*\.xml", name):
+                _reject("Gradle XML 产物名称无效。")
+            case = phase_dir / name
+            if sha(_data(job / case)) != digest:
+                _reject("Gradle XML 已偏离验收版本。")
+            files.add(case)
+
+    for index, probe in enumerate(evidence.get("baseline_probe", ()), 1):
+        register(f"model-baseline/{index:02d}", probe)
+    for index, task in enumerate(evidence["tasks"], 1):
+        if "review_rework" in evidence:
+            if len(evidence["tasks"]) != 1 or not all(task.get(p) for p in ("baseline", "rejected", "candidate")):
+                _reject("Android 返工的复现或候选记录不完整。")
+            register("reproduction/baseline", task["baseline"])
+            register("reproduction/rejected", task["rejected"])
+        elif task.get("baseline"):
+            register(f"gradle/{index:02d}/baseline", task["baseline"])
+        register(f"gradle/{index:02d}/candidate", task["candidate"])
+    return files
+
+
 def _allowed(job, report, out):
     files = {out / name for name in set(report["artifact_sha256"]) | {"report.json"}}
     evidence = _json(job / out / "evidence.json")
@@ -343,27 +436,7 @@ def _allowed(job, report, out):
             _reject("Android 维护最终进度与已完成交付不符。")
         files.add(progress)
     elif report.get("profile") == "android":
-        android = out / "android"
-        files.update(android / name for name in ANDROID)
-        for index, task in enumerate(evidence["tasks"], 1):
-            for phase in PHASES:
-                result = task.get(phase)
-                if not result:
-                    continue
-                relative = f"gradle/{index:02d}/{phase}"
-                if relative != result["artifact_dir"]:
-                    _reject("Gradle 归档目录与验收证据不符。")
-                phase_dir = android / relative
-                files.add(phase_dir / "gradle.json")
-                if result.get("log") == "gradle.log":
-                    files.add(phase_dir / "gradle.log")
-                for name in result["xml_sha256"]:
-                    if not re.fullmatch(r"junit-[1-9]\d*\.xml", name):
-                        _reject("Gradle XML 产物名称无效。")
-                    case = phase_dir / name
-                    if sha(_data(job / case)) != result["xml_sha256"][name]:
-                        _reject("Gradle XML 已偏离验收版本。")
-                    files.add(case)
+        files.update(_android_files(job, out, report, evidence))
     else:
         files.update(_check_outputs(job, out, evidence))
         if report.get("prior_attempt"):
@@ -388,10 +461,13 @@ def _identity(info, device, name):
     _reject("归档范围含有链接、挂载点或特殊文件：" + name)
 
 
-def _inventory(job, allows, directories=None):
+def _inventory(job, allows, directories=None, *, retained=None):
     resuming = directories is not None
     if directories is None:
         directories = {parent for name in allows for parent in name.parents}
+    # Repaired jobs span multiple rounds. Keep older and unregistered resources
+    # outside this release's manifest, including their enclosing directories.
+    traversal = directories | {p for f in allows | directories for p in f.parents}
     device = job.stat().st_dev
     found = {}
 
@@ -401,11 +477,15 @@ def _inventory(job, allows, directories=None):
             if name == Path(STAGE) or (name == Path(INDEX) and resuming):
                 continue
             entry = _identity(path.lstat(), device, str(name))
-            if entry[0] == "dir" and name in directories:
-                found[str(name)] = entry
+            if entry[0] == "dir" and name in traversal:
+                count = len(retained) if retained is not None else 0
                 scan(name)
+                if name in directories and (retained is None or len(retained) == count):
+                    found[str(name)] = entry
             elif entry[0] == "file" and name in allows:
                 found[str(name)] = entry
+            elif retained is not None and name not in allows and name not in traversal and path.name != ".git":
+                retained.append(str(name))
             else:
                 _reject("任务目录中存在未登记的资源，已停止归档：" + str(name))
     scan(Path("."))
@@ -460,12 +540,15 @@ def _finish(job, config, record, confirmed):
             _reject("归档清单包含无效路径。")
     files = {Path(name) for name, entry in manifest.items() if entry[0] == "file"}
     directories = {Path(name) for name, entry in manifest.items() if entry[0] == "dir"}
-    remaining = _inventory(job, files, directories)
+    retained = [] if "review_attempt" in record else None
+    remaining = _inventory(job, files, directories, retained=retained)
     if any(manifest.get(name) != entry for name, entry in remaining.items()):
         _reject("待清理材料在归档中断后发生变化。")
     response = _summary(record)
     if not confirmed:
         response["files"] = sorted(name for name, entry in remaining.items() if entry[0] == "file")
+        if retained is not None:
+            response["retained"] = sorted(retained)
     outcomes = {}
     if "worktrees_sha256" in record:
         ledger = job / managed_worktrees.LEDGER
@@ -497,7 +580,7 @@ def _finish(job, config, record, confirmed):
         return response
     for name in sorted(remaining, key=lambda value: (-len(Path(value).parts), value)):
         _remove_entry(job / name, remaining[name])
-    if _inventory(job, files, directories):
+    if _inventory(job, files, directories, retained=retained):
         _reject("清理期间出现新的资源，已停止归档。")
     _store(job, final)
     return {**_summary(final), **outcomes}
@@ -534,7 +617,7 @@ def archive(job, config, release, confirmed=False):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             _reject("后台任务仍在运行。")
-        request, report, allowed = _delivery(job, config, folder, commit)
+        request, report, allowed, identity = _delivery(job, config, folder, commit)
         allowed.update(Path(name) for name in ("request.json","status.json","active.lock"))
         ledger = job / managed_worktrees.LEDGER
         resource_fields = {}
@@ -547,18 +630,24 @@ def archive(job, config, release, confirmed=False):
             preview["worktrees"] = rows
             if any(row["action"] == "keep" for row in rows):
                 preview["file_cleanup_deferred"] = True
-        manifest = _inventory(job, allowed)
+        retained = [] if identity else None
+        manifest = _inventory(job, allowed, retained=retained)
+        if retained is not None:
+            preview["retained"] = sorted(retained)
         files = sorted(name for name, entry in manifest.items() if entry[0] == "file")
         record = {"run_id": job.name, "phase": "archiving", "release_commit": commit,
                   "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(project_binding(config))),
-                  "request_sha256": request_fingerprint(request["title"], request["files"], config, request.get("subtasks"),request.get("android_maintenance")),
+                  "request_sha256": request_fingerprint(request["title"], request["files"], config, request.get("subtasks"),
+                                                       request.get("android_maintenance"), request.get("workflow","feature")),
                   "file_count": len(files), "byte_count": sum(manifest[name][3] for name in files),
-                  "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields}
+                  "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields, **identity}
+        if "subtasks" not in request and "android_maintenance" not in request:
+            record["workflow"] = request.get("workflow","feature")
         if "coordinator_strategy" in request["config"]:
             record["coordinator_strategy"] = configured_strategy(request["config"])
         from job_usage import summary
         metered = summary(_json(job / "status.json"))
-        if metered["availability"] == "recorded":
+        if metered["availability"] in {"recorded", "partial"}:
             record["usage"] = metered
         _check_stage(job, canonical(record) + b"\n")
         if not confirmed:

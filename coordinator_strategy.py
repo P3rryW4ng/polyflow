@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from common import CONTRACT, STR, WorkflowError, array, canonical, obj, sha
+from decision_review import DecisionMismatch, review_answers
 
 
 COORD_GUIDE = """用用户语言写交付规格。每项 acceptance 的业务范围只由 requirement_sources 的主窗口原文及需求附件授权。
@@ -102,7 +103,7 @@ def _checked_evidence(evidence, sources, field):
     return list(dict.fromkeys(refs)), "\n".join(item["quote"] for item in evidence)
 
 
-def validate_contract(contract, docs, *, check_partial=False):
+def validate_contract(contract, docs, *, check_partial=False, pending_answers=()):
     known = {s["id"] for d in docs for s in d["segments"]}
     questions = contract["questions"]
     if not isinstance(questions, list) or not all(isinstance(q, str) and q.strip() for q in questions):
@@ -123,11 +124,13 @@ def validate_contract(contract, docs, *, check_partial=False):
             used.update(refs)
             if any(not isinstance(value, str) or not value.strip() for key, value in row.items() if key not in {"refs", "evidence"}):
                 raise WorkflowError("规格含空白术语或验收文字。")
+    # The independent decision check accounts for superseded replies separately.
+    used.update(pending_answers)
     if not questions and any(d["name"] != "主窗口" and not used.intersection(s["id"] for s in d["segments"]) for d in docs):
         raise WorkflowError("有附件未被需求规格引用；请核对需求来源。")
 
 
-def _checked_contract(contract, docs, symbols):
+def _checked_contract(contract, docs, symbols, pending_answers=()):
     from semantics import validate_bindings
     result = deepcopy(contract)
     sources = _sources(docs)
@@ -135,7 +138,7 @@ def _checked_contract(contract, docs, symbols):
         row["refs"], row["check"] = _checked_evidence(row.get("evidence"), sources, f"acceptance[{index}].evidence")
         if not isinstance(row.get("verification_hint"), str) or not row["verification_hint"].strip():
             raise WorkflowError(f"acceptance[{index}].verification_hint 需要写明如何核验该行为。")
-    validate_contract(result, docs, check_partial=True)
+    validate_contract(result, docs, check_partial=True, pending_answers=pending_answers)
     known = sources.keys()
     for index, binding in enumerate(result["bindings"]):
         _check_refs(binding.get("refs"), known, f"bindings[{index}].refs")
@@ -179,7 +182,8 @@ def _extract_check(call, payload, schema, validate):
     def check_final(result):
         contract = validate(result)
         covered = {ref for key in ("acceptance", "terms", "bindings") for row in contract[key] for ref in row["refs"]}
-        missing = {ref for ref in refs - covered if not any("[" + ref + "]" in q for q in contract["questions"])}
+        pending = {a["source_ref"] for a in payload.get("clarifications", [])}
+        missing = {ref for ref in refs - covered - pending if not any("[" + ref + "]" in q for q in contract["questions"])}
         if missing:
             raise WorkflowError("最终合同或澄清问题遗漏了已摘录的来源：" + "、".join(sorted(missing)))
         return contract
@@ -236,7 +240,8 @@ def configured_strategy(config):
     return resolve_strategy(config.get("coordinator_strategy", DEFAULT_STRATEGY))
 
 
-def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_STRATEGY, trace=None, clarifications=None):
+def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_STRATEGY, trace=None,
+                     clarifications=None, change_report=None):
     name = resolve_strategy(strategy)
     audit = {} if trace is None else trace
     implementation = STRATEGIES[name]
@@ -244,15 +249,24 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
     payload = {"role_contract": COORD_GUIDE, "requirement_sources": docs, "standards": standards,
                "project": {**{k: plan[k] for k in ("kind", "profile", "modules", "evidence")}, "public_symbols": symbols,
                            **({"architecture": plan["architecture"]} if "architecture" in plan else {})}}
+    if change_report is not None:
+        payload["change_report"] = change_report
+        payload["role_contract"] += (
+            "\nchange_report 是测试岗关于旧实现与旧测试的事实和意见。请独立根据本次原文决定。"
+            "明确的新要求与旧行为不同属于有意变更，直接写进 test 验收项，逐字引用包含条件、操作和结果的完整句子。"
+            "在 verification_hint 说明何时保留原行为、何时需要更新旧预期。"
+            "如果本次要求改变行为但缺少可决定结果的条件，在 questions 中用一个具体问题请用户决定。"
+            "只保留不受影响的验收项，不沿用旧值填空。历史材料与测试岗的猜测都不能授权业务决定。")
     if clarifications:
         payload["clarifications"] = clarifications
         if rooms.meter is not None:
             audit["meter_offset"] = len(rooms.meter.raw["calls"]) - len(rooms.calls)
 
     def call(stage, materials, schema, validate):
-        if clarifications:
+        if clarifications and stage != "check_decisions":
             materials = {**materials, "role_contract": materials["role_contract"] +
-                "\nclarifications 关联原问题和用户答复。用答复解决对应的歧义，并在受影响的验收项逐字引用 source_ref 指向的答复及相关原文。保留未受影响的原有要求。仅在还有实际歧义时继续提问。"}
+                "\nclarifications 关联原问题和用户答复。每条有效行为决定应由可执行 test 验收项逐字引用 source_ref 指向的答复及相关原文。"
+                "纯术语解释在 terms 引用。明确被后续答复完整替代的旧决定不再引用。保留未受影响的原有要求。仅在还有实际歧义时继续提问。"}
         for attempt in (1, 2):
             index = len(rooms.calls)
             record = {"name": stage, "attempt": attempt, "input_sha256": sha(canonical(materials)), "status": "started"}
@@ -272,6 +286,9 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
                 record["status"] = "invalid"
                 if isinstance(exc, _SourceRefError):
                     record["issue"] = "invalid_source_ref"
+                if isinstance(exc, DecisionMismatch):
+                    record["issue"] = "decision_mismatch"
+                    raise
                 if attempt == 2:
                     raise
                 materials = {**materials, "format_feedback": str(exc) + " 请依据同一组资料重新生成。原文 ID 和目标 ID 必须逐字从输入选择。"}
@@ -285,10 +302,13 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
                     meter.record_contract(audit)
 
     def validate(result):
-        return _checked_contract(result, docs, symbols)
+        pending = {a["source_ref"] for a in clarifications or ()}
+        return _checked_contract(result, docs, symbols, pending)
     model = getattr(rooms, "role_map", {}).get("coordinator", {}).get("model", "")
     # OpenAI fine-tuned models do not support array length constraints; runtime validation remains the same.
     schema = contract_schema(docs, symbols, min_items=not model.startswith("ft:"))
     contract = implementation["run"](call, payload, schema, validate)
+    if clarifications and not contract["questions"]:
+        contract["decisions"] = review_answers(call, docs, clarifications, contract)
     audit["contract_sha256"] = sha(canonical(contract))
     return contract

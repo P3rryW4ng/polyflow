@@ -1,4 +1,6 @@
 """Measure dispatched role operations in the job worker's atomic status snapshots."""
+from copy import deepcopy
+from datetime import datetime, timedelta
 from time import monotonic_ns
 from threading import Lock
 
@@ -13,8 +15,8 @@ UNAVAILABLE = {"availability": "unavailable", "elapsed_ms": None}
 def outcome(record):
     value = record.get("result", {}).get("status")
     if value is None or value in {"passed","subtasks_passed","dual_subtasks_passed","needs_changes","needs_clarification","paused_before_development","blocked",
-                                  "adapter_needed","regression_failed","merge_conflict","subtask_dependency",
-                                  "dependency_failed","resolution_failed"}:
+                                  "adapter_needed","not_reproduced","regression_failed","merge_conflict","subtask_dependency",
+                                  "dependency_failed","resolution_failed","impact_preview","impact_unresolved"}:
         return value
     return "other"
 
@@ -25,7 +27,7 @@ def problem(record, operations=()):
         return {"kind": "worker_failed", "stage": "worker"}
     report = record.get("result", {})
     status = outcome(record)
-    if status is None or status in {"passed", "subtasks_passed", "dual_subtasks_passed", "paused_before_development"}:
+    if status is None or status in {"passed", "subtasks_passed", "dual_subtasks_passed", "paused_before_development", "impact_preview"}:
         return None
     kind = report.get("failure_kind")
     if kind not in {"build_or_runner_unavailable", "failing_test", "declared_tests_not_observed",
@@ -38,7 +40,7 @@ def problem(record, operations=()):
             kind = status
     stage = report.get("failed_stage")
     if stage not in (*ROLES,"inspect","intake","standards","delivery","checks","checkpoint","discovery",
-                     "gradle","patch","verify_version","setup","merge","regression"):
+                     "gradle","patch","verify_version","setup","merge","regression","trace","history","impact"):
         stage = None
     if status == "blocked" and operations and operations[-1]["status"] == "contract_rejected":
         kind = operations[-1]["contract_validation"].get("issue","contract_rejected")
@@ -47,7 +49,51 @@ def problem(record, operations=()):
 
 
 def initial():
-    return {"started_ns": monotonic_ns(), "calls": []}
+    return {"started_ns": monotonic_ns(), "created_at": utc_now(), "calls": [],
+            "history": [], "reason": "initial"}
+
+
+def _interval(start, end):
+    """Only wait and wall time cross process or boot boundaries."""
+    if not start or not end:
+        return None
+    try:
+        delta = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    except (TypeError, ValueError):
+        return None
+    return delta // timedelta(milliseconds=1) if delta.days >= 0 else None
+
+
+def _waiting(record):
+    return (record["state"] == "finished"
+            and outcome(record) in {"needs_clarification", "paused_before_development", "needs_changes", "impact_preview"})
+
+
+def _round(record, raw, elapsed, now):
+    # Before per-run timers, resumed workers reused started_ns across pauses.
+    mixed = "history" not in raw and (record.get("_answer") or record.get("_android_attempt", 1) > 1)
+    wait = _interval(raw.get("ended_at"), now) if _waiting(record) else 0
+    return {"reason": raw.get("reason", "legacy"), "end": len(raw["calls"]),
+            "outcome": outcome(record) or record["state"], "elapsed_ms": elapsed,
+            "active_ms": None if mixed else elapsed, "user_wait_ms": None if mixed else wait}
+
+
+def continue_meter(current_record, reason):
+    """Seal one run and keep a single ordered list for legacy operation offsets."""
+    if current_record["state"] == "running":
+        raise ValueError("正在执行的工单不能重复启动。")
+    raw = deepcopy(current_record.get("_meter") or {"calls": [], "missing_history": True})
+    if "history" not in raw and current_record.get("_review_repair"):
+        # 0.1.4 replaced the entire meter when resuming a review.
+        raw["missing_history"] = True
+    for call in raw["calls"]:
+        if call["status"] == "running":
+            call["status"] = "interrupted"
+    previous = _round(current_record, raw, raw.pop("elapsed_ms", None), utc_now())
+    raw.setdefault("history", []).append(previous)
+    raw.pop("ended_at", None)
+    raw.update(reason=reason, started_ns=monotonic_ns())
+    return raw
 
 
 def active_roles(record):
@@ -82,7 +128,7 @@ def _attach_contract(rows, trace, *, last_ref_error=False):
         index = stage.get("model_call_index")
         if (type(index) is not int or index < 0 or index >= len(rows) or rows[index]["role"] != "coordinator"
                 or stage.get("status") not in {"accepted", "invalid"}
-                or stage.get("name") not in {"contract","extract","check_conflicts"}):
+                or stage.get("name") not in {"contract","extract","check_conflicts","check_decisions"}):
             continue
         invalid = stage["status"] == "invalid"
         validation = {"stage":stage["name"], "status":stage["status"]}
@@ -120,20 +166,39 @@ class JobMeter:
 
     def record_contract(self, trace):
         with self._lock:
-            rows = self.raw["calls"][trace["meter_offset"]:] if "meter_offset" in trace else [
-                row for row in self.raw["calls"] if row["step"] == self.step]
+            history = self.raw.get("history")
+            offset = trace.get("meter_offset", history[-1]["end"] if history else 0)
+            rows = self.raw["calls"][offset:]
+            if "meter_offset" not in trace:
+                rows = [row for row in rows if row["step"] == self.step]
             _attach_contract(rows, trace)
             self.publish()
 
     def finish(self):
         self.raw["elapsed_ms"] = (monotonic_ns() - self.raw["started_ns"]) // 1_000_000
+        self.raw["ended_at"] = utc_now()
+
+    def next_round(self, reason):
+        """Automatic rework within the same worker has no user wait."""
+        with self._lock:
+            if any(call["status"] == "running" for call in self.raw["calls"]):
+                raise ValueError("岗位仍在执行，不能开始下一轮。")
+            self.finish()
+            record = {"state": "finished", "_meter": self.raw, "result": {"status": "needs_changes"}}
+            updated = continue_meter(record, reason)
+            updated["history"][-1]["user_wait_ms"] = 0
+            self.raw.clear()
+            self.raw.update(updated)
+            self.publish()
 
 
 def _statistics(rows):
     known = [row["usage"] for row in rows if row["usage"] is not None]
     missing = len(rows) - sum(u.get("complete", True) for u in known)
-    rework = [row for row in rows if row["rework"]]
+    rework = [row for row in rows if row["rework"] and not row["technical_retry"]]
     rework_usage = [row["usage"] for row in rework if row["usage"] is not None]
+    retries = [row for row in rows if row.get("technical_retry")]
+    retry_usage = [row["usage"] for row in retries if row["usage"] is not None]
     problems = {}
     for row in rows:
         issue = row.get("contract_validation",{}).get("issue")
@@ -146,6 +211,11 @@ def _statistics(rows):
               "pending_calls": sum(row["status"] == "running" for row in rows),
               "elapsed_ms": (sum(row["elapsed_ms"] for row in rows) if all(row["elapsed_ms"] is not None for row in rows) else None),
               "missing_usage_calls": missing, "known_tokens": sum(u["total_tokens"] for u in known),
+              "technical_retry_calls": len(retries),
+              "technical_retry_known_tokens": sum(u["total_tokens"] for u in retry_usage),
+              "technical_retry_tokens": (sum(u["total_tokens"] for u in retry_usage)
+                                         if len(retries) == sum(u.get("complete", True) for u in retry_usage) else None),
+              "technical_retry_elapsed_ms": _sum_complete([row["elapsed_ms"] for row in retries]),
               "rework_calls": len(rework), "rework_known_tokens": sum(u["total_tokens"] for u in rework_usage),
               "rework_tokens": (sum(u["total_tokens"] for u in rework_usage)
                                 if len(rework) == sum(u.get("complete", True) for u in rework_usage) else None),
@@ -155,6 +225,21 @@ def _statistics(rows):
     for key in TOKEN_FIELDS:
         result[key] = sum(u[key] for u in known) if not missing and all(u[key] is not None for u in known) else None
     return result
+
+
+def _sum_complete(values):
+    return None if None in values else sum(values)
+
+
+def _counts(rows, missing_history=False):
+    total = _statistics(rows)
+    roles = {role: _statistics([row for row in rows if row["role"] == role]) for role in ROLES}
+    if missing_history:
+        for stats in (total, *roles.values()):
+            for key in (*TOKEN_FIELDS, "rework_tokens", "technical_retry_tokens", "elapsed_ms",
+                        "rework_elapsed_ms", "technical_retry_elapsed_ms"):
+                stats[key] = None
+    return {"total": total, "roles": roles}
 
 
 def summary(record, *, details=False):
@@ -189,8 +274,30 @@ def summary(record, *, details=False):
     for row in rows:
         if row.get("contract_validation",{}).get("status") == "invalid" and row["call_status"] == "succeeded":
             row["status"] = "contract_rejected"
-    result = {"availability": "recorded", "elapsed_ms": elapsed, "total": _statistics(rows),
-              "roles": {role: _statistics([row for row in rows if row["role"] == role]) for role in ROLES}}
+    timestamp = utc_now() if running or _waiting(record) else raw.get("ended_at")
+    current = _round(record, raw, elapsed, timestamp)
+    rounds = []
+    offset = 0
+    missing_history = raw.get("missing_history") or ("history" not in raw and "_review_repair" in record)
+    for index, part in enumerate([*raw.get("history", ()), current], 1):
+        calls = rows[offset:part["end"]]
+        offset = part["end"]
+        for row in calls:
+            row["round"] = index
+            row["technical_retry"] = part["reason"] == "technical_retry"
+        rounds.append({"round": index, "reason": part["reason"], "outcome": part["outcome"],
+                       "active_ms": part["active_ms"],
+                       "elapsed_ms": part["elapsed_ms"], "user_wait_ms": part["user_wait_ms"],
+                       **_counts(calls, missing_history and index == 1 and not calls)})
+    active = [part["active_ms"] for part in rounds]
+    waiting = [part["user_wait_ms"] for part in rounds]
+    elapsed = None if missing_history else _sum_complete([part["elapsed_ms"] for part in rounds])
+    result = {"availability": "partial" if missing_history else "recorded", "elapsed_ms": elapsed,
+              "active_ms": None if missing_history else _sum_complete(active),
+              "known_active_ms": sum(ms for ms in active if ms is not None),
+              "user_wait_ms": None if missing_history else _sum_complete(waiting),
+              "current_wait_ms": current["user_wait_ms"], "wall_ms": _interval(raw.get("created_at"), timestamp),
+              "rounds": rounds, "current_round": len(rounds), **_counts(rows, missing_history)}
     if details:
         result["operations"] = rows
     return result

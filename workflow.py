@@ -10,7 +10,8 @@ import re
 import tempfile
 from common import (HERE, ROLES, STR, BOOL, FILES, CONTRACT, DEV, TESTER, REVIEW, MAINTENANCE_COST, WorkflowError, base_of, blobs, canonical,
                     git, make_patch, materialize, read, safe_path, save, sha, snapshot_digest, text_files, within)
-from rooms import Rooms
+from orchestration import Execution, NotReproduced
+from role_notes import private_roots, rooms_for_job
 from review_context import review_with_sources
 from workspace import view
 from project import inspect_project, run_checks
@@ -32,7 +33,7 @@ GUIDES=dict(coordinator=COORD_GUIDE,developer=DEV_GUIDE,tester=TEST_GUIDE,review
 
 def sources_for(config,title,files):
     from intake import read_requirement
-    from rooms import private_locations, require_shared_path
+    from rooms import require_shared_path
     if not isinstance(files,list) or len(files)>12 or not isinstance(title,str) or len(title)>12000:
         raise WorkflowError("需求支持一段描述及最多 12 份附件。")
     docs=[]; identifiers=set()
@@ -40,7 +41,7 @@ def sources_for(config,title,files):
     if title.strip():
         docs.append({"name":"主窗口","sha256":sha(title.encode()),"segments":[{"id":"chat","text":title}],"warnings":[]})
     roots=list(dict.fromkeys(Path(p).expanduser().resolve(strict=True) for p in [config["workspace"],config["input_root"]]))
-    private = private_locations(config)
+    private = private_roots(config)
     for root in roots:
         require_shared_path(root, private)
     for name in files:
@@ -115,7 +116,7 @@ def changes_for(response,role,plan,original,*,extend_tests=False):
     return changes
 
 
-def expected_cases(response,tests,requirements):
+def expected_cases(response,tests,requirements,*,retained=None):
     required={r["id"] for r in requirements if r.get("verification","test")=="test"}; covered=set(); checks={}
     if not required:raise WorkflowError("开发任务至少需要一个可执行的行为验收项。")
     for c in response["cases"]:
@@ -123,7 +124,11 @@ def expected_cases(response,tests,requirements):
         if key in checks or key[0] not in tests or not key[1].strip() or not links or not links<=required:
             raise WorkflowError("测试者声明的用例、来源或验收编号无效。")
         covered.update(links);checks[key]=sorted(links)
+    if retained:
+        covered.update(link for ids in retained.values() for link in ids)
     if required-covered: raise WorkflowError("独立测试缺少行为验收项："+", ".join(sorted(required-covered)))
+    if not checks:
+        raise WorkflowError("独立测试须声明实际新增的用例。")
     return checks
 
 
@@ -211,34 +216,7 @@ def checkpoint_diff(repo, base, commit):
     return diff.decode()
 
 
-def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,*,tester_guidance="",extend_tests=False,
-                  vitest=None, existing=None):
-    original=blobs(repo,base,plan["snapshot_files"])
-    public=text_files(original,plan["public_files"])
-    shared={"contract":contract,"standards":standards,"public_context":public}
-    dev_feedback={"public_review_feedback":feedback["reason"]} if feedback else {}
-    test_feedback={"observable_test_requests":feedback["test_brief"]} if feedback and feedback.get("test_brief") else {}
-    developer_schema = DEV
-    developer_guide = DEV_GUIDE
-    if vitest:
-        shared["project_architecture"] = plan["architecture"]
-        developer_schema = deepcopy(DEV)
-        developer_schema["properties"]["reason"] = STR
-        developer_schema["required"].append("reason")
-        developer_guide += "在 reason 简述规则的维护位置、调用方关系、依据的源码位置以及保留的行为。"
-        tester_guidance += (" 使用项目现有的 Vitest 导入和配置能发现的文件名。每个可独立观察的入口各写一个断言。"
-                            "method_name 必须是 test 或 it 的原始标题，同文件内标题唯一。")
-    rooms.stage="developer"
-    developer=rooms.call("developer",{**shared,**dev_feedback,"role_contract":developer_guide,
-                            "sources":text_files(original,plan["production_files"]),
-                            "owned_roots":plan["production_roots"]},developer_schema)
-    production=changes_for(developer,"developer",plan,original)
-    enforce(standards["machine_rules"],production)
-    rooms.stage="tester"
-    tester=rooms.call("tester",{**shared,**test_feedback,"role_contract":TEST_GUIDE+tester_guidance,"existing_tests":text_files(original,plan["test_files"]),
-                 "owned_roots":plan["test_roots"],"runner":plan["profile"],"test_filename_patterns":plan.get("test_naming",[])},TESTER)
-    tests=changes_for(tester,"tester",plan,original,extend_tests=extend_tests)
-    expected=expected_cases(tester,tests,contract["acceptance"])
+def delivery_patch(rooms, standards, original, production, tests, out):
     merged={**production,**tests}
     enforce(standards["machine_rules"],merged)
     if set(production)&set(tests) or len({x.casefold() for x in set(original)|set(merged)})!=len(set(original)|set(merged)):
@@ -255,21 +233,96 @@ def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=N
             rooms.check(part.decode())
             (out/(role+".patch")).write_bytes(part)
             deliveries[role]={"paths":sorted(files),"artifact":role+".patch","sha256":sha(part)}
-        results={}
-        for phase,change in (("baseline",tests),("candidate",merged)):
-            snapshot = {**original, **change}
-            work = tmp / phase
+    return patch, deliveries
+
+
+def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,*,tester_guidance="",extend_tests=False,
+                  vitest=None, existing=None, execution=None):
+    execution = execution or Execution("feature")
+    original=blobs(repo,base,plan["snapshot_files"])
+    public=text_files(original,plan["public_files"])
+    shared={"contract":contract,"standards":standards,"public_context":public}
+    dev_feedback={"public_review_feedback":feedback["reason"]} if feedback else {}
+    test_feedback={"observable_test_requests":feedback["test_brief"]} if feedback and feedback.get("test_brief") else {}
+    developer_schema = DEV
+    developer_guide = DEV_GUIDE
+    if vitest:
+        from typescript_trace import baseline as trace_baseline
+        call_trace = trace_baseline(vitest, original)
+        shared["project_architecture"] = dict(plan["architecture"], baseline_call_trace=call_trace)
+        developer_schema = deepcopy(DEV)
+        developer_schema["properties"]["reason"] = STR
+        developer_schema["required"].append("reason")
+        developer_guide += "在 reason 简述规则的维护位置、调用方关系、依据的源码位置以及保留的行为。"
+        tester_guidance += (" 使用项目现有的 Vitest 导入和配置能发现的文件名。每个可独立观察的入口各写一个断言。"
+                            "method_name 必须是 test 或 it 的原始标题，同文件内标题唯一。")
+    def develop():
+        execution.steps.append("developer")
+        rooms.stage="developer"
+        developer=rooms.call("developer",{**shared,**dev_feedback,"role_contract":developer_guide,
+                                "sources":text_files(original,plan["production_files"]),
+                                "owned_roots":plan["production_roots"]},developer_schema)
+        production=changes_for(developer,"developer",plan,original)
+        enforce(standards["machine_rules"],production)
+        return developer, production
+
+    def design_tests():
+        if execution.regression and not test_feedback:
+            execution.steps.append("reuse_regression")
+            return execution.regression["suite"]
+        execution.steps.append("tester")
+        if execution.regression:
+            test_feedback["retained_tests"] = sorted(execution.regression["suite"][0])
+            test_feedback["additional_tests_only"] = True
+        rooms.stage="tester"
+        tester=rooms.call("tester",{**shared,**test_feedback,"role_contract":TEST_GUIDE+tester_guidance,"existing_tests":text_files(original,plan["test_files"]),
+                     "owned_roots":plan["test_roots"],"runner":plan["profile"],"test_filename_patterns":plan.get("test_naming",[])},TESTER)
+        tests=changes_for(tester,"tester",plan,original,extend_tests=extend_tests)
+        retained = execution.regression.get("suite")
+        expected=expected_cases(tester,tests,contract["acceptance"],retained=retained[1] if retained else None)
+        enforce(standards["machine_rules"],tests)
+        if execution.regression:
+            previous, previous_expected = execution.regression["suite"]
+            if set(tests).intersection(previous):
+                raise WorkflowError("补测必须保留已用于复现的用例，并在独立文件中新增。")
+            tests = {**previous, **tests}
+            expected = {**previous_expected, **expected}
+        if execution.reproduce_first:
+            execution.regression["suite"] = (tests, expected)
+        return tests, expected
+
+    def check_snapshot(phase, changes):
+        rooms.stage = "checks"
+        execution.steps.append(phase)
+        snapshot = {**original, **changes}
+        with tempfile.TemporaryDirectory(prefix="polyflow-" + phase + "-") as tmp:
+            work = Path(tmp).resolve() / phase
             materialize(work, snapshot)
             if vitest:
-                result=vitest.run(work, out/phase)
+                result = vitest.run(work, out/phase)
                 result["snapshot_sha256"] = snapshot_digest(snapshot)
                 if any((work/path).read_bytes() != body for path, (body, _) in snapshot.items()):
                     raise WorkflowError("Vitest 测试期间源码快照发生变化。")
-                save(out/phase/"checks.json", result)
+                save(out/phase/"checks.json",result)
             else:
-                check=extension.run_checks if extension is not None else run_checks
-                result=check(work,plan,out/phase)
-            rooms.check(result);results[phase]=result
+                check = extension.run_checks if extension is not None else run_checks
+                result = check(work, plan, out/phase)
+        rooms.check(result)
+        return result
+
+    def baseline(suite):
+        result = check_snapshot("baseline",suite[0])
+        save(out/"baseline"/"checks.json", result)
+        with view(config["workspace"]) as (_, actual_base, _):
+            if actual_base != base:
+                raise WorkflowError("复现期间业务基线发生变化，请重新派单。")
+        return result, executed_case_statuses(result.get("cases",[]),plan["profile"])
+
+    (developer, production), (tests, expected), reproduced = execution.prepare(develop, design_tests, baseline)
+    merged={**production,**tests}
+    patch,deliveries=delivery_patch(rooms,standards,original,production,tests,out)
+    results = {"baseline": reproduced if reproduced is not None else check_snapshot("baseline", tests),
+               "candidate": check_snapshot("candidate", merged)}
     if vitest:
         errors = [phase for phase, result in results.items() if result["status"] == "error"]
         if errors:
@@ -279,26 +332,30 @@ def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=N
     baseline=executed_case_statuses(results["baseline"]["cases"],plan["profile"])
     baseline_fail={key for key,status in baseline.items() if status=="failed"}
     observed=all(actual.get(k)=="passed" for k in expected)
-    gate=results["candidate"]["status"]=="passed" and observed and (not (vitest or config.get("require_red")) or (results["baseline"]["status"]=="tests_failed" and bool(baseline_fail&set(expected))))
+    gate=results["candidate"]["status"]=="passed" and observed and (not (execution.reproduce_first or vitest or config.get("require_red")) or (results["baseline"]["status"]=="tests_failed" and bool(baseline_fail&set(expected))))
     change_id=sha(canonical([base,sha(patch),contract,standards]))
-    evidence={"base_commit":base,"change_id":change_id,**results,"gate":gate,"tests":[
+    evidence={"base_commit":base,"change_id":change_id,"patch_sha256":sha(patch),**results,"gate":gate,"tests":[
         {"source":k[0],"method":k[1],"acceptance_ids":v,"candidate":actual.get(k),"failed_before":k in baseline_fail} for k,v in expected.items()]}
     if vitest:
         if not developer["reason"].strip():
             raise WorkflowError("开发者须说明源码职责或调用依据。")
-        evidence.update(original=existing, patch_sha256=sha(patch),
+        evidence.update(original=existing, call_trace=call_trace,
                         snapshot_paths=sorted(set(original)|set(merged)),
                         implementation=developer["reason"])
     with view(config["workspace"]) as (_,actual_base,workspace_type):
         if actual_base!=base:
             raise WorkflowError("原工作区在测试与评审之间发生变化，请重新派单。")
+    if execution.reproduce_first:
+        evidence["reproduction"] = {"tests_sha256":snapshot_digest(tests),
+                                    "steps":list(execution.steps)}
     evidence["deliveries"]=deliveries
     evidence["workspace_before_review"]={"baseline_at_start":base,"observed_after_tests":actual_base,
                                          "workspace_type":workspace_type,"applied":False}
     return shared,patch,production,tests,evidence
 
 
-def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,before_review=None):
+def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=None,feedback=None,before_review=None,*,execution=None):
+    execution = execution or Execution("feature")
     if plan["profile"] == VITEST and extension is None:
         with tempfile.TemporaryDirectory(prefix="polyflow-vitest-") as tmp:
             tmp = Path(tmp).resolve()
@@ -311,22 +368,29 @@ def run_generic(repo,base,plan,rooms,contract,standards,out,config,extension=Non
             if existing["status"] != "passed":
                 raise WorkflowError("原版 Vitest 用例未通过：" + existing.get("reason", "查看 original/check.log。"))
             shared,patch,production,tests,evidence=check_generic(
-                repo,base,plan,rooms,contract,standards,out,config,extension,feedback,vitest=vitest,existing=existing)
+                repo,base,plan,rooms,contract,standards,out,config,extension,feedback,vitest=vitest,existing=existing,execution=execution)
     else:
-        shared,patch,production,tests,evidence=check_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback)
+        shared,patch,production,tests,evidence=check_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback,execution=execution)
+    return review_generic(repo,base,plan,rooms,contract,out,shared,patch,production,tests,evidence,
+                          execution.steps,before_review,require_checks=execution.reproduce_first)
+
+
+def review_generic(repo,base,plan,rooms,contract,out,shared,patch,production,tests,evidence,
+                   steps,before_review=None,*,require_checks=True):
     merged={**production,**tests}
     change_id,gate=evidence["change_id"],evidence["gate"]
     evidence_id=sha(canonical(evidence));save(out/"evidence.json",evidence)
     evidence_bytes=(out/"evidence.json").read_bytes()
     if sha(canonical(json.loads(evidence_bytes)))!=evidence_id:
         raise WorkflowError("本次测试证据在送审前已改变。")
-    if before_review is not None and not gate:
+    if (before_review is not None or require_checks) and not gate:
         return dict(status="needs_changes", failed_stage="checks", evidence_passed=False, review_passed=False,
-                    change_id=change_id, evidence_id=evidence_id, reason="实际测试未满足子任务提交门槛。")
+                    change_id=change_id, evidence_id=evidence_id, reason="实际测试未满足交付门槛。")
     rooms.stage="checkpoint"
     review_diff=before_review(patch,merged) if before_review is not None else {"diff":patch.decode()}
     commit=review_diff.get("commit")
     rooms.stage="reviewer"
+    steps.append("reviewer")
     review=review_with_sources(rooms,{**shared,**review_diff,"role_contract":REVIEW_GUIDE,"test_evidence":evidence,
                                      "requirement_sources":read(out/"sources.json"),"change_id":change_id,"evidence_id":evidence_id},
                                review_schema(contract,change_id,evidence_id,commit),repo=repo,base=base,patch=patch,
@@ -366,7 +430,7 @@ def run_ordinary_job(job, request, running, *, meter=None):
                 {"name":f"用户答复 {len(history)}","sha256":sha(text.encode()),"warnings":[],
                  "segments":[{"id":answer["source_ref"],"text":text}]}]
         options = {"source_docs":docs,"clarification_history":history,"expected_base":checkpoint["base_commit"]}
-    report = run_job(request["config"],request["title"],request["files"],out,meter=meter,**options)
+    report = run_job(request["config"],request["title"],request["files"],out,meter=meter,workflow=request.get("workflow","feature"),**options)
     if report["status"] == "needs_clarification":
         decisions = report.get("clarifications", [])
         report["question_id"] = sha(canonical([job.name,len(decisions),report["questions"]]))
@@ -380,7 +444,9 @@ def run_ordinary_job(job, request, running, *, meter=None):
 
 
 def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None,
-            clarification_history=None,expected_base=None):
+            clarification_history=None,expected_base=None,workflow="feature"):
+    preview = workflow == "impact-preview"
+    execution = None if preview else Execution(workflow)
     out=Path(out).resolve()
     if out.exists() and any(out.iterdir()):
         paused = {"sources.json","contract.json","public-symbols.json","project.json",
@@ -388,22 +454,24 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
         if not clarification_history or any(p.name not in paused or p.is_symlink() or not p.is_file() for p in out.iterdir()):
             raise WorkflowError("作业目录需为空，或仅包含等待澄清的材料。")
     out.mkdir(parents=True,exist_ok=True)
-    report={"status":"blocked"}; stage="inspect"; rooms=None
+    report={"status":"blocked","workflow":workflow,"workflow_steps":[] if preview else execution.steps}; stage="inspect"; rooms=None
     try:
         folder=Path(config["workspace"]).expanduser().resolve(strict=True)
-        rooms=Rooms(folder,config["roles"],config.get("private_root"),meter=meter)
+        rooms=rooms_for_job(folder,config,meter=meter)
         with view(folder) as (repo,base,workspace_type):
             if expected_base is not None and base != expected_base:
                 raise WorkflowError("等待澄清期间业务基线已改变。")
             before_review=partial(checkpoint_review,repo,base,checkpoint,report) if checkpoint is not None else None
             plan=inspect_project(repo,base)
             extension=None
-            if config.get("adapters"):
+            if not preview and config.get("adapters"):
                 from extensions import route
                 plan,extension=route(repo,base,plan,config)
             profile=plan["profile"]; android=profile=="android"
             save(out/"project.json",plan)
             report.update(workspace_id=sha(str(folder).encode()),workspace_type=workspace_type,profile=profile,base_commit=base)
+            if preview and (not plan["supported"] or profile != VITEST):
+                raise WorkflowError("当前只支持单包 TypeScript + Vitest 的影响预览。请核对测试入口与锁文件。")
             stage="intake"
             docs=sources_for(config,title,files) if source_docs is None else source_docs
             if not docs or len(canonical(docs))>190000:
@@ -430,35 +498,32 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
             save(out/"contract.json",contract)
             if contract["questions"]:
                 report.update(status="needs_clarification",questions=contract["questions"])
+            elif preview:
+                from impact_preview import analyze
+                stage="impact"
+                original = blobs(repo,base,plan["snapshot_files"])
+                result = analyze(plan,original,rooms,contract,out,base)
+                if base_of(repo) != base:
+                    raise WorkflowError("预览期间基线发生变化，请重新预览。")
+                report.update(result)
             elif not plan["supported"] and not android:
                 report.update(status="adapter_needed",reason=plan["reason"])
             else:
                 stage="delivery"
+                if android and execution.reproduce_first:
+                    raise WorkflowError("Android 缺陷复现请使用设备维护或模块专用入口。")
                 if android:
                     from android_bridge import run_android_job
                     result=run_android_job(repo,base,rooms,contract,standards,out,config,before_review=before_review,
                                            scope_request=title, symbols=symbols)
                 else:
-                    result=run_generic(repo,base,plan,rooms,contract,standards,out,config,extension,before_review=before_review)
-                    if result["status"]=="needs_changes" and before_review is None:
-                        first=out/"attempts"/"01"
-                        first.mkdir(parents=True)
-                        feedback=read(out/"review.json")
-                        rooms.check(feedback)
-                        for name in ("developer.patch","tester.patch","change.patch","evidence.json","review.json","baseline","candidate"):
-                            (out/name).rename(first/name)
-                        if (out/"original").exists():
-                            (out/"original").rename(first/"original")
-                        prior_attempt={"status":"needs_changes","review":"attempts/01/review.json"}
-                        if (out/"review-context.json").exists():
-                            (out/"review-context.json").rename(first/"review-context.json")
-                            prior_attempt["review_context_sha256"]=sha((first/"review-context.json").read_bytes())
-                        save(first/"decision.json",result)
-                        rooms.review_rework=True
-                        result=run_generic(repo,base,plan,rooms,contract,standards,out,config,extension,feedback)
-                        result["prior_attempt"]=prior_attempt
+                    run = partial(run_generic,repo,base,plan,rooms,contract,standards,out,config,extension,
+                                  before_review=before_review)
+                    result=execution.run(run,out,rooms,meter,allow_retry=before_review is None)
                 if base_of(repo)!=report.get("commit",base):raise WorkflowError("项目基线在本次验收期间变化。")
                 report.update(result)
+    except NotReproduced as exc:
+        report.update(status="not_reproduced",reason=str(exc),baseline=read(out/"baseline"/"checks.json"))
     except Exception as exc:
         # Return only safe transport diagnostics. Prompts and private notes never belong in failures.
         msg=getattr(exc,"public_message",None) or (str(exc) if isinstance(exc,(ValueError,FileNotFoundError)) else type(exc).__name__)
@@ -466,6 +531,10 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
             if rooms:rooms.check(msg)
         except WorkflowError:msg="私有资料边界检查失败。"
         report.update(status="blocked",failed_stage=getattr(rooms,"stage",stage) if stage=="delivery" else stage,reason=msg[:900])
+    return seal_report(out,report,rooms,clarification_history)
+
+
+def seal_report(out,report,rooms,clarification_history=None):
     if rooms: report.update(model_calls=rooms.calls,isolation=rooms.audit)
     if report.get("status")=="passed":
         names=["contract.json","project.json","public-symbols.json","sources.json","standards.json","evidence.json","review.json","change.patch"]

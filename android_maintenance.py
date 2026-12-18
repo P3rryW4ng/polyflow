@@ -10,7 +10,7 @@ from coordinator_strategy import configured_strategy, prepare_contract
 from policy import enforce, load_policy
 from provider_common import ModelCallError
 from review_context import review_with_sources
-from rooms import Rooms
+from role_notes import rooms_for_job
 from semantics import public_index
 from workflow import DEV_GUIDE, REVIEW_GUIDE, check_review, checkpoint_diff, review_schema, sources_for
 
@@ -295,7 +295,7 @@ def run_android_maintenance(job, request, attempt, checkpoint_id=None, meter=Non
     report = {"profile": PROFILE, "run_id": job.name, "attempt": attempt, "status": "running",
               "original_request": request["title"], "workspace_id": sha(str(repo).encode()), "workspace_type": "git",
               "worktree_written_back": False, "developer_started": False}
-    rooms = Rooms(repo, config["roles"], config.get("private_root"), meter=meter, scope=f"android-maintenance-{attempt}")
+    rooms = rooms_for_job(repo, config, meter=meter, scope=f"android-maintenance-{attempt}")
     def progress(phase, **values):
         report.update(phase=phase, **values)
         save(root / "progress.json", report)

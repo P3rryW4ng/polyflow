@@ -1,6 +1,23 @@
 # Polyflow 维护能力表
 
-从这张表判断能否派单、需要准备什么，以及该看哪份回执。版本列标明代码已进入哪个正式版本，或仍处于本地候选。[当前架构](architecture.md) · [中文指南](guide.md) · [English guide](guide.en.md)
+**2026-12-18 维护基线**　[正式版 v0.1.4](https://github.com/P3rryW4ng/polyflow/releases/tag/v0.1.4) 与 [`main` 源码](#main-源码与独立实验)分列。维护进度见[六阶段重构和展馆退票验收](refactoring-v0.2.md)，取舍见[决策记录](decisions.md)。
+
+从这张表判断能否派单、需要准备什么，以及该看哪份回执。[当前架构](architecture.md) · [中文指南](guide.md) · [English guide](guide.en.md)
+
+**先核对安装来源**。普通聊天默认从 GitHub Release 安装。要体验下表的 `main` 功能，请使用同一提交的 Skill 和本地构建包。独立实验需另行运行，结果不计入普通工单的终审。[五层退票验证](../examples/task-graph/gallery-layers/README.md)
+
+| 使用入口 | 现在能观察到的结果 |
+| --- | --- |
+| v0.1.4 正式运行时 | 既有测试总数、交付阶段和维护成本等摘要。没有本次增加的函数链与新增用例分项 |
+| `main` 构建的普通 Vitest 工单 | 通过同版本验收后，在聊天与 CLI 状态里看到已确认的静态链或未能确认提示，以及有证据的新增用例分项 |
+| `main` 构建的普通聊天只读预览 | [开启一次](guide.md)，后续只描述需求。状态显示调用方、待更新或补建的断言、保留项和依据。无法确认时不列建议。不会自动进入开发 |
+| `main` 构建的预览确认 | 确认后在原单执行，查询实际改、补、留及终审。限可验证的单链和共享函数体。源码变动拒绝旧确认，重复确认不重复执行。开发确认只交付隔离补丁 |
+| `main` 构建的写回前兼容检查 | 示例未预登记兼容用例，需求明确给出 `null` 和旧文案。两岗从需求与源码独立推导，测试岗核对历史断言后提出补建。确认后，若仅新源码破坏该用例，可在原单返工一次 |
+| `main` 构建的副本写回 | [普通聊天](guide.md)单独查看实际差异与测试，确认后只写入预登记的独立 Git 副本。状态显示重新读取副本后完整回归的结果。原项目保持不变 |
+| `main` 构建的副本回归续跑 | 查看失败轮次和用例后，回复「继续副本回归」。原工单只重测，保留第一次失败记录和副本。副本变化会拒绝执行 |
+| `main` 构建的副本返工 | 显式启用严格编译的 TypeScript 影响预览单，首次写入后可对单一源码诊断做对照，在原工单自动返工一次。查看增量并重新确认后才更新副本 |
+| `main` 构建的业务回归归因 | 已登记独立兼容用例时，原单可区分源码变化、预期写错、Vitest 配置干扰和证据不足。只对确认的源码缺陷返工一次 |
+| 维护检出的五层独立实验 | 测试岗决定哪些旧断言要改、哪些补建和保留。出现不确定路径就停止。没有开放普通工单改历史断言 |
 
 | 能力 | 已发布版本或本地候选 | 适用范围 | 已验证与证据 | 尚缺验证 |
 | --- | --- | --- | --- | --- |
@@ -8,26 +25,59 @@
 | Skill 请求 UUID 重试 | v0.1.2 起 | 同一聊天、项目和业务输入的大写或小写请求 UUID 只受理一次。输入冲突会被拒绝。CLI 和 MCP 的普通字符串 `request_id` 仍按原值识别。 | [配送重试回执](../examples/skill-retry/README.md) | 多台宿主共享同一个状态目录 |
 | 普通补丁单的测试和终审 | v0.1.3 已发布 | 适配器负责运行可发现的测试。原始需求和实际引文、基线及补丁、测试证据和终审相互绑定。普通补丁可按快照和证据验收。有 Git 候选的流程还核对测试和终审提交。预览后才确认写回。 | [需求出处](../examples/scope-provenance/README.md) · [候选源码绑定](../tests/test_review_context.py) · [新会话查单](guide.md#按工单号接手) | 各适配器之外的构建和集成环境 |
 | Markdown 分章和歧义检查 | v0.1.3 已发布 | `markdown-sections-v1` 用二级标题分章，并保留完整标题路径、行号和引文。有歧义时停在开发前。分章后的需求材料仍共享单次 190,000 字节上限，以编码后的来源 JSON 计。 | [同一规则的两份附件](../examples/markdown-sections/README.md) · [原文校验](../coordinator_strategy.py) | 超过单次输入容量的多轮处理 |
-| 普通单澄清后在原聊天续办 | 本地候选已验证，列入下一版 | 普通聊天可提交登记目录内的 Markdown 附件。协调者提问后，原聊天用答复原话续办。保留原工单、冻结的来源及已受理答复，同一问题的重复答复不再起跑，冲突答复被拒绝。 | [普通单实测与边界](../examples/markdown-sections/README.md#普通工单在原聊天续办) · [续办回归](../tests/test_ordinary_clarification.py) | 在团队项目中验证续办。v0.1.3 已暂停且未生成问题编号的历史普通单没有兼容入口。 |
+| 普通单澄清后在原聊天续办 | v0.1.4 已发布 | 普通聊天可提交登记目录内的 Markdown 附件。协调者提问后，原聊天用答复原话续办。保留原工单、冻结的来源及已受理答复，同一问题的重复答复不再起跑，冲突答复被拒绝。 | [普通单实测与边界](../examples/markdown-sections/README.md#普通工单在原聊天续办) · [续办回归](../tests/test_ordinary_clarification.py) | 在团队项目中验证续办。v0.1.3 已暂停且未生成问题编号的历史普通单没有兼容入口。 |
 | 单包 TypeScript、npm 与 Vitest | v0.1.3 已发布 | macOS 和 `sandbox-exec`。项目有源码、原有测试、唯一可识别的 `vitest run` npm 脚本及配置，以及使用 npm 官方 registry 和完整性摘要的 v2 或 v3 锁文件。程序提取可识别的相对导入、直接调用和外部库，Agent 决定实现。 | [三入口配送示例](guide.md#试跑-typescript-配送示例) · [适配器回归](../tests/test_typescript_vitest.py) | 团队 TypeScript 项目、多包 workspace、其他包管理器或测试运行方式 |
 | 维护成本回执 | v0.1.3 已发布 | 评审者依据 diff、实际调用和测试，说明开发者是否交代维护成本。业务批准独立于该项。旧回执显示未采集，实测和推断分字段记录。 | [配送示例中的读法](guide.md#试跑-typescript-配送示例) · [新旧回执回归](../tests/test_handoff_summary.py) | 更多团队调用结构中的判断一致性 |
 | 有序子任务提交 | v0.1.3 已发布 | Git 业务基线。用 `subtasks` 按依赖顺序开发、测试、提交和评审，最后跑整体回归。交付本地功能分支。此模式无 `answer_job` 续办入口。 | [有序交付](guide.md#一个需求按子任务提交) · [步骤与整体回归](../tests/test_subtask_flow.py) | 在此模式中处理需求澄清 |
 | 自动拆分的 Python 双子任务 | v0.1.3 已发布 | 内置 Python `unittest` 适配器，Git 基线和固定整体验收文件。并发度 1 或 2。明确依赖按证据重排或暂停，需求冲突用 `answer_job` 原单续办。交付本地功能分支，由用户决定合并。普通写回和 `archive_job` 清理不适用。 | [串并行与终审](../examples/dual-subtasks/README.md) · [冲突、重排和澄清](../examples/dual-conflicts/README.md) | 更多子任务、其他技术栈和双子任务归档 |
 | Android 设备维护单 | v0.1.3 已发布 | macOS 上单个 Android library 的 Debug 变体。设备测试先复现并暂停，新会话可凭工单号查询，用 `resume_android_repair` 同号续修。设备用例、Gradle 回归和终审绑定同一候选提交。候选写回须确认。归档入口有设备维护证据校验，仍须先写回并发布。 | [单模块设备交接和维护范围](guide.md#接手并续修-android-设备工单) · [生命周期回归](../tests/test_android_maintenance.py) · [归档校验](../archive_job.py) | 设备维护单的发布后归档实跑、整包、多渠道、跨仓联调，以及与普通澄清入口联动 |
-| 复合 Gradle 构建的团队 Android 普通单 | v0.1.4 本地候选 | macOS，已登记离线环境。静态发现遇到复合构建时，使用匹配 Wrapper 的 Gradle 查询主构建模块、源码、依赖和任务。 | 团队实单已从需求与模型定位直接受影响模块和 Debug 单测，并在锁定 checkout 上执行原版与候选回归。[模型查询](../adapters/android/gradle_model.py) · [改名模块回归](../tests/test_gradle_model.py) | 多个变体无法唯一确定时的自动选择，以及其他团队构建。 |
-| 普通 Android 终审退回后同号返工 | v0.1.4 本地候选 | macOS，已登记离线 Gradle 环境，一个直接变更模块及其模块单测。 | 原聊天同号返工一次。原版和退回候选实测新反例，修正补丁通过首轮 24 项和新增反例，终审绑定同一补丁与证据。[中文指南](guide.md#普通-android-工单终审退回后继续修复) · [English guide](guide.en.md#rework-an-ordinary-android-job-after-review) · [幂等与证据回归](../tests/test_android_review_repair.py) | 普通工单的多模块返工、设备验收及发布后归档。 |
+| 复合 Gradle 构建的团队 Android 普通单 | v0.1.4 已发布 | macOS，已登记离线环境。静态发现遇到复合构建时，使用匹配 Wrapper 的 Gradle 查询主构建模块、源码、依赖和任务。 | 团队实单已从需求与模型定位直接受影响模块和 Debug 单测，并在锁定 checkout 上执行原版与候选回归。[模型查询](../adapters/android/gradle_model.py) · [改名模块回归](../tests/test_gradle_model.py) | 多个变体无法唯一确定时的自动选择，以及其他团队构建。 |
+| 普通 Android 终审退回后同号返工 | v0.1.4 已发布 | macOS，已登记离线 Gradle 环境，一个直接变更模块及其模块单测。 | 原聊天同号返工一次。原版和退回候选实测新反例，修正补丁通过首轮 24 项和新增反例，终审绑定同一补丁与证据。[中文指南](guide.md#普通-android-工单终审退回后继续修复) · [English guide](guide.en.md#rework-an-ordinary-android-job-after-review) · [幂等与证据回归](../tests/test_android_review_repair.py) | 普通工单的多模块返工、设备验收及发布后归档。 |
 | Python 历史版本接手、写回和归档 | v0.1.3 已发布 | 既有多版本 Python 维护单。只发工单号查当前版本。写回副本前核对候选提交、证据号和批准提交。发布后确认清单摘要再归档，保留发布索引。 | [多版本接手和副本写回](guide.md#在副本验证写回) · [版本校验](../tests/test_version_handoff.py) · [副本归档](guide.md#归档已写回业务副本的-python-版本单) | 通用普通单的多版本登记 |
-| 已发布普通单与已登记工作树归档 | v0.1.3 已发布 | 已验收、写回并发布的普通单。先预览归档范围，再按真实发布提交确认。清理只处理核验过的文件和登记的工作树。 | [Android 合成示例全流程](../examples/favorites-lifecycle/README.md) · [工作树与归档回归](../tests/test_managed_worktrees.py) | 本地候选的普通澄清单完成发布后的归档实跑 |
+| 已发布普通单与已登记工作树归档 | v0.1.3 已发布 | 已验收、写回并发布的普通单。先预览归档范围，再按真实发布提交确认。清理只处理核验过的文件和登记的工作树。 | [Android 合成示例全流程](../examples/favorites-lifecycle/README.md) · [工作树与归档回归](../tests/test_managed_worktrees.py) | 普通澄清单完成发布后的归档实跑 |
 | 工单用量和首次通过 | v0.1.3 已发布 | 按工单列逐岗耗时、模型调用、已知 token、返工和失败。缺失用量保持未知。一张单记 0/1 或 1/1。比较提速需要同题和相同验收条件。 | [统计口径](architecture.md#工单用量) · [同题对比](../examples/favorites-benchmark/README.md) | 历史本地维护笔记中的澄清等待细分字段不在 v0.1.3 公开接口中。 |
 | 团队 TypeScript 实单 | 尚待验证 | 优先选已授权、能隔离运行现有测试的单包 TypeScript 项目。只登记项目目录并提交真实待办原话。需求确有歧义时才提问。整单停在待确认写回。 | [已验收的合成 TypeScript 示例](guide.md#试跑-typescript-配送示例) | 若缺明确授权或真实待办，只索取获准的项目目录和需求原话。 |
 
 
-## 下一版候选清单
+## v0.1.4 已发布能力
 
-v0.1.4 为本地发布候选。老用户升级须核对运行时和 Skill 是否来自同一版本。[从 v0.1.3 升级](guide.md#从-v013-升级) · [Upgrade from v0.1.3](guide.en.md#upgrade-from-v013)
+[v0.1.4](https://github.com/P3rryW4ng/polyflow/releases/tag/v0.1.4) 对应提交 `173bfacd`。已用正式包验证原聊天升级和工单绑定保留。先更新完整 Skill，再在原聊天用 `$polyflow on` 更新运行时。[从 v0.1.3 升级](guide.md#从-v013-升级) · [Upgrade from v0.1.3](guide.en.md#upgrade-from-v013)
 
-| 候选能力 | 已核验证据 |
+| 发布能力 | 已核验证据 |
 | --- | --- |
 | 普通 Markdown 工单澄清续办 | 原聊天回答后沿用工单号和原始材料。相同答复只生效一次，冲突答复拒绝。[同号续办实测](../examples/markdown-sections/README.md#普通工单在原聊天续办) · [回归](../tests/test_ordinary_clarification.py) |
 | 普通 Android 工单的模块单测与同号返工 | 登记离线构建环境和锁定依赖，定位一个直接变更模块。原聊天同号返工，先实测退回问题，再执行完整模块 Gradle 回归，终审绑定实际受测补丁。[返工入口](guide.md#普通-android-工单终审退回后继续修复) · [回归](../tests/test_android_review_repair.py) |
 | 普通聊天的交付摘要 | Android 实单回执回放显示补丁快照、候选标识、证据号和 25 项实测通过。开发说明单独归因。按 Git 提交验收的回归继续核对同一提交。[状态回归](../tests/test_handoff_summary.py) · [版本回归](../tests/test_version_handoff.py) |
+
+## main 源码与独立实验
+
+| 能力 | 验证方式 | 边界 |
+| --- | --- | --- |
+| 轮次与用量 | [合成多轮返工](../tests/test_android_review_repair.py) 与[计量回归](../tests/test_job_usage.py)，另有两份历史回执只读对账 | 部分旧工单缺少历史用量或起止时间 |
+| 有效交付 | [合成三轮归档](../tests/test_archive.py) 核对写回与清理范围，[确认校验](../tests/test_version_handoff.py) | 未在真实 Android 业务上执行写回或清理 |
+| 澄清答复 | [语义复核](../decision_review.py) 与[替代决定回归](../tests/test_decision_review.py)，另有两个真实模型合成样例 | 语义正确性仍依赖模型判断 |
+| 岗位策略 | [单岗替换](../tests/test_role_strategies.py)、[新旧工单策略固定](../tests/test_console.py)及[测试岗盲测](../examples/task-graph/transfer-results.md) | 开发岗可选 `impact-v1`，测试岗可选 `generalize-v1`。后者仅在合成 Python 配送示例上实测，依赖已提供的公开上下文，选样仍会漏掉个别区间。默认均保留 `default-v1` |
+| 属性补测 | [程序生成输入与独立盲测](../examples/task-graph/property-results.md)，[生成与约束测试](../tests/test_property_testing.py)，[同模板换种子](../tests/test_transfer.py) | 本地 Python unittest 配送实验。模型归纳规则，程序仅生成非负整数。固定种子可重放，换种子可能改变结果。未接入默认工单或发行包 |
+| 业务边界选样 | [实测对照](../examples/task-graph/boundary-results.md)、[条件与引文核验](../tests/test_business_boundaries.py)、[预算和封存](../tests/test_boundary_trial.py) | 本地合成配送示例，支持 Python `render(days)` 中直接比较非负整数和单次赋值模块常量。未覆盖任意表达式、外部配置或跨文件常量。正式派单不自动读取额外源码 |
+| 需求与旧行为冲突 | [两个真实岗位的配对验证](../examples/task-graph/schedule-conflict/README.md)、[授权与反例](../tests/test_schedule_decision.py)、[历史证据与问题绑定](../tests/test_schedule_trial.py) | 合成排产示例，独立预检目录。测试岗提供证据，协调者形成合同或提问。只核验受支持的中文排产句式和直接断言。没有接入普通正式派单、自动迁移历史测试或批准写回 |
+| 历史测试更新 | [A 单精确比较与前缀对照](../examples/task-graph/schedule-conflict/history-update.md)、[变更范围和回执绑定](../tests/test_history_update.py)、[隔离执行](../tests/test_history_trial.py) | 源码实验只允许在合成 A 单副本更新一个有引文、区间和实测依据的精确字符串断言。只检验错一天的两种错误。普通工单仍禁止替换原测试。未验证多处变更、参数化测试和其他项目 |
+| 同一方法多条断言 | [五条断言与两次独立评审](../examples/task-graph/schedule-conflict/multiple-assertions.md)、[静态解析与拆分](../tests/test_assertion_inventory.py)、[行级更新权限](../tests/test_assertion_trial.py) | 沿用 A 单的合成副本。只处理固定导入、一个无共享状态的方法、直接比较且输入互异的单行断言。未支持生命周期钩子、循环、动态断言或普通工单 |
+| 跨业务与测试框架的历史断言迁移 | [播客单包实测](../examples/task-graph/podcast/README.md)、[语法解析](../tests/test_vitest_inventory.py)、[版本与证据检查](../tests/test_podcast_trial.py) | 本地合成题，真实测试岗选对 2 改 4 留。独立评审退回同样通过 14 项回归的放宽版。限同步、独立、直接比较的 Vitest 断言，参考实现和状态表按题设计，未接入普通工单 |
+| 无预设答案的规则提取 | [展馆票实测](../examples/task-graph/gallery/README.md)、[判定测试](../tests/test_rule_contract.py)、[纯函数输入提取](../tests/test_vitest_domain.py)、[隔离和暂停](../tests/test_rule_trial.py) | 本地 TypeScript 合成题。明确版真实测试岗判对 3 改 4 留，独立评审拦截放宽版。歧义版在开发前停问。限同步纯函数、最多 64 组有限输入和可直接核对的中文文案。已另验一次原单续办。普通派单未开放历史断言自动迁移 |
+| 单次答复与局部规则更新 | [原 B 复验](../examples/task-graph/gallery/resume.md)、[范围和冲突](../tests/test_rule_delta.py)、[原问题与重试](../tests/test_rule_resume.py) | 旧 B 先补建 10 个组合的结论，答复后 2 个组合重新推导。全量业务组合重测，独立评审按快照验收。本行仅记录首次续办。第二次局部修订另列 |
+| 第二轮澄清与局部失效 | [B 版实测和复现](../examples/task-graph/gallery/rounds.md)、[处理入口](../examples/task-graph/rule_round.py)、[范围与旧批准检查](../tests/test_rule_round.py) | 本地合成单与模拟二次答复，真实岗位。仅重算 1 组，沿用 11 组。14 项组合回归和 7 条逐条复测通过，旧批准与放宽断言均被拦截。本行记录已有断言的局部修订，缺失时的补建另列。未接入普通工单或写回 |
+| 变更输入缺少历史断言 | [窗口票复现](../examples/task-graph/gallery/gaps.md)、[覆盖核对](../examples/task-graph/rule_gap.py)、[回归](../tests/test_rule_gap.py) | 合成题与真实岗位。窗口票保留 7 条并补 1 条，用例在旧版失败，修正后 15 项组合回归及 8 条断言通过。独立评审拦截放宽版。本行记录单独补建，混合情况另列。未接入普通工单或写回 |
+| 同单更新、补建与保留 | [双渠道实测](../examples/task-graph/gallery/mixed.md)、[规则核对](../tests/test_rule_mixed.py)、[测试合并](../tests/test_mixed_cases.py) | 真实四岗与合成答复。1 条更新、1 条补建、6 条保留。15 项组合回归和 8 条逐条复测通过。独立评审拒绝放宽版。限单文件、两条文案分别独占一行、1 改 1 补，未接入普通工单或写回 |
+| 跨文件覆盖关系 | [三模块实测](../examples/task-graph/gallery-modules/README.md)、[逐对核对](../tests/test_coverage_relations.py)、[反例验证](../tests/test_coverage_trial.py)。4 份测试中 1 对重复、6 对独立。3 改、2 补、9 留，31 项回归通过。精确版获批，放宽版退回 | 本地实验，单个 TypeScript 包、固定渠道和前缀、直接调用一个纯函数。没有开放自动删测试、多包工程或普通工单写回 |
+| 五层调用 | [对照与复现](../examples/task-graph/gallery-layers/README.md)、[解析及停机](../tests/test_layer_trial.py)、[聊天摘要](../tests/test_vitest_handoff.py) | 普通单同号返工后 18 项通过。独立迁移实验 3 改、5 补、10 留，59 项全过。7 个错误均被检出。动态反例未产生修改。限单包、有限域和唯一静态路径 |
+| 普通聊天测试影响预览（两个 P0） | [实单与复现](../examples/task-graph/gallery-layers/README.md#普通聊天只预览)、[建议核对与写入保护](../tests/test_impact_preview.py)、[静态解析](../tests/test_typescript_history.py)、[聊天模式](../tests/test_skill_install.py) | 本地候选，单包 Vitest。两张同题实单分别得到 3 改、5 补、10 留和 Service 路径不明时停止。结果与历史实验逐项一致。尚未在团队项目、分支调用图和运行时依赖注入上证明可用。不自动迁移 |
+| 明确确认后按原预览执行 | [五层退票复现](../examples/task-graph/gallery-layers/README.md#确认预览后原单开发)、[断言清单校验](../tests/test_impact_suite.py)、[确认和证据回放](../tests/test_impact_execution.py)、[聊天隔离](../tests/test_chat_preview.py) | 本地候选。可更新已确认的精确字符串期望、向现有直接测试文件补建用例。已测单包 Vitest 合成示例。开发确认不会自动写回。多轮续修和团队项目仍待验证 |
+| 终审后确认写回副本 | [展馆实测](../examples/task-graph/gallery-layers/README.md#终审后确认写回副本)、[拒绝与重放](../tests/test_impact_writeback.py)、[回归核验](../tests/test_copy_regression.py) | 本地单包 Vitest 合成示例。原项目和副本漂移分别被拦截。副本重新执行 11 项全过。未覆盖直接写原项目、回归失败自动重试、发布与归档 |
+| 已写入副本的回归续跑 | [失败与恢复实测](../examples/task-graph/gallery-layers/README.md#写回后继续副本回归)、[同号重试与中断](../tests/test_copy_retry.py)、[真实报告复核](../tests/test_copy_regression.py) | 本地维护版，限上行已登记的副本。注入一次故障后 10/11，撤销故障后同单 11/11。手改副本会拒绝，未改动文件。重复请求不再发起回归。直接写原项目和自动修改失败代码不在此流程内 |
+| 代码导致副本回归失败 | [展馆退票对照](../examples/task-graph/gallery-layers/README.md#写回后自动返工)、[诊断反例](../tests/test_copy_repair.py)、[同单重测与增量确认](../tests/test_copy_repair_integration.py) | 合成首版和真实返工岗位，macOS 单包 Vitest 加受限的严格编译。只验证本次变更的一个生产文件。普通断言失败、手工重试或多处诊断不自动改代码 |
+| 编译通过但副本业务输出错误 | [三单实测](../examples/task-graph/gallery-layers/README.md#区分代码测试和环境问题)、[真实 Vitest 回执](../tests/test_copy_business.py)、[归因条件](../tests/test_business_diagnosis.py)、[集成验证](../tests/test_copy_business_integration.py) | macOS 单包、单一共享函数、一个预登记的缺参调用、明确保留的原行为。首版固定回复，后续真实模型。环境对照仅覆盖 Vitest 项目配置，普通单测失败不会据此自动修改源码 |
+| 写回前主动补建兼容用例 | [展馆退票示例](../examples/task-graph/gallery-layers/README.md#写回前主动补建兼容用例)。对照旧源码、候选与不同 Vitest 配置，核对补建、返工和独立终审 | 限单包 Vitest 影响预览。一个字符串枚举参数为 `null`，其余参数对应至少两组变更。须明确保留唯一文案，已有覆盖不重复补建。已登记 `polyflowCopyCase` 的项目仍走上行的写回后检查 |
+| 普通功能与缺陷 | [先复现再派开发](../tests/test_workflow_modes.py)，覆盖未复现、用例缺失、运行错误、候选失败和退回补测 | 此次实跑为 Python 隔离测试，岗位使用替身。Android 仍走专用入口 |
+| 依赖调度 | [真实模型同题对照](../examples/task-graph/observed.md)、[计划校验](../tests/test_graph_plan.py)、[同单恢复与冲突](../tests/test_graph_recovery.py)、[实际回归与清理](../tests/test_task_graph.py) | 限 Git 项目、内置 Python unittest 和固定集成测试。三项开发加整体终审，最多并行两项。真实模型仅验证一组配送示例，中断及冲突使用替身。默认并行的实际收益仍待多题验证 |
+| 测试岗按漏检行为补测 | [配送实验](../examples/task-graph/mutation-results.md)使用两组原测试和同一份代码，各调用一次真实测试岗。固定 8 个样本，串行组 6→8，并行组 5→8。[计分回归](../tests/test_mutation_testing.py) | 限源码检出的 macOS Python unittest 配对示例，手动指定样本。未接入默认派单，未改变原批准。其他项目和未见场景的收益待验证 |
+| 自动生成与盲测 | [程序与真实风险岗对照](../examples/task-graph/blind-results.md)中，首轮 13 份样本未暴露漏检。单列的完整原测试分析另找到四份漏检，补测后两组隐藏检出均达 7/8。[规则](../tests/test_ast_mutants.py)与[盲测回归](../tests/test_blind_mutations.py) | 本地实验，生成与判分分离。正确改写共 30 次无误报。行为判据只针对配送示例，未覆盖其他项目与语言 |

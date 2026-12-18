@@ -1,38 +1,26 @@
 """Split into two independently tested siblings, then qualify their merge."""
 from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import json
 from pathlib import Path, PurePosixPath
 import subprocess
 
 from archive_job import _data, job_lock
-from common import HERE, STR, WorkflowError, array, base_of, blobs, canonical, obj, read, save, sha, text_files, utc_now
-from coordinator_strategy import COORD_GUIDE, _checked_contract, contract_schema
+from common import HERE, WorkflowError, base_of, blobs, canonical, read, save, sha, text_files, utc_now
+import graph_plan
 from dual_recovery import dependency_replay, merge_trees, resolve_conflicts
 import managed_worktrees
 from policy import load_policy
 from project import inspect_project
 from provider_common import ModelCallError
-from rooms import Rooms
+from role_notes import rooms_for_job
 from semantics import public_index
 from subtask_flow import _checkpoint, _clean_base, _commit_tree, _git, _regression, _step_tests
 import workflow
 
 
-TASKS = ("A", "B")
 INTEGRATION_SOURCE = "integration/test_delivery.py"
 INTEGRATION_TARGET = "tests/test_polyflow_integration.py"
 JOURNAL = "dual-subtasks.json"
-SPLIT_GUIDE = """
-从主窗口和附件拆出恰好两项可独立实现、测试的子任务，均以同一个原始版本为基础。
-每项按 A、B 编号，给出行为标题、验收项及逐字引文，尽量引用仅涉及该子任务的完整子句。
-原话中各项要交付的行为、边界和保留条件均应覆盖。保留条件可以写入同一验收项的 verification_hint。
-每个验收编号在整单内唯一。需要先完成另一项才能独立验证时，通过 depends_on 和 dependency_reason 说明。
-不能合理拆为两项，或仍有会改变行为的问题时，在 questions 提出原因或澄清问题，可以返回空 tasks。
-当不同条件可同时命中，但原文要求只能产生一个结果且没有说明优先级时，先问同时命中应该用哪个结果。
-若 requirement_sources 中有已记录的用户答复，依照答复补全验收并逐字引用，保留其他已明确行为。
-验收引用的 heading_path 从需求片段逐字取得，无标题路径时用空数组。
-"""
 TEST_GUIDANCE = """
 独立分支要验证本组新增用例在原始基线上因缺少需求行为而出现断言失败，并在本组候选通过。
 若验收新增公开模块或符号，在测试方法内验证可导入并可用，把基线上符合预期的缺失转换为断言失败，避免测试发现阶段报错。
@@ -44,50 +32,6 @@ review 的 commit、change_id、evidence_id 逐字返回。对仅在局部分支
 """
 
 
-def _split(rooms, docs, plan, standards, symbols, questions=()):
-    fields = deepcopy(contract_schema(docs, [])["properties"]["acceptance"])
-    evidence = fields["items"]["properties"]["evidence"]
-    evidence["items"] = obj({**evidence["items"]["properties"], "heading_path": array(STR)})
-    task_id = {"type": "string", "enum": list(TASKS)}
-    schema = obj({"tasks": array(obj({"id": task_id, "title": STR, "acceptance": fields,
-                                     "depends_on": array(task_id), "dependency_reason": STR})),
-                  "questions": array(STR)})
-    prior = {"prior_questions": questions} if questions else {}
-    split = rooms.call("coordinator", {"role_contract": COORD_GUIDE + SPLIT_GUIDE, **prior,
-                                       "requirement_sources": docs, "standards": standards,
-                                       "project": {k: plan[k] for k in ("profile", "modules", "evidence")},
-                                       "public_symbols": symbols}, schema)
-    questions = split["questions"]
-    if any(not question.strip() for question in questions):
-        raise WorkflowError("拆单返回了空白的澄清问题。")
-    tasks = sorted(split["tasks"], key=lambda task: task["id"])
-    if not tasks and questions:
-        return tasks, questions
-    if [task["id"] for task in tasks] != list(TASKS) or len({task["title"].strip() for task in tasks}) != 2:
-        raise WorkflowError("拆单必须返回两个编号和标题各异的子任务。")
-    seen = set()
-    for task in tasks:
-        title, dependencies = task["title"].strip(), task["depends_on"]
-        if (not title or len(title) > 2000 or task["id"] in dependencies or len(dependencies) > 1
-                or (dependencies and not task["dependency_reason"].strip())):
-            raise WorkflowError("子任务标题或依赖说明无效。")
-        contract = {"summary": title, "acceptance": task.pop("acceptance"), "questions": [], "bindings": [], "terms": []}
-        # Validate per-row references; coverage of attachments is checked across both tasks below.
-        used = {item["ref"] for row in contract["acceptance"] for item in row["evidence"]}
-        scoped = [doc for doc in docs if doc["name"] == "主窗口"
-                  or any(segment["id"] in used for segment in doc["segments"])]
-        checked = _checked_contract(contract, scoped, symbols)
-        ids = {row["id"] for row in checked["acceptance"]}
-        if seen & ids:
-            raise WorkflowError("两个子任务的验收编号必须互不重复。")
-        seen.update(ids)
-        task["contract"] = checked
-    used = {ref for task in tasks for row in task["contract"]["acceptance"] for ref in row["refs"]}
-    if not questions and any(doc["name"] != "主窗口" and not used.intersection(s["id"] for s in doc["segments"]) for doc in docs):
-        raise WorkflowError("拆单遗漏了需求附件。")
-    return tasks, questions
-
-
 def _public_calls(rooms):
     rows = []
     attempts = {}
@@ -97,6 +41,7 @@ def _public_calls(rooms):
         row = {key: operation[key] for key in ("role", "backend", "requested_model", "inputs",
                                                 "private_marker_sha256", "foreign_markers")}
         row.update(task=rooms.scope, instance=f"{rooms.scope}:{role}", attempt=operation.get("attempt", attempts[role]))
+        row.update({key:operation[key] for key in ("strategy","failure_kind") if key in operation})
         receipt = operation.get("receipt")
         if receipt is not None:
             row.update({key: receipt[key] for key in ("model", "model_source", "usage", "reasoning_effort",
@@ -181,8 +126,10 @@ def _contract(tasks):
 
 
 def _finish_delivery(out, progress, repo, tree, ref, config, rooms, base, commit, accepted,
-                     fixture, docs, standards, *, parents=None, preceding=None, extra_tests=()):
+                     fixture, docs, standards, *, parents=None, preceding=None, extra_tests=(), graph=None):
     lineage = {"merge_parents": parents} if parents is not None else {"preceding_commit": preceding}
+    if graph is not None:
+        lineage["task_graph"] = graph
     _git(tree, "checkout", "--detach", "--no-overwrite-ignore", "-q", commit, "--")
     _clean_base(tree, ref, base, head=commit)
     progress.update(candidate_commit=commit, failed_stage="regression", **lineage)
@@ -321,32 +268,52 @@ def _complete_branches(out, progress, jobs, branches, repo, tree, ref, config, r
                      accepted, fixture, docs, standards, parents=parents, extra_tests=extra_tests)
 
 
-def run_dual_subtasks(job, config, title, files, concurrency, *, meter=None, answer=None):
+def run_dual_subtasks(job, config, title, files, concurrency, *, meter=None, answer=None, graph=False, retry=False):
+    if type(concurrency) is not int or concurrency not in (1, 2) or (retry and not graph):
+        raise WorkflowError("调度模式或并发度无效。")
     out = job / "artifacts"
     branch = "polyflow/" + job.name
     ref = "refs/heads/" + branch
     progress = {"status": "running", "concurrency": concurrency, "branch": branch, "steps": [],
                 "rework_rounds": 0, "rework_limit": 1, "technical_retries": 0, "started_at": utc_now()}
     with job_lock(job):
-        if out.exists():
-            progress = read(out / JOURNAL)
-            if answer is None:
+        if out.exists() and (not retry or (out / JOURNAL).exists()):
+            progress = json.loads(_data(out / JOURNAL))
+            if retry:
+                if not progress.get("graph") or concurrency != progress["concurrency"] or answer is not None:
+                    raise WorkflowError("只有中断的同一依赖计划可以技术重试。")
+                if progress["status"] not in ("blocked", "running"):
+                    # The worker may have published the journal just before it died.
+                    if progress["status"] == "dual_subtasks_passed":
+                        from task_graph import verify_delivery
+                        verify_delivery(job, config, progress)
+                    return progress
+                progress["technical_retries"] += 1
+                save(out/f"interrupted-{progress['technical_retries']}.json", progress)
+                progress.pop("reason",None)
+            elif answer is None:
                 return progress
-            if progress["status"] != "needs_clarification" or answer["question_id"] != progress["question_id"]:
+            elif progress["status"] != "needs_clarification" or answer["question_id"] != progress["question_id"]:
                 raise WorkflowError("答复没有对应本工单当前的澄清问题。")
+            if graph and answer is not None:
+                progress["pending_answer"] = answer
             progress["status"] = "running"
             progress.pop("ended_at", None)
         else:
             if answer is not None:
-                raise WorkflowError("找不到等待答复的双子任务工单。")
-            out.mkdir(mode=0o700)
+                raise WorkflowError("找不到待续办的工单。")
+            if graph:
+                progress.update(graph=True, rework_limit=None)
+            if retry and out.exists() and any(out.iterdir()):
+                raise WorkflowError("中断材料缺少计划回执，不能覆盖。")
+            out.mkdir(mode=0o700, exist_ok=retry)
         save(out / JOURNAL, progress)
     rooms = repair_room = None
     prior_calls = progress.get("model_calls", [])
     try:
         repo = Path(config["workspace"]).resolve(strict=True)
         base = base_of(repo)
-        if answer is not None and base != progress["base_commit"]:
+        if (answer is not None or retry) and "base_commit" in progress and base != progress["base_commit"]:
             raise WorkflowError("等待澄清期间业务基线已改变。")
         progress.update(base_commit=base, failed_stage="setup")
         if _git(repo, "for-each-ref", "--count=1", "--format=%(refname)", "refs/replace").stdout:
@@ -360,7 +327,7 @@ def run_dual_subtasks(job, config, title, files, concurrency, *, meter=None, ans
             raise WorkflowError(f"业务基线须包含固定整体验收文件 {INTEGRATION_SOURCE}。") from None
         progress.update(profile=plan["profile"], integration_test={"path": INTEGRATION_SOURCE, "sha256": sha(fixture)})
         original = out / "original-sources.json"
-        if answer is None:
+        if answer is None and not (retry and "original_sources_sha256" in progress):
             docs = workflow.sources_for(config, title, files)
             save(original, docs)
             progress["original_sources_sha256"] = sha(_data(original))
@@ -371,7 +338,8 @@ def run_dual_subtasks(job, config, title, files, concurrency, *, meter=None, ans
             docs = json.loads(original_bytes)
             decisions = progress.setdefault("clarifications", [])
             source_ref = f"answer-{len(decisions) + 1}"
-            decisions.append({**answer, "questions": progress["questions"], "source_ref": source_ref})
+            if pending := progress.pop("pending_answer", answer):
+                decisions.append({**pending, "questions": progress["questions"], "source_ref": source_ref})
             for i, decision in enumerate(decisions, 1):
                 text = decision["answer"]
                 docs.append({"name": f"用户答复 {i}", "sha256": sha(text.encode()), "warnings": [],
@@ -384,24 +352,32 @@ def run_dual_subtasks(job, config, title, files, concurrency, *, meter=None, ans
             raise WorkflowError("标准文件过大。")
         standards = {"user": standards_path.read_text(encoding="utf-8"),
                      "project": text_files(blobs(repo, base, rules), rules), "machine_rules": load_policy(config)}
-        rooms = Rooms(repo, config["roles"], config.get("private_root"), meter=meter, scope="job")
-        branch_rooms = {key: Rooms(repo, config["roles"], config.get("private_root"), meter=meter, scope=key)
-                        for key in TASKS}
-        repair_room = Rooms(repo, config["roles"], config.get("private_root"), meter=meter, scope="resolution")
+        rooms = rooms_for_job(repo, config, meter=meter, scope="job")
+        rooms.check([docs, standards, fixture.decode()])
+        progress["failed_stage"] = "coordinator"
+        earlier_questions = progress.get("questions", []) if answer is not None or retry else []
+        if retry and progress.get("plan_digest"):
+            tasks, questions = progress["split"], []
+        else:
+            tasks, questions = graph_plan.split(rooms, docs, plan, standards, public_index(repo, base, plan),
+                                                earlier_questions, legacy=not graph)
+            progress.update(split=tasks, questions=questions)
+            round_number = len(progress.get("clarifications", []))
+            save(out / (f"split-{round_number + 1}.json" if round_number else "split.json"),
+                 {"tasks": tasks, "questions": questions})
+        branch_rooms = {key: rooms_for_job(repo, config, meter=meter, scope=key)
+                        for key in (t["id"] for t in tasks)}
+        repair_room = rooms_for_job(repo, config, meter=meter, scope="resolution")
         all_rooms = [rooms, *branch_rooms.values(), repair_room]
         for room in all_rooms:
             room.foreign_markers = tuple(note["marker"] for peer in all_rooms if peer is not room for note in peer.notes.values())
-        rooms.check([docs, standards, fixture.decode()])
-        progress["failed_stage"] = "coordinator"
-        earlier_questions = progress.get("questions", []) if answer is not None else []
-        tasks, questions = _split(rooms, docs, plan, standards, public_index(repo, base, plan), earlier_questions)
-        progress.update(split=tasks, questions=questions)
-        round_number = len(progress.get("clarifications", []))
-        save(out / (f"split-{round_number + 1}.json" if round_number else "split.json"),
-             {"tasks": tasks, "questions": questions})
         progress.pop("question_id", None)
         if questions:
             progress.update(status="needs_clarification", question_id=sha(canonical([job.name, round_number, questions])))
+        elif graph:
+            from task_graph import execute
+            execute(job, config, progress, repo, base, standards, docs, fixture,
+                    rooms, branch_rooms, repair_room)
         elif any(task["depends_on"] for task in tasks):
             progress.update(status="subtask_dependency", reason="；".join(t["dependency_reason"] for t in tasks if t["depends_on"]))
         else:
@@ -427,6 +403,6 @@ def run_dual_subtasks(job, config, title, files, concurrency, *, meter=None, ans
         progress.update(status="blocked", reason=_safe_reason(exc))
     calls = prior_calls + (_public_calls(rooms) if rooms is not None else [])
     progress.update(ended_at=utc_now(), model_calls=calls,
-                    resolution_calls=_public_calls(repair_room) if repair_room is not None else [])
+                    resolution_calls=progress.get("resolution_calls", []) + (_public_calls(repair_room) if repair_room is not None else []))
     save(out / JOURNAL, progress)
     return progress

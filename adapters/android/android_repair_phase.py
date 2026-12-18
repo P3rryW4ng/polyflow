@@ -1,4 +1,4 @@
-"""Reproduce a review finding against the frozen first candidate before development."""
+"""Reproduce a review finding against the frozen rejected candidate before development."""
 from pathlib import Path
 import tempfile
 
@@ -11,7 +11,7 @@ def first_changes(originals, repair, proots, troots):
     prod, tests = history["changed_production"], history["changed_tests"]
     if (len(set(prod+tests)) != len(prod+tests) or any(not owned(p,proots) for p in prod)
             or any(not owned(p,troots) for p in tests)):
-        raise WorkflowError("首轮补丁清单超出原工单范围。")
+        raise WorkflowError("退回补丁清单超出原工单范围。")
     with tempfile.TemporaryDirectory(prefix="android-rejected-tree-") as temp:
         root = Path(temp).resolve()
         paths = prod+tests
@@ -21,7 +21,7 @@ def first_changes(originals, repair, proots, troots):
         raw = git(root,"apply","--numstat","-z","-",data=repair["patch"],raw=True)
         actual = {line.split(b"\t",2)[2].decode() for line in raw.split(b"\0") if line}
         if actual != set(paths):
-            raise WorkflowError("首轮补丁范围与报告不符。")
+            raise WorkflowError("退回补丁范围与报告不符。")
         git(root,"apply","--whitespace=nowarn","-",data=repair["patch"])
         applied = {p:((root/p).read_bytes(),originals.get(p,(None,False))[1]) for p in paths}
     return {p:applied[p] for p in prod}, {p:applied[p] for p in tests}
@@ -57,7 +57,7 @@ def reproduce(broker, originals, proots, troots, direct, config, repair, models,
         raise WorkflowError("评审反例只允许新增一个独立测试文件和一个已登记用例。")
     requested, added = expected_methods(delivery,tests,existing,direct)
     if not added[task] or added[task] & first_cases[task]:
-        raise WorkflowError("评审反例须独立于首轮已执行用例。")
+        raise WorkflowError("评审反例须独立于退回轮次已执行用例。")
     all_tests = {**first_tests,**tests}
     expected = first_cases[task] | added[task]
     observed = {}
@@ -70,7 +70,7 @@ def reproduce(broker, originals, proots, troots, direct, config, repair, models,
         observed[phase] = result
         report["reproduction"]=observed
         if cases(result) != expected or result["executed"] != len(expected) or result["skipped"]:
-            raise WorkflowError("返工复现未执行首轮全部用例和同一个新反例。")
+            raise WorkflowError("返工复现未执行退回轮次全部用例和同一个新反例。")
     if not added[task] <= observe(observed["baseline"],"passed") or not added[task] <= observe(observed["rejected"],"failed"):
         raise WorkflowError("原版和退回候选的实测结果未复现这条评审推断。")
     report["repair_test"] = delivery["expected_tests"][0]
