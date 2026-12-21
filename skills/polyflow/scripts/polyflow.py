@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 from uuid import UUID
@@ -25,6 +26,10 @@ VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_KIT = 32 * 1024 * 1024
 IMPACT_PREVIEW = "impact-preview"
+# The standalone Skill has no runtime to import when it first selects a workspace.
+PROJECT_MARKERS = ("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts",
+                   "pom.xml", "go.mod", "go.work", "Cargo.toml", "package.json",
+                   "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")
 EMPTY = {"enabled": False, "run_id": None, "active_roles": [],
          "reply": "当前聊天：已关闭\n绑定工单：未绑定\n当前在岗：无"}
 
@@ -76,7 +81,28 @@ def runtime_dir(root, release):
     return root / "runtimes" / (release["version"] + "-" + release["sha256"][:16])
 
 
-def project(root, identity, workspace):
+def current_project(root):
+    """Recognize only the chat's working directory, without traversing a repository or running its code."""
+    folder = Path.cwd().resolve()
+    if (folder in (Path.home().resolve(), folder.parent) or folder.is_relative_to(root)
+            or root.is_relative_to(folder) or any(part.casefold() in {
+                ".git", ".codex", ".claude", "private-roles", "role-docs"} for part in folder.parts)):
+        return None
+    git = folder / ".git"
+    if not git.is_symlink() and (git.is_dir() or git.is_file()):
+        return folder
+    for name in PROJECT_MARKERS:
+        marker = folder / name
+        if not marker.is_symlink() and marker.is_file():
+            return folder
+    tests = folder / "tests"
+    if not tests.is_symlink() and tests.is_dir() and any(
+            not path.is_symlink() and path.is_file() for path in tests.glob("test_*.py")):
+        return folder
+    return None
+
+
+def project(root, identity, workspace, *, discover=False):
     ref = root / "chats" / (identity + ".json")
     previous, preview_only = None, False
     if ref.exists():
@@ -85,9 +111,13 @@ def project(root, identity, workspace):
             raise ValueError("当前聊天的只读预览设置无效，已停止派单。")
         previous = Path(record["workspace"])
         preview_only = record.get("preview_only", False)
-    target = location(workspace) if workspace else previous or root / "sample" / "project"
+    target = location(workspace) if workspace else previous
     if previous is not None and target != previous:
         raise ValueError("当前聊天已绑定另一项目，请在该项目的聊天中开启。")
+    if target is None and discover:
+        target = current_project(root)
+    if target is None:
+        target = root / "sample" / "project"
     if target == root / "sample" / "project":
         state = root / "sample" / "state"
     else:
@@ -98,7 +128,7 @@ def project(root, identity, workspace):
 
 
 def plan(root, identity, workspace, writeback_copy=None):
-    _, workspace, state, _ = project(root, identity, workspace)
+    _, workspace, state, _ = project(root, identity, workspace, discover=True)
     selection = {}
     if writeback_copy is not None:
         if not writeback_copy.is_absolute():
@@ -222,11 +252,13 @@ def show_mode(result, preview_only):
     result["preview_only"] = preview_only
     if preview_only:
         result["reply"] += "\n本聊天新工单：只读影响预览，不自动开发。"
-        if result.get("workflow") != IMPACT_PREVIEW and any(
+        if (result.get("automatic") or result.get("workflow") != IMPACT_PREVIEW) and any(
                 result.get(key) for key in ("pending_question", "can_resume_graph", "can_repair_android_review")):
             result["reply"] += "\n本模式下无法答复或重试开发单。"
     elif result.get("workflow") == IMPACT_PREVIEW:
         result["reply"] += "\n本聊天新工单：默认派单。"
+    if result.get("enabled") and not preview_only and result.get("connection") == "available":
+        result["reply"] += "\n自动模式：可直接发送需求文档，交付前在本聊天通知验收，不自动写回。"
     return result
 
 
@@ -239,7 +271,7 @@ def activate(root, identity, workspace, checksum, preview_only=None, writeback_c
         if release["action"] != "same":
             install(release, runtime)
         verify(runtime, release["version"])
-        ref, workspace, state, previous_mode = project(root, identity, workspace)
+        ref, workspace, state, previous_mode = project(root, identity, release["workspace"])
         if preview_only is None:
             preview_only = previous_mode
         if writeback_copy is not None or not (state / "config.json").exists():
@@ -266,6 +298,10 @@ def start_arguments(args, preview_only):
         if workflow not in (None, IMPACT_PREVIEW) or args.graph_concurrency is not None:
             raise ValueError("只读影响预览不能与开发流程或依赖图调度同时使用。")
         workflow = IMPACT_PREVIEW
+    elif workflow is None and args.file and not args.title.strip() and args.graph_concurrency is None:
+        workflow = "auto"
+    if workflow == "auto" and args.graph_concurrency is not None:
+        raise ValueError("自动派单不能与依赖图调度同时使用。")
     request = ["--title="+args.title, "--request-id="+args.request_id]
     if workflow is not None:
         request.append("--workflow="+workflow)
@@ -310,7 +346,7 @@ def bound_command(root, identity, args):
     elif args.command == "answer":
         if preview_only:
             bound = chat(runtime, release, identity, workspace, state, "status")
-            if (bound.get("workflow") != IMPACT_PREVIEW or bound.get("impact_confirmation") or
+            if (bound.get("automatic") or bound.get("workflow") != IMPACT_PREVIEW or bound.get("impact_confirmation") or
                     bound.get("pending_question", {}).get("question_id") != args.question_id):
                 raise ValueError("只读模式只能答复当前预览工单的待澄清问题。")
         request = ["--question-id="+args.question_id, "--answer="+args.answer]
@@ -338,6 +374,26 @@ def bound_command(root, identity, args):
     return show_mode(result, preview_only) if args.command == "status" else result
 
 
+def wait_for_job(root, identity, run_ids):
+    try:
+        run_id, = run_ids
+        if str(UUID(run_id)) != run_id:
+            raise ValueError
+    except ValueError:
+        raise ValueError("请提供一次 --run-id 和当前工单的完整 UUID。") from None
+    deadline = time.monotonic() + 35
+    status = argparse.Namespace(command="status")
+    while True:
+        # Each status call reads the current binding and releases its chat lock before sleep.
+        result = bound_command(root, identity, status)
+        if result["run_id"] != run_id:
+            raise ValueError("当前聊天绑定的工单与等待的工单不一致。")
+        remaining = deadline - time.monotonic()
+        if result["job_state"] != "running" or remaining <= 0:
+            return result
+        time.sleep(min(2, remaining))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -353,6 +409,8 @@ def main():
             modes.add_argument("--no-preview-only", action="store_false", dest="preview_only",
                                help="本聊天恢复默认派单")
     commands.add_parser("status")
+    wait = commands.add_parser("wait")
+    wait.add_argument("--run-id", action="append", required=True, help="当前聊天已绑定的工单号")
     commands.add_parser("off")
     commands.add_parser("roles")
     strategy = commands.add_parser("set-role-strategy")
@@ -364,7 +422,7 @@ def main():
     resume.add_argument("--expected-attempt", type=int, required=True)
     start = commands.add_parser("start")
     start.add_argument("--request-id", required=True)
-    start.add_argument("--workflow", choices=("feature", "bugfix", IMPACT_PREVIEW), action="append", default=[])
+    start.add_argument("--workflow", choices=("auto", "feature", "bugfix", IMPACT_PREVIEW), action="append", default=[])
     start.add_argument("--graph-concurrency", type=int, choices=(1,2))
     start.add_argument("--title", default="")
     start.add_argument("--file", action="append", default=[])
@@ -394,6 +452,8 @@ def main():
             result = plan(root, identity, args.workspace, writeback_copy)
         elif args.command == "activate":
             result = activate(root, identity, args.workspace, args.sha256, args.preview_only, writeback_copy)
+        elif args.command == "wait":
+            result = wait_for_job(root, identity, args.run_id)
         else:
             # Activation must not change the selected mode between reading it and dispatching a job.
             dispatch = args.command in {"start", "answer", "confirm-preview", "preview-copy", "confirm-copy", "retry-copy",

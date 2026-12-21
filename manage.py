@@ -226,7 +226,7 @@ def main():
                                         "preview-copy","confirm-copy","retry-copy","repair-android",
                                         "resume-graph","roles","set-role-strategy"))
     p.add_argument("--graph-concurrency",type=int,choices=(1,2))
-    p.add_argument("--workflow", choices=server.WORKFLOWS, action=_SelectWorkflow, default=server.DEFAULT_WORKFLOW)
+    p.add_argument("--workflow", choices=(*server.WORKFLOWS, "auto"), action=_SelectWorkflow, default=server.DEFAULT_WORKFLOW)
     p.add_argument("--role",choices=server.ROLES)
     p.add_argument("--strategy")
     p.add_argument("--title")
@@ -339,7 +339,8 @@ def main():
             elif args.operation=="start":
                 request_id = request_uuid(args.request_id)
                 result=dispatch_job(state,identity,None,{"title":args.title or "", "files":args.file,
-                    "request_id":f"codex-cli:{identity}:{request_id}", "workflow":args.workflow,
+                    "request_id":f"codex-cli:{identity}:{request_id}",
+                    "workflow":server.AUTO_DOCUMENT if args.workflow == "auto" else args.workflow,
                     "graph_concurrency":args.graph_concurrency},server.start_job)
             elif args.operation=="answer":
                 result=answer_bound_job(state,identity,args.question_id,args.answer,server.answer_job)

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -13,6 +14,7 @@ from common import WorkflowError, snapshot_digest
 import compatibility
 import impact_preview
 import impact_suite
+from intake import read_requirement
 from providers import check_shape
 import typescript_history
 import typescript_trace as trace
@@ -32,6 +34,21 @@ TYPESCRIPT = os.environ.get("POLYFLOW_TYPESCRIPT_PATH")
 def contract():
     return dict(acceptance=[dict(id=ref, evidence=[dict(ref="chat", quote=text)])
                             for ref, text in (("A", CHANGE), ("B", PRESERVE))])
+
+
+def chat(text=TITLE):
+    return [dict(segments=[dict(id="chat", text=text)])]
+
+
+def attachment(agreement):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        path = root/"需求.md"
+        path.write_text(CHANGE + "\n\n" + PRESERVE)
+        doc = read_requirement(path, root)
+    for row, segment in zip(agreement["acceptance"], doc["segments"], strict=True):
+        row["evidence"][0]["ref"] = segment["id"]
+    return doc
 
 
 def proposal(**changes):
@@ -55,9 +72,57 @@ class QualificationTests(unittest.TestCase):
         self.left = [proposal()]
         self.right = [proposal(action="add", reason="旧测试有相同文案但实参不同。")]
 
-    def qualify(self, title=TITLE):
-        compatibility.qualify(self.plan, self.history, self.contract, title,
+    def qualify(self, title=TITLE, *, requirements=None):
+        compatibility.qualify(self.plan, self.history, self.contract, chat(title) if requirements is None else requirements,
                               dict(compatibility=self.left), dict(compatibility=self.right))
+
+    def test_attachment_only_rule_requires_the_exact_segment_and_catches_omissions(self):
+        doc = attachment(self.contract)
+        first, second = doc["segments"]
+        self.assertTrue(second["id"].endswith("#L3"))
+        cite = self.contract["acceptance"][1]["evidence"][0]
+        with patch.dict(cite, ref=first["id"]), self.assertRaises(WorkflowError):
+            self.qualify(requirements=[doc])
+        with patch.dict(cite, quote="伪造前文。" + PRESERVE), self.assertRaises(WorkflowError):
+            self.qualify(requirements=[doc])
+        with self.assertRaises(WorkflowError):
+            self.qualify(requirements=[doc, *chat("其他渠道为 null 时显示「其他」。")])
+        with self.assertRaises(WorkflowError):
+            self.qualify(requirements=[dict(segments=[dict(second, text="历史订单的渠道为 null 时，"),
+                                                      dict(id="another", text="仍显示「申请复核」。")])])
+        with self.assertRaisesRegex(WorkflowError, "原文涉及"):
+            compatibility.qualify(self.plan, self.history, self.contract, [doc],
+                                  dict(compatibility=[]), dict(compatibility=[]))
+        self.qualify(requirements=[doc])
+        self.assertEqual(self.plan["counts"]["add"], 6)
+
+    def test_preview_and_delivery_replay_the_same_attachment_without_a_chat_title(self):
+        doc = attachment(self.contract)
+        params = [dict(name=name, values=values) for name, values in
+                  (("channel", ["web","desk"]), ("status", ["expired"]), ("cancelled", [True]))]
+        steps = {CORE:dict(name="refundLabel", parameters=params)}
+        files = {CORE:(b"source", False), "package.json":(b"{}", False)}
+        runner = SimpleNamespace(plan=dict(production_files=[CORE], test_files=[SPEC]))
+        history = [dict(history_row("web", "expired", True), file=SPEC, line=3, input="i1")]
+        changes = [dict(input=tag, acceptance="A", expected=text)
+                   for tag, text in (("i1","线上复核"), ("i2","窗口复核"))]
+        rooms = Mock()
+        rooms.call.side_effect = [
+            dict(changes=changes, questions=[], compatibility=self.left),
+            dict(outputs=changes, questions=[], compatibility=self.right, update=["h1"], keep=[],
+                 add=[dict(function="refundLabel", input="i2")])]
+        with patch.object(trace, "parse", return_value=steps), patch.object(typescript_history, "inventory", return_value=history):
+            plan = impact_preview._inspect(runner, files, rooms, self.contract, [doc])
+            for call in rooms.call.call_args_list:
+                self.assertEqual(call.args[1]["request_segments"], doc["segments"])
+            self.assertEqual(plan["changes"][0]["source"], doc["segments"][0]["id"])
+            self.assertEqual(plan["counts"], dict(update=1, keep=0, add=2))
+            preview = dict(plan, phase="impact_preview", snapshot=snapshot_digest(files))
+            impact_suite._baseline(runner, files, preview, self.contract, [doc])
+            del preview["compatibility"]
+            preview["counts"]["add"] -= 1
+            with self.assertRaisesRegex(WorkflowError, "原文涉及"):
+                impact_suite._baseline(runner, files, preview, self.contract, [doc])
 
     def test_matching_text_is_not_matching_coverage(self):
         self.history["h2"] = history_row(None, "expired", False)
@@ -132,7 +197,7 @@ class CompatibilitySuiteTests(unittest.TestCase):
         changes = [dict(input=tag, expected=value, acceptance="A")
                    for tag, value in (("i6", "线上复核"), ("i12", "窗口复核"))]
         def answer(role, docs, schema):
-            self.assertEqual(docs["request_text"], TITLE)
+            self.assertEqual(docs["request_segments"], chat()[0]["segments"])
             if role == "coordinator":
                 reply = dict(questions=[], changes=changes, compatibility=[proposal()])
             else:
@@ -148,7 +213,7 @@ class CompatibilitySuiteTests(unittest.TestCase):
                              compatibility=[proposal(action=action, reason="对照历史调用路径和参数。")])
             self.assertTrue(check_shape(schema, reply))
             return reply
-        result = impact_preview._inspect(self.runner, files, SimpleNamespace(call=answer), contract(), TITLE)
+        result = impact_preview._inspect(self.runner, files, SimpleNamespace(call=answer), contract(), chat())
         return dict(result, phase="impact_preview", snapshot=snapshot_digest(files))
 
     def propose(self, files, preview):
@@ -158,7 +223,7 @@ class CompatibilitySuiteTests(unittest.TestCase):
             for row in reply["add"]:
                 row["title"] = "补建 " + row["input"]
             return dict(reply, questions=[])
-        return impact_suite.propose(self.runner, files, preview, contract(), SimpleNamespace(call=deliver), title=TITLE)
+        return impact_suite.propose(self.runner, files, preview, contract(), SimpleNamespace(call=deliver), requirements=chat())
 
     def test_unregistered_gap_is_delivered_once_and_on_next_preview_is_kept(self):
         files = self.files.copy()
@@ -193,9 +258,9 @@ class CompatibilitySuiteTests(unittest.TestCase):
             for key, value in (("input", "i6"), ("case", dict(preview["compatibility"]["case"], args=["null", "expired", True])),
                                ("assessment", proposal(action="keep")), ("scope", proposal(acceptance="A"))):
                 with self.subTest(key=key), patch.dict(preview["compatibility"], {key: value}), self.assertRaises(WorkflowError):
-                    impact_suite.propose(self.runner, self.files, preview, contract(), rooms, title=TITLE)
+                    impact_suite.propose(self.runner, self.files, preview, contract(), rooms, requirements=chat())
             del preview["compatibility"]
             preview["counts"]["add"] -= 1
             with self.assertRaises(WorkflowError):
-                impact_suite.propose(self.runner, self.files, preview, contract(), rooms, title=TITLE)
+                impact_suite.propose(self.runner, self.files, preview, contract(), rooms, requirements=chat())
         rooms.call.assert_not_called()

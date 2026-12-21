@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,8 @@ VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 STR = {"type":"string"}
 RID = {"run_id":{"type":"string","format":"uuid"}}
 DEFAULT_WORKFLOW = object()  # Omitting the ordinary workflow also permits specialist routes.
+# Identity token for the bound Skill only. JSON callers cannot upgrade a preview.
+AUTO_DOCUMENT = object()
 WORKFLOWS = ("feature", "bugfix", "impact-preview")
 
 
@@ -232,6 +235,42 @@ def job_dir(run_id):
     return state_dir() / "jobs" / run_id
 
 
+def _document_workflow(workspace):
+    """Read just the root manifest. The worker verifies the actual profile on its snapshot."""
+    folder = Path(workspace)
+    limit = 160_000  # Match project.inspect_project's maximum manifest size.
+    if (folder / ".git").exists():
+        from common import git
+        entry = git(folder, "ls-tree", "-lz", "HEAD", "--", "package.json").stdout
+        if not entry:
+            return "feature"
+        mode, kind, oid, size = entry.split(b"\t", 1)[0].split()
+        if mode not in (b"100644", b"100755") or kind != b"blob" or int(size) > limit:
+            raise ValueError("package.json 文件类型或大小不受支持。")
+        data = git(folder, "cat-file", "blob", oid.decode("ascii")).stdout
+    else:
+        try:
+            fd = os.open(folder / "package.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return "feature"
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("package.json 需要是普通文件。")
+            data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("package.json 文件过大。")
+    package = json.loads(data)
+    if not isinstance(package, dict):
+        raise ValueError("package.json 需要是 JSON 对象。")
+    for key in ("dependencies", "devDependencies"):
+        dependencies = package.get(key, {})
+        if not isinstance(dependencies, dict):
+            raise ValueError("package.json 的依赖声明需要是 JSON 对象。")
+        if "typescript" in dependencies or "vitest" in dependencies:
+            return "impact-preview"
+    return "feature"
+
+
 def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurrency=None,android_maintenance=None,
               workflow=DEFAULT_WORKFLOW,graph_concurrency=None):
     from archive_job import archive_index, job_lock, matches_request
@@ -241,7 +280,12 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
         raise ValueError("请提供有效需求或至多 12 个附件路径。")
     if request_id is not None and (not isinstance(request_id,str) or not 1<=len(request_id.strip())<=128):
         raise ValueError("request_id 须为 1–128 个字符。")
-    if workflow is DEFAULT_WORKFLOW:
+    auto = workflow is AUTO_DOCUMENT
+    if auto:
+        if not files or any(value is not None for value in
+                            (subtasks, subtask_concurrency, android_maintenance, graph_concurrency)):
+            raise ValueError("自动文档单需要需求附件，不能与其他调度模式同时使用。")
+    elif workflow is DEFAULT_WORKFLOW:
         workflow = "feature"
     elif workflow not in WORKFLOWS:
         raise ValueError("普通工单的 workflow 须为 feature、bugfix 或 impact-preview。")
@@ -270,8 +314,6 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
                  "polyflow:"+str(state)+":"+request_id))
     job = job_dir(run_id)
     submitted = {"title":title, "files":files}
-    if workflow != "feature":
-        submitted["workflow"] = workflow
     if android_maintenance is not None:
         submitted["android_maintenance"] = android_maintenance
     if subtasks is not None:
@@ -285,12 +327,14 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
         with job_lock(job):
             index = archive_index(job,config)
             if index is not None:
-                if graph_concurrency is None and subtask_concurrency is None and matches_request(job,title,files,config,subtasks,android_maintenance,workflow):
+                selected = index.get("workflow", "feature") if auto else workflow
+                if graph_concurrency is None and subtask_concurrency is None and matches_request(
+                        job,title,files,config,subtasks,android_maintenance,selected,auto):
                     return index
             else:
                 old=read_json(job/"request.json")
                 if (old["title"]==title and old["files"]==files and old.get("subtasks")==subtasks
-                        and old.get("workflow","feature")==workflow
+                        and old.get("automatic",False) is auto and (auto or old.get("workflow","feature")==workflow)
                         and old.get("subtask_concurrency")==subtask_concurrency
                         and old.get("graph_concurrency")==graph_concurrency
                         and old.get("android_maintenance")==android_maintenance
@@ -300,6 +344,11 @@ def start_job(title="",files=None,request_id=None,subtasks=None,subtask_concurre
 
     if job.exists():
         return replay()
+    if auto:
+        workflow = _document_workflow(config["workspace"])
+        submitted["automatic"] = True
+    if workflow != "feature":
+        submitted["workflow"] = workflow
     for role in ROLES:
         role_strategies.resolve(role, config["roles"][role].get("strategy","default-v1"))
     from role_notes import capture
@@ -496,7 +545,8 @@ def confirm_preview(run_id, preview_id):
         current = read_json(job/"status.json")
         lifecycle.check_request(current, request)
         if (current.get("run_id") != run_id or not current.get("_request_sha256")
-                or request.get("workflow") != "impact-preview" or binding(request["config"]) != binding(config)):
+                or request.get("automatic") or request.get("workflow") != "impact-preview"
+                or binding(request["config"]) != binding(config)):
             raise ValueError("只能确认当前项目中已核验的影响预览。")
         prior = current.get("_confirmed_preview")
         if prior:
@@ -661,13 +711,16 @@ def _live_status(job, config, request=None, *, usage_only=False):
     response={"run_id":job.name, "state":res["state"], **res,
               "usage":usage, "active_roles":active_roles, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(folder), "status_file":str(job/"status.json")}
+    if request.get("automatic"):
+        response["automatic"] = True
     if request.get("workflow") == "impact-preview" and not confirmation:
         from impact_preview import handoff
         response["handoff"] = handoff(folder, response)
         response["writeback"] = "not_applied"
     else:
         if confirmation:
-            response["impact_confirmation"] = {k:confirmation[k] for k in ("preview_id", "confirmed_at")}
+            response["impact_confirmation"] = {k:confirmation[k] for k in
+                ("preview_id", "confirmed_at", "checked_at", "source") if k in confirmation}
         if copy_repair:
             response.update(copy_repair=copy_repair, version=2)
         response = _status_delivery(job, config, 2 if copy_repair else 1, folder, report, response,
@@ -876,6 +929,15 @@ def work(run_id):
         else:
             from workflow import run_ordinary_job
             result=run_ordinary_job(job,req,running,meter=meter)
+            if (req.get("automatic") is True and req.get("workflow") == "impact-preview"
+                    and result["status"] == "impact_preview"):
+                # Stay in this worker. Never expose a confirmable interval or acquire
+                # the chat/job lock while holding active.lock.
+                from impact_execution import run_automatic
+                lifecycle.check_request(running, read_json(job/"request.json"))
+                if binding(req["config"]) != binding(load_config()):
+                    raise ValueError("自动分析期间项目配置已改变。")
+                result = run_automatic(job, req, running, meter, result)
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}

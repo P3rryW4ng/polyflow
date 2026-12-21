@@ -87,7 +87,7 @@ def control(command, state, identity, status, *, allow_preview_confirmation=Fals
                 # The Skill's version identifies the installed runtime, not the current patch.
                 if "version" in snapshot:
                     result["job_version"] = snapshot["version"]
-                for field in ("workflow", "copy_regression", "copy_repair", "copy_diagnosis"):
+                for field in ("workflow", "automatic", "copy_regression", "copy_repair", "copy_diagnosis"):
                     if field in snapshot:
                         result[field] = snapshot[field]
                 lines.append(handoff["reply"])

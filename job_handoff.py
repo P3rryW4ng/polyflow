@@ -129,6 +129,7 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     phase, message = "unknown", "当前交付阶段未知"
     product = _product_delivery(job, config, response)
     confirmation = response.get("impact_confirmation")
+    automatic = confirmation and confirmation.get("source") == "automatic"
     copy = confirmation and response.get("writeback_target", {}).get("kind") == "copy"
     if confirmation:
         original_writeback = "not_applied"
@@ -187,7 +188,9 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
         writeback = response.get("writeback")
         if confirmation and writeback == "not_applied":
             phase, message = "confirmed_preview_passed", "按已确认的预览完成，独立终审通过，仅交付隔离补丁"
-            if copy:
+            if automatic:
+                message = "自动开发完成，独立终审通过，请验收隔离补丁"
+            elif copy:
                 message = "独立终审通过，尚未写回副本"
         elif copy and writeback != "applied":
             phase, message = "needs_revalidation", "副本状态或回执待核对，请勿重复写回"
@@ -201,6 +204,8 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     elif state == "finished" and result == "not_reproduced":
         phase, message = result, "原版已通过复现用例，未派发开发"
         original_writeback = "not_applied"
+    elif response.get("automatic") and result == "adapter_needed":
+        phase, message = "adapter_needed", "未找到适用的项目测试入口"
     elif state == "running":
         phase, message = state, "工单执行中"
     elif state == "failed":
@@ -223,6 +228,8 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     delivery = response.get("delivery", {})
     subject = delivery.get("acceptance_subject")
     lines = [message]
+    if response.get("automatic") and not confirmation and phase in ("blocked", "needs_changes", "adapter_needed", "failed"):
+        lines.append(" ".join(str(report.get("reason") or response.get("error") or "请核对执行环境。").split())[:400])
     if repair := response.get("copy_repair"):
         if repair["code"] == "business":
             lines.append("V1 已写回副本，常规单测和严格编译通过，独立业务用例失败。")
@@ -242,10 +249,18 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
             diagnosis.get("classification"), "证据不足")
         lines.append(f"副本诊断为{label}，未自动修改代码或测试。{diagnosis['reason']}")
     if confirmation:
-        lines.append(f"已确认预览：{confirmation['preview_id']}")
+        label = "自动核验计划" if automatic else "已确认预览"
+        lines.append(f"{label}：{confirmation['preview_id']}")
         if phase in ("confirmed_preview_passed", "written_back"):
             plan = delivery["confirmed_plan"]
             counts = plan["counts"]
+            if units := plan.get("work_items"):
+                lines.append(f"拆分 {len(units)} 项业务变更，共用一个函数，合并验收。")
+                for item in units:
+                    lines.append(f'  {item["acceptance"]} {item["source"]} → 「{item["expected"]}」'
+                                 f' · {" → ".join(item["covered_by"])}')
+                if plan.get("review_rework"):
+                    lines.append("首审退回后原单返工 1 次，冻结测试复跑并重新终审。")
             before = delivery["actual_tests"]["baseline"]
             if guard := plan.get("compatibility"):
                 case = guard["case"]
@@ -295,7 +310,8 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
                 phase = "copy_regression_failed"
                 lines[0] = "副本已写入，回归未通过或未完成"
     else:
-        lines.append("本次确认不授权写回。" if confirmation else f"写回目标：{target or UNKNOWN}")
+        lines.append("自动模式不会写回。" if automatic else
+                     "本次确认不授权写回。" if confirmation else f"写回目标：{target or UNKNOWN}")
     reply = "\n".join(lines)
     delivery_review = delivery.get("review")
     if isinstance(delivery_review, dict):

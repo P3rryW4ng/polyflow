@@ -4,7 +4,7 @@
 
 ## 普通聊天只预览
 
-本地维护版的 Skill 支持只读流程。将 [gallery](../gallery) 的 package.json、package-lock.json、tsconfig.json 和 vitest.config.ts 连同本目录的 lib、specs 复制到一个新目录。第二份副本仅用 [ambiguous.txt](ambiguous.txt) 替换 lib/service.ts。在各自独立的聊天中选择对应项目。
+v0.2.0 发行包试跑请用[展馆退票示例](../../../docs/guide.md#展馆退票示例)组装带严格编译的项目。本节保留早期实验步骤，使用另一份未启用严格编译的清单。将 [gallery](../gallery) 的 package.json、package-lock.json、tsconfig.json 和 vitest.config.ts 连同本目录的 lib、specs 复制到一个新目录。第二份副本仅用 [ambiguous.txt](ambiguous.txt) 替换 lib/service.ts。在各自独立的聊天中选择对应项目。
 
 ```text
 $polyflow on 只读预览，项目为 /示例副本绝对路径

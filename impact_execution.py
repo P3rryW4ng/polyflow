@@ -192,12 +192,28 @@ def _check_repair(repair, runner, production, tests, tmp, out, rooms, evidence, 
                                "独立核对失败原因、修复依据、类型检查、完整回归和断言保留。不得依赖旧批准或放宽测试。")
 
 
-def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, steps, tmp, repair=None):
+def _work_items(preview):
+    """Split by verified business input. All items that own the same function ship together."""
+    core = preview["layers"][-1]
+    items = []
+    for rule in preview["changes"]:
+        callers = [layer["function"] for layer in preview["layers"]
+                   if any(d["input"] == rule["input"] and d["action"] in ("add", "update")
+                          for d in layer["decisions"])]
+        require(core["function"] in callers, "变更没有对应的共享函数测试。")
+        items.append({**rule, "owner": core["file"], "covered_by": callers})
+    return items
+
+
+def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, steps, tmp, repair=None,
+             *, review_retry=None):
     plan = json.loads(inputs["project.json"])
     contract = json.loads(inputs["contract.json"])
     standards = json.loads(inputs["standards.json"])
     base = preview["base"]
     rooms.stage = "checks"
+    automatic = checkpoint.get("source") == "automatic" and not repair
+    work_items = _work_items(preview) if automatic else []
     runner = prepare(tmp/"dependencies", original, plan)
 
     def check(phase, files):
@@ -214,15 +230,14 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
 
     existing = check("original", original)
     require(existing["status"] == "passed" and not existing["skipped"], "原测试未全部通过。")
-    if repair:
+    if repair or review_retry:
         steps.append("frozen-tests")
-        tests, inventory = repair.frozen_suite(original, plan, preview)
+        tests, inventory = (repair or review_retry).frozen_suite(original, plan, preview)
     else:
         rooms.stage = "tester"
         steps.append("tester")
-        title = next((s["text"] for d in json.loads(inputs["sources.json"]) for s in d["segments"]
-                      if s["id"] == "chat"), "")
-        tests, inventory = impact_suite.propose(runner, original, preview, contract, rooms, title=title)
+        tests, inventory = impact_suite.propose(runner, original, preview, contract, rooms,
+                                                requirements=json.loads(inputs["sources.json"]))
     rows = inventory["assertions"]
     enforce(standards["machine_rules"], tests)
     _expect(existing, _expected(rows, old=True))
@@ -240,8 +255,13 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
     core = preview["layers"][-1]["file"]
     steps.append("developer")
     rooms.stage = "developer"
-    source = repair.files if repair else original
+    source = (repair or review_retry).files if repair or review_retry else original
     guidance = ""
+    if automatic:
+        shared["work_items"] = work_items
+        guidance = " 按 work_items 的业务输入拆分规则。它们修改同一函数，合成一份交付，保留其他调用方行为。"
+    if review_retry:
+        guidance += " 上一版被独立评审退回。仅按 public_review_feedback 修改同一函数，禁止修改测试。"
     if repair:
         shared["repair_diagnosis"] = repair.diagnosis
         issue = ("业务逻辑错误。兼容性用例来自 JS 调用，输入可能超出 TypeScript 声明，保留原签名和原有兜底行为"
@@ -254,6 +274,8 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
                     role_contract=workflow.DEV_GUIDE +
                     "本单仅允许修改已确认的共享函数体，保持函数名、参数、签名、调用路径及其他行为。"
                     "沿用已有纯函数的 if、条件表达式和字面量返回。reason 解释调用方、影响依据和保留的行为。" + guidance)
+        if review_retry:
+            docs["public_review_feedback"] = review_retry.diagnosis["reason"]
         if failure:
             docs["prewrite_failure"] = failure
             docs["role_contract"] += (" 当前 sources 是写回前被拦截的首版。依据 prewrite_failure 修复遗漏的"
@@ -289,6 +311,7 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
         probe = preflight_probe.check(runner, original | tests, original | tests | production, gap["case"], out)
         guard = dict(gap=gap, probe=probe)
         if probe["status"] == "code":
+            require(not review_retry, "终审返工后兼容断言未通过，已达到自动返工上限。")
             rejected = out/"rejected"
             rejected.mkdir()
             _, frozen = workflow.delivery_patch(rooms, standards, original, production, tests, rejected)
@@ -319,6 +342,16 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
 
     summary = dict(preview_id=checkpoint["preview_id"], counts=inventory["counts"],
                    assertions=after["executed"], combinations=domain["executed"])
+    if automatic:
+        summary["work_items"] = work_items
+        summary["preserve_ids"] = preview["preserve_ids"]
+        summary["review_rework"] = bool(review_retry)
+        if review_retry:
+            from delivery import prior_review_digest
+            require(deliveries["tester"] == review_retry.evidence["deliveries"]["tester"],
+                    "终审返工不得改变冻结测试。")
+            summary["prior_evidence_id"] = sha(canonical(review_retry.evidence))
+            summary["prior_review_sha256"] = prior_review_digest(out, review_retry.diagnosis)
     evidence = dict(base_commit=base, change_id=sha(canonical([base,sha(patch),contract,standards])),
         patch_sha256=sha(patch), gate=True, deliveries=deliveries, implementation=developer["reason"],
         confirmed_plan=summary, original=existing, baseline=baseline, candidate=candidate,
@@ -340,6 +373,35 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
     verify_confirmed_evidence(out, evidence)
     result = workflow.review_generic(repo,base,plan,rooms,contract,out,shared,patch,production,tests,evidence,steps)
     verify_confirmed_evidence(out, evidence)
+    if (automatic and not review_retry and not (guard and "retry" in guard)
+            and result["status"] == "needs_changes" and result.get("evidence_passed")
+            and result.get("review_passed") is False):
+        # The original tests and rejection survive even if the retry fails. The
+        # reviewer of the next snapshot receives no previous verdict or reason.
+        feedback = _json(out/"review.json")
+        require(feedback["evidence_id"] == result["evidence_id"] and feedback["reason"].strip()
+                and feedback["change_id"] == result["change_id"] and feedback["reason"] == result["reason"],
+                "首审意见无法绑定到已测候选。")
+        with _pinned(config, preview, inputs):
+            pass
+        previous = out.parent/"review-01"
+        save(out/"decision.json", result)
+        require(not os.path.lexists(previous), "首轮评审已存在，拒绝重复返工。")
+        out.rename(previous)
+        out.mkdir()
+        for name, body in inputs.items():
+            (out/name).write_bytes(body)
+        steps.append("review_rework")
+        rooms.review_rework = True
+        if rooms.meter:
+            rooms.meter.next_round("review_rework")
+        retry = _Repair(original | tests | production, feedback, evidence)
+        retry_dir = tmp/"review-rework"
+        retry_dir.mkdir()
+        result = _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, steps,
+                          retry_dir, review_retry=retry)
+        result["prior_attempt"] = dict(status="needs_changes", evidence_id=feedback["evidence_id"])
+        return result
     if repair:
         import copy_typecheck
         require(sha(_data(out/"repair.patch")) == evidence["repair_patch_sha256"]
@@ -349,6 +411,24 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
             import copy_business
             copy_business.verify(repair.files | production, out/"business", evidence["business"])
     return result
+
+
+def run_automatic(job, request, running, meter, report):
+    """Continue a validated document plan without recording a user confirmation."""
+    from common import utc_now
+    require(request.get("automatic") is True and request.get("files") and running.get("_request_sha256"),
+            "缺少原始自动派单依据。")
+    lifecycle.check_request(running, request)
+    preview_id = report["preview_sha256"]
+    try:
+        verify_confirmation(job, request, report, preview_id)
+    except (ValueError, OSError) as exc:
+        return dict(status="blocked", failed_stage="automatic_plan",
+                    reason=str(exc) if isinstance(exc, WorkflowError) else "无法核实自动计划，已停止开发。")
+    running["_confirmed_preview"] = dict(preview_id=preview_id, checked_at=utc_now(),
+                                         source="automatic", report=report)
+    meter.next_round("automatic_development", outcome="impact_preview")
+    return run_confirmed(job, request, running, meter)
 
 
 def run_confirmed(job, request, running, meter):
@@ -377,7 +457,8 @@ def repair_confirmed(job, config, out, failed_files, diagnosis, meter):
 
 def _run(job, config, out, checkpoint, meter, repair=None):
     report = {k:checkpoint["report"][k] for k in ("workspace_id","workspace_type","base_commit","profile")}
-    steps = ["copy-repair"] if repair else ["impact-preview", "confirm-preview"]
+    acceptance = "automatic-plan" if checkpoint.get("source") == "automatic" else "confirm-preview"
+    steps = ["copy-repair"] if repair else ["impact-preview", acceptance]
     report.update(status="blocked", workflow="impact-preview", workflow_steps=steps,
                   preview_id=checkpoint["preview_id"])
     rooms = None

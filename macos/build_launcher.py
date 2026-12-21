@@ -42,6 +42,21 @@ examples/typescript-shipping/src/delivery/label.ts examples/typescript-shipping/
 examples/typescript-shipping/src/orders/list.ts examples/typescript-shipping/src/orders/detail.ts
 examples/typescript-shipping/spec/orders.spec.ts examples/typescript-shipping/spec/logistics.spec.ts
 examples/typescript-shipping/spec/delivery-validation.spec.ts
+examples/task-graph/gallery/package-lock.json
+examples/task-graph/gallery/tsconfig.json
+examples/task-graph/gallery/vitest.config.ts
+examples/task-graph/gallery-layers/package.json
+examples/task-graph/gallery-layers/tsconfig.copy.json
+examples/task-graph/gallery-layers/lib/page.ts
+examples/task-graph/gallery-layers/lib/refund.ts
+examples/task-graph/gallery-layers/lib/repository.ts
+examples/task-graph/gallery-layers/lib/service.ts
+examples/task-graph/gallery-layers/lib/view-model.ts
+examples/task-graph/gallery-layers/specs/page.spec.ts
+examples/task-graph/gallery-layers/specs/refund.spec.ts
+examples/task-graph/gallery-layers/specs/repository.spec.ts
+examples/task-graph/gallery-layers/specs/service.spec.ts
+examples/task-graph/gallery-layers/specs/view-model.spec.ts
 """.split()
 
 

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import build_release
+from skills.polyflow.scripts import polyflow as skill
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,6 +24,8 @@ class SkillInstallTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.installation = self.root / "installed"
+        self.empty = self.root / "empty"
+        self.empty.mkdir()
         self.project = self.root / "ordinary-project"
         self.project.mkdir()
         (self.project / "original").write_text("keep")
@@ -48,9 +51,10 @@ class SkillInstallTests(unittest.TestCase):
         self.env["POLYFLOW_RELEASE_DIR"] = str(release)
         return json.loads(manifest.read_text())["sha256"], archive
 
-    def call(self, *args, ok=True, env=None):
+    def call(self, *args, ok=True, env=None, cwd=None):
         process = subprocess.run([sys.executable, "-I", str(HELPER), *map(str, args)],
-                                 env=self.env if env is None else env, text=True, capture_output=True, timeout=15)
+                                 cwd=cwd or self.empty, env=self.env if env is None else env,
+                                 text=True, capture_output=True, timeout=15)
         self.assertEqual(process.returncode, 0 if ok else 1, process.stderr or process.stdout)
         return json.loads(process.stdout)
 
@@ -59,6 +63,156 @@ class SkillInstallTests(unittest.TestCase):
         env = {k:v for k,v in os.environ.items() if not k.startswith("GIT_")}
         subprocess.run(["git", "init", "--quiet", "--template=", target], env=env, check=True)
         return target
+
+    def test_first_enable_recognizes_the_current_project_and_keeps_each_chats_binding_on_upgrade(self):
+        digest, _ = self.publish("0.2.0")
+        git = self.git_copy("app")
+        (self.project / "package.json").write_text("{}")
+        selected = self.call("check", cwd=self.project)
+        self.assertEqual(selected["workspace"], str(self.project))
+        self.assertEqual(self.call("check", cwd=git)["workspace"], str(git))
+        self.assertFalse(self.call("status", cwd=self.project)["enabled"])
+        self.assertFalse(self.installation.exists())
+        opened = self.call("activate", "--sha256", digest, "--preview-only", cwd=self.project)
+        self.assertEqual(opened["workspace"], selected["workspace"])
+        self.assertFalse((self.installation / "sample").exists())
+        config = json.loads(next(self.installation.glob("projects/*/config.json")).read_text())
+        self.assertEqual(config["input_root"], str(self.project))
+        self.call("off", cwd=git)
+        self.assertEqual(self.call("check", cwd=git)["workspace"], str(self.project))
+        self.call("check", "--workspace", git, cwd=git, ok=False)
+        self.call("activate", "--sha256", digest, "--workspace", git, cwd=git, ok=False)
+        updated, _ = self.publish("0.2.1")
+        reopened = self.call("activate", "--sha256", updated, cwd=git)
+        self.assertEqual(reopened["workspace"], str(self.project))
+        self.assertTrue(reopened["preview_only"])
+        other = {**self.env, "CODEX_THREAD_ID": str(uuid4())}
+        chosen = self.call("check", "--workspace", git, cwd=self.project, env=other)
+        self.assertEqual(chosen["workspace"], str(git))
+        explicit = self.call("activate", "--sha256", updated, "--workspace", git, cwd=self.project, env=other)
+        self.assertEqual(explicit["workspace"], str(git))
+        self.assertFalse(explicit["preview_only"])
+        self.assertEqual(self.call("status")["workspace"], str(self.project))
+        self.assertEqual(sorted(p.name for p in self.project.iterdir()), ["original", "package.json"])
+
+    def test_discovery_stays_local_and_empty_chat_keeps_its_sample(self):
+        digest, _ = self.publish("0.2.0")
+        sample = str(self.installation / "sample/project")
+        project = self.git_copy("parent")
+        nested = project / "docs"
+        nested.mkdir()
+        (nested / "notes.md").write_text("requirements")
+        marker = self.project / "pyproject.toml"
+        marker.write_text("")
+        (nested / "pyproject.toml").symlink_to(marker)
+        (nested / ".git").symlink_to(project / ".git")
+        private = project / ".codex"
+        private.mkdir()
+        (private / "package.json").write_text("{}")
+        for cwd in (self.empty, nested, private, self.root):
+            self.assertEqual(self.call("check", cwd=cwd)["workspace"], sample)
+        plain = self.root / "plain"
+        (plain / "tests").mkdir(parents=True)
+        (plain / "tests/test_app.py").write_text("import unittest")
+        self.assertEqual(self.call("check", cwd=plain)["workspace"], str(plain))
+        activate = ("activate", "--sha256", digest)
+        self.assertEqual(self.call(*activate)["workspace"], sample)
+        self.assertEqual(self.call(*activate, cwd=project)["workspace"], sample)
+
+    def test_document_only_dispatch_and_explicit_auto_share_one_bound_request(self):
+        with (self.source / "server.py").open("a") as source:
+            source.write("\ndef _launch_worker(job, active, initial):\n    pass\n")
+        shutil.copyfile(ROOT / "examples/task-graph/gallery/package.json", self.project / "package.json")
+        document = self.project / "退款 需求.md"
+        document.write_text("只改线上渠道。")
+        digest, _ = self.publish("0.2.0")
+        self.call("activate", "--sha256", digest, cwd=self.project)
+        request = ("start", "--request-id", str(uuid4()), "--file", document)
+        first = self.call(*request)
+        self.assertEqual(self.call(*request, "--workflow", "auto")["run_id"], first["run_id"])
+        self.call(*request, "--workflow", "impact-preview", ok=False)
+        self.call(*request, "--file", "other.md", ok=False)
+        jobs = next(self.installation.glob("projects/*/jobs"))
+        self.assertEqual([job.name for job in jobs.iterdir()], [first["run_id"]])
+        saved = json.loads((jobs / first["run_id"] / "request.json").read_text())
+        self.assertEqual((saved["title"], saved["files"]), ("", [str(document)]))
+        self.assertTrue(saved["automatic"])
+        self.assertEqual(saved["workflow"], "impact-preview")
+        ordinary = self.call("start", "--request-id", str(uuid4()), "--title", "修改文案", "--file", document)
+        self.assertEqual(ordinary["workflow"], "feature")
+        self.assertNotIn("automatic", json.loads((jobs / ordinary["run_id"] / "request.json").read_text()))
+
+    def test_wait_returns_only_the_bound_status_and_never_starts_or_rebinds(self):
+        with (self.source / "server.py").open("a") as source:
+            source.write("""
+def _launch_worker(job, active, initial):
+    pending = dict(status='needs_clarification', question_id='q1', questions=['哪个渠道？'])
+    save_json(job/'status.json', dict(initial, state='finished', result=pending))
+""")
+        digest, _ = self.publish("0.2.0")
+        self.call("activate", "--sha256", digest, "--preview-only")
+        first = self.call("start", "--request-id", str(uuid4()), "--file", "01-配送提示.md")
+        run_id = first["run_id"]
+        wait = ("wait", "--run-id", run_id)
+        status = self.call("status")
+        self.assertIn("哪个渠道", status["reply"])
+        self.assertTrue(status["preview_only"])
+        self.assertEqual(self.call(*wait), status)
+        self.call("off")
+        self.assertEqual(self.call(*wait), self.call("status"))
+        self.call(*wait, "--run-id", run_id, ok=False)
+        self.call("wait", "--run-id", "bad", ok=False)
+        self.call("wait", "--run-id", str(uuid4()), ok=False)
+        self.call(*wait, ok=False, env={**self.env, "CODEX_THREAD_ID": str(uuid4())})
+        self.assertEqual(self.call("status")["run_id"], run_id)
+        jobs = self.installation / "sample/state/jobs"
+        self.assertEqual([job.name for job in jobs.iterdir()], [run_id])
+        request = json.loads((jobs / run_id / "request.json").read_text())
+        self.assertEqual((request["title"], request["files"], request["workflow"]),
+                         ("", ["01-配送提示.md"], "impact-preview"))
+        self.assertNotIn("automatic", request)
+
+    def test_wait_polls_until_timeout_completion_or_a_changed_binding(self):
+        identity = self.env["CODEX_THREAD_ID"]
+        run_id = str(uuid4())
+        running = {"run_id": run_id, "job_state": "running"}
+        finished = {**running, "job_state": "finished"}
+        with patch.object(skill, "bound_command") as status, patch.object(skill, "time") as clock:
+            clock.monotonic.side_effect = [10, 11, 45]
+            status.return_value = running
+            self.assertEqual(skill.wait_for_job(self.installation, identity, [run_id]), running)
+            clock.sleep.assert_called_once_with(2)
+            self.assertEqual([call.args[2].command for call in status.call_args_list], ["status", "status"])
+            clock.monotonic.side_effect = [10, 11, 13]
+            status.side_effect = [running, finished]
+            self.assertEqual(skill.wait_for_job(self.installation, identity, [run_id]), finished)
+            clock.monotonic.side_effect = [10, 11]
+            status.side_effect = [running, {**running, "run_id": str(uuid4())}]
+            with self.assertRaisesRegex(ValueError, "不一致"):
+                skill.wait_for_job(self.installation, identity, [run_id])
+
+    def test_release_contains_the_five_layer_gallery_with_locked_vitest_and_strict_copy_check(self):
+        import copy_typecheck
+        import typescript_vitest
+
+        digest, _ = self.publish("0.2.0")
+        activated = self.call("activate", "--sha256", digest)
+        graph = Path(activated["target"]) / "examples/task-graph"
+        # Combine the two directories exactly as in the ordinary chat guide.
+        layers = graph / "gallery-layers"
+        files = {p.relative_to(layers).as_posix(): p.read_bytes()
+                 for p in layers.rglob("*") if p.is_file()}
+        for name in ("package-lock.json", "tsconfig.json", "vitest.config.ts"):
+            files[name] = (graph / "gallery" / name).read_bytes()
+        package = json.loads(files["package.json"])
+        self.assertNotIn("polyflowCopyCase", package)
+        plan = typescript_vitest.inspect(set(files), lambda path: files[path].decode(), package)
+        self.assertEqual(plan["reason"], "")
+        self.assertEqual(plan["architecture"]["runner"]["script"], "check:tickets")
+        modules = {"page", "view-model", "service", "repository", "refund"}
+        self.assertEqual(set(plan["production_files"]), {f"lib/{m}.ts" for m in modules})
+        self.assertEqual(set(plan["test_files"]), {f"specs/{m}.spec.ts" for m in modules})
+        self.assertTrue(copy_typecheck.enabled({name: (body, False) for name, body in files.items()}))
 
     def test_register_existing_git_copy_on_activation_or_reactivation_without_retargeting(self):
         digest, _ = self.publish("0.2.0")
@@ -406,10 +560,12 @@ def retry_copy(run_id, approval_id, expected_attempt):
         self.call("activate", "--sha256", digest, "--preview-only")
         start = ("start", "--request-id", str(uuid4()), "--title", "退票规则")
         for args in ((*start, "--workflow", "feature"), (*start, "--workflow", "bugfix"),
+                     (*start, "--workflow", "auto"),
                      (*start, "--graph-concurrency", "1"), ("resume-graph", "--expected-attempt", "1"),
                      ("repair-android",)):
             self.assertIn("只读", self.call(*args, ok=False)["error"])
         self.call("activate", "--sha256", digest, "--no-preview-only")
+        self.call(*start, "--workflow", "auto", "--graph-concurrency", "1", ok=False)
         for args in (("--workflow", "feature"), ("--graph-concurrency", "1")):
             self.call(*start, "--workflow", "impact-preview", *args, ok=False)
         ref = self.installation / "chats" / (self.env["CODEX_THREAD_ID"] + ".json")

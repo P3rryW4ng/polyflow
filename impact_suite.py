@@ -25,7 +25,7 @@ GUIDE = """按已确认的 confirmed 清单逐条交付精确测试，程序负�
 如有疑问请在 questions 说明，否则填空数组。"""
 
 
-def _baseline(runner, original, preview, contract, title=""):
+def _baseline(runner, original, preview, contract, requirements=()):
     """Rebuild the authorized file/line and caller/input sets from the frozen sources."""
     require(preview["phase"] == "impact_preview" and preview["snapshot"] == snapshot_digest(original),
             "影响预览未确认范围或基线快照已变。")
@@ -46,10 +46,10 @@ def _baseline(runner, original, preview, contract, title=""):
                 plan[item["action"]].append((item["file"], item["line"]))
     checked = impact_preview.reconcile(steps, routes, chain, history, contract, scope, plan)
     if gap := preview.get("compatibility"):
-        compatibility.qualify(checked, history, contract, title,
+        compatibility.qualify(checked, history, contract, requirements,
                               {"compatibility":[gap["scope"]]}, {"compatibility":[gap["assessment"]]})
-    elif title and impact_preview.REGISTERED_CASE not in json.loads(original.get("package.json",(b"{}",))[0]):
-        compatibility.qualify(checked, history, contract, title, {"compatibility":[]}, {"compatibility":[]})
+    elif requirements and impact_preview.REGISTERED_CASE not in json.loads(original.get("package.json",(b"{}",))[0]):
+        compatibility.qualify(checked, history, contract, requirements, {"compatibility":[]}, {"compatibility":[]})
     require(canonical(checked) == canonical({k:preview[k] for k in checked}),
             "影响预览与基线断言、转发关系或合同不一致。")
     return routes, chain, history
@@ -189,10 +189,10 @@ def _verify(rows, history, updates, additions, preview):
     return dict(counts=preview["counts"], assertions=result)
 
 
-def propose(runner, original, preview, contract, rooms, *, title=""):
+def propose(runner, original, preview, contract, rooms, *, requirements=()):
     """Return changed test files only, plus a JSON inventory of the entire delivered suite."""
     try:
-        routes, chain, history = _baseline(runner, original, preview, contract, title)
+        routes, chain, history = _baseline(runner, original, preview, contract, requirements)
         updates, additions = _instructions(preview, history)
         _ask(rooms, contract, history, updates, additions)
         tests = _render(original, history, updates, additions)

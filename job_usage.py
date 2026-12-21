@@ -178,13 +178,13 @@ class JobMeter:
         self.raw["elapsed_ms"] = (monotonic_ns() - self.raw["started_ns"]) // 1_000_000
         self.raw["ended_at"] = utc_now()
 
-    def next_round(self, reason):
-        """Automatic rework within the same worker has no user wait."""
+    def next_round(self, reason, *, outcome='needs_changes'):
+        """Automatic transitions within the same worker have no user wait."""
         with self._lock:
             if any(call["status"] == "running" for call in self.raw["calls"]):
                 raise ValueError("岗位仍在执行，不能开始下一轮。")
             self.finish()
-            record = {"state": "finished", "_meter": self.raw, "result": {"status": "needs_changes"}}
+            record = {"state": "finished", "_meter": self.raw, "result": {"status": outcome}}
             updated = continue_meter(record, reason)
             updated["history"][-1]["user_wait_ms"] = 0
             self.raw.clear()

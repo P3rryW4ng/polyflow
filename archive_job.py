@@ -31,7 +31,7 @@ def _reject(message):
     raise WorkflowError(message)
 
 
-def request_fingerprint(title, files, config, subtasks=None, android_maintenance=None, workflow="feature"):
+def request_fingerprint(title, files, config, subtasks=None, android_maintenance=None, workflow="feature", automatic=False):
     fields = [title, files, project_binding(config)]
     if subtasks is not None:
         fields.append(subtasks)
@@ -39,6 +39,8 @@ def request_fingerprint(title, files, config, subtasks=None, android_maintenance
         fields.append({"android_maintenance":android_maintenance})
     if workflow != "feature":
         fields.append({"workflow": workflow})
+    if automatic:
+        fields.append({"automatic":True})
     return sha(canonical(fields))
 
 
@@ -149,10 +151,10 @@ def archive_index(job, config):
     return result
 
 
-def matches_request(job, title, files, config, subtasks=None, android_maintenance=None, workflow="feature"):
+def matches_request(job, title, files, config, subtasks=None, android_maintenance=None, workflow="feature", automatic=False):
     record = _record(job, config)
     return record is not None and record["request_sha256"] == request_fingerprint(
-        title, files, config, subtasks, android_maintenance, workflow)
+        title, files, config, subtasks, android_maintenance, workflow, automatic)
 
 
 def _git(folder, *args, **options):
@@ -638,7 +640,8 @@ def archive(job, config, release, confirmed=False):
         record = {"run_id": job.name, "phase": "archiving", "release_commit": commit,
                   "workspace_id": report["workspace_id"], "binding_sha256": sha(canonical(project_binding(config))),
                   "request_sha256": request_fingerprint(request["title"], request["files"], config, request.get("subtasks"),
-                                                       request.get("android_maintenance"), request.get("workflow","feature")),
+                                                       request.get("android_maintenance"), request.get("workflow","feature"),
+                                                       request.get("automatic",False)),
                   "file_count": len(files), "byte_count": sum(manifest[name][3] for name in files),
                   "pending": manifest, "pending_sha256": sha(canonical(manifest)), **resource_fields, **identity}
         if "subtasks" not in request and "android_maintenance" not in request:

@@ -113,14 +113,73 @@ def _verify_suite(folder, evidence, phases):
             raise ValueError("Vitest 原始回执与送审证据不一致。")
 
 
-def verify_confirmed_evidence(folder, evidence):
-    """These receipts describe distinct executions. Never substitute one for another."""
+def _verify_confirmed_suite(folder, evidence):
     _verify_suite(folder, evidence, ("original", "baseline", "candidate", "individual_before", "individual_after", "domain"))
     if "preflight" in evidence or "compatibility" in evidence.get("confirmed_plan", {}):
         import compatibility
         compatibility.verify(folder, evidence)
         if rejected := evidence["preflight"].get("rejected"):
             _verify_suite(folder/"rejected", rejected, ("candidate", "individual_after", "domain"))
+
+
+def _prior_review(folder):
+    """Only a first delivery can have one rejected sibling. Never take a path from evidence."""
+    from archive_job import _data
+    if folder.name != "artifacts" or folder.parent.name != "confirmed" or folder.resolve() != folder:
+        raise WorkflowError("首审记录不在原工单的交付目录。")
+    previous = folder.with_name("review-01")
+    files = {name: _data(previous/name) for name in
+             ("review.json", "review-context.json", "decision.json", "evidence.json")}
+    digest = sha(canonical({name: sha(body) for name, body in files.items()}))
+    return previous, files, digest
+
+
+def prior_review_digest(folder, feedback):
+    _, files, digest = _prior_review(folder)
+    if json.loads(files["review.json"]) != feedback:
+        raise WorkflowError("返工期间首审意见发生变化。")
+    return digest
+
+
+def verify_confirmed_evidence(folder, evidence):
+    """Check each tested version independently, including a rejected first review."""
+    from archive_job import _data, _json
+    _verify_confirmed_suite(folder, evidence)
+    plan = evidence.get("confirmed_plan", {})
+    if not plan.get("review_rework"):
+        return
+    from impact_preview import BOUND_INPUTS
+    from workflow import check_review
+    previous, files, digest = _prior_review(folder)
+    if digest != plan["prior_review_sha256"] or any(
+            _data(previous/name) != _data(folder/name) for name in BOUND_INPUTS):
+        raise WorkflowError("首审回执或返工依据已改变。")
+    first = json.loads(files["evidence.json"])
+    review = json.loads(files["review.json"])
+    decision = json.loads(files["decision.json"])
+    audit = json.loads(files["review-context.json"])
+    first_id = sha(canonical(first))
+    binding = audit["binding"]
+    if not (first_id == plan["prior_evidence_id"] == decision["evidence_id"] == binding["evidence_id"]
+            and first["change_id"] == decision["change_id"] == binding["change_id"] != evidence["change_id"]
+            and first["base_commit"] == binding["base_commit"] == evidence["base_commit"]
+            and first["candidate"]["snapshot_sha256"] == binding["snapshot_sha256"]
+            and binding["snapshot_sha256"] != evidence["candidate"]["snapshot_sha256"]
+            and sha(_data(previous/"change.patch")) == first["patch_sha256"]
+            and first["patch_sha256"] == decision["patch_sha256"] == binding["patch_sha256"]):
+        raise WorkflowError("首审回执与原受测候选不一致，或返工未改变候选。")
+    if not (audit["status"] == "completed" and audit["review_sha256"] == sha(canonical(review))
+            and decision["status"] == "needs_changes" and decision["reason"] == review["reason"]
+            and decision["evidence_passed"] is True and decision["review_passed"] is False
+            and not check_review(review, _json(folder/"contract.json"), first["change_id"], first_id)):
+        raise WorkflowError("无法核实首审的退回意见。")
+    prior = first["confirmed_plan"]
+    if not (prior["review_rework"] is False and "retry" not in first.get("preflight", {})
+            and all(prior[k] == plan[k] for k in ("preview_id", "counts", "work_items"))
+            and first["deliveries"]["tester"] == evidence["deliveries"]["tester"]
+            and first["tests"] == evidence["tests"]):
+        raise WorkflowError("返工的计划或冻结测试与首审不一致。")
+    _verify_confirmed_suite(previous, first)
 
 
 def delivery_summary(folder,report):

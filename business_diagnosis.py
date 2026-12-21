@@ -85,24 +85,33 @@ def confirmed(job, decision, observed):
     if not matches_preview(case, preview):
         return False
     # Quoting an unrelated acceptance or selecting one of several conflicting clauses is unsafe.
-    title = _json(job/"request.json")["title"]
-    return preservation_rule(title, contract, preview, case, decision["quote"], expected)
+    requirements = _json(job/"confirmed/artifacts/sources.json")
+    return preservation_rule(requirements, contract, preview, case, decision["quote"], expected)
 
 
-def preservation_rule(title, contract, preview, case, citation, expected):
+def null_sentences(requirements):
+    """Keep the original segment identity. A clause cannot span two attachments or lines."""
+    return [(segment, sentence.strip()) for doc in requirements for segment in doc["segments"]
+            for sentence in re.split(r"[。！？\n]", segment["text"]) if re.search(r"\bnull\b", sentence, re.ASCII)]
+
+
+def preservation_rule(requirements, contract, preview, case, citation, expected):
     """Use the same narrow preservation rule before and after copy."""
-    sentences = [s.strip() for s in re.split(r"[。！？\n]", title) if re.search(r"\bnull\b", s, re.ASCII)]
+    sentences = null_sentences(requirements)
+    if len(sentences) != 1:
+        return False
+    segment, sentence = sentences[0]
     quote = citation.strip().rstrip("。！？")
     # Only keep an explicit preservation instruction. A change, a negation or a second
     # proposed output needs clarification, even if a model picked the old value.
     quoted = re.findall(r'「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"', quote)
     names = preview["parameters"]
     named = [p for p in names if re.search(r"\b"+re.escape(p)+r"\b", quote, re.ASCII)]
-    return (sentences == [quote] and len(quoted) == 1 and quoted[0][1:-1] == expected
+    return (sentence == quote and len(quoted) == 1 and quoted[0][1:-1] == expected
             and (not named or named == [names[case["args"].index(None)]])
             and re.search(r"沿用|保留|仍显示|仍返回|保持|继续显示|继续返回", quote)
             and not re.search(r"改为|改成|变更|替换|禁止|不再|不得|不要|取消显示|不能", quote)
-            and any(e["ref"] == "chat" and quote in e["quote"]
+            and any(e["ref"] == segment["id"] and quote in e["quote"] and e["quote"] in segment["text"]
                     for row in contract["acceptance"] for e in row["evidence"]))
 
 

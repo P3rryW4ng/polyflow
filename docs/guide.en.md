@@ -2,16 +2,55 @@
 
 [Quick start](../README.en.md) · [中文](guide.md)
 
-## Local maintenance build only (unreleased)
+## Using v0.2.0
 
-For the published release, go to [the ordinary chat instructions](#enable-polyflow-in-an-ordinary-codex-chat). This section covers features on `main` that are absent from `v0.1.4`.
+Check [installation and upgrades](#enable-polyflow-in-an-ordinary-codex-chat) first. Automatic document dispatch, read-only previews, same-job confirmation and copy regression require both the v0.2.0 Skill and runtime. If GitHub Latest still points to v0.1.4, follow the [v0.1.4 guide](https://github.com/P3rryW4ng/polyflow/blob/v0.1.4/docs/guide.en.md).
 
 To test the source build, use the [Skill directory](../skills/polyflow/SKILL.md) and runtime from the same commit. Run `python3 build_release.py VERSION OUTPUT_DIRECTORY` at the repository root with a three-part numeric version and a new empty directory. In the environment of an isolated test chat, point `POLYFLOW_RELEASE_DIR` at that directory and `POLYFLOW_SKILL_HOME` at a separate installation directory. Check the package source and project path when enabling.
+
+## Automatic document mode
+
+**Use the matching v0.2.0 Skill and runtime.** For the example below, stop after copying the files into the temporary gallery directory. You can run it without Git or a write-back copy. Save the [original Chinese requirements](guide.md#文档自动模式) as `requirements.md` there. Inside a Git repository use a clean, tracked document or a file in the registered intake directory.
+
+1. Start an ordinary Codex chat at the project root and send `$polyflow on`. Check the selected path. An existing chat keeps its binding and read-only preference. New chats check Git and build markers in the working directory, falling back to the bundled sample when unrecognized.
+2. Send only the file reference to `requirements.md` in the same chat. Leave the message body empty. The host may request approval to install or launch the worker.
+3. The chat reports the job ID and follows it in the same turn. Answer a genuine business question to resume the same job. Inconclusive evidence, unsupported calls or an environment failure stop execution with a reason. If the turn is interrupted, use `$polyflow status`. There are no offline notifications.
+
+The two input changes share a function and ship in one isolated patch. Check the affected callers, test results, independent review and patch location. A proven compatibility regression or reviewer rejection permits at most one automatic repair. Applying, committing and publishing remain separate decisions. For read-only plans use `$polyflow on 只读预览`. To restore ordinary dispatch use `$polyflow on 恢复默认派单`.
+
+This example covers one TypeScript package, Vitest, a statically resolved chain and one shared function. Other projects use their existing adapters. Supply independent files inside the project or registered intake directory. Symbolic links and hard-linked files are rejected. Text-only jobs retain their existing behavior.
+
+### Sending multiple files
+
+Attach 1–12 files in one message. For example, save the first sentence of the [Chinese example](guide.md#文档自动模式) in `requirements.md`, the legacy channel rule in `backend.md` and the display constraints in `ui.md`. Send all three together. Later messages are not appended automatically. You can include an XLSX analytics plan. Check that the acceptance criteria cover each important event and field, even if the coordinator cites lines, PDF pages or spreadsheet cells from each file.
+
+- Supply UTF-8 Markdown or TXT, searchable PDF (requires Poppler), or XLSX. Each file may be up to 8 MiB. Extracted sources including citation metadata have a combined limit of 190,000 bytes. Formulas are not recalculated.
+- Put the relevant API fields, examples and constraints from JSON or YAML in Markdown. Figma URLs remain plain text. Document key UI states, copy and interactions in a supported file. Images, design nodes and pixel comparisons are outside automatic verification.
+- Automatic analysis combines the sources. This example needs one unambiguous legacy `null` rule. Multiple independent `null` examples can stop analysis. Check the reason on the job.
+
+## Gallery refund example
+
+On macOS with Node.js and npm, run the following commands at the root of the extracted v0.2.0 ZIP or matching source. They combine the five layers with the shared lockfile and configuration, then create a disposable baseline and independent copy. All Git history stays in a new temporary directory. Allow access to the public npm registry and local use of `sandbox-exec`.
+
+```sh
+demo="$(mktemp -d)"
+mkdir "$demo/gallery"
+cp -R examples/task-graph/gallery-layers/lib examples/task-graph/gallery-layers/specs "$demo/gallery/"
+cp examples/task-graph/gallery-layers/package.json examples/task-graph/gallery-layers/tsconfig.copy.json "$demo/gallery/"
+cp examples/task-graph/gallery/package-lock.json examples/task-graph/gallery/tsconfig.json examples/task-graph/gallery/vitest.config.ts "$demo/gallery/"
+git -C "$demo/gallery" init -q --template=
+git -C "$demo/gallery" add -f -- .
+git -C "$demo/gallery" -c user.name=Demo -c user.email=demo@example.invalid -c core.hooksPath=/dev/null commit -qm baseline --no-gpg-sign
+git clone -q --template= --no-local --no-hardlinks "$demo/gallery" "$demo/copy"
+printf '%s\n' "$demo/gallery" "$demo/copy"
+```
+
+Use the two printed paths in order in the activation message below. Omit the copy if you only need a preview. Use a chat that has no other project binding.
 
 **Preview impact before development.** In an ordinary Codex chat, enable preview mode for the project once. Send the business request and check status.
 
 ```text
-$polyflow on in preview-only mode for /absolute/path/to/project
+$polyflow on in preview-only mode for /first/path with write-back copy /second/path
 If an event is cancelled, expired unused tickets should display “Online review” for online purchases and “Desk review” for counter purchases. Keep all other behavior and page prefixes unchanged.
 $polyflow status
 ```
@@ -71,7 +110,7 @@ The first message asks to rerun the full suite. The Skill reuses the displayed j
 
 **When a code change caused the failure**
 
-The local maintenance build supports an opt-in strict compiler check for the [gallery example](../examples/task-graph/gallery-layers/README.md#写回后自动返工). On the first write to the copy, Vitest must pass and the compiler must report one error in the changed source file. Polyflow reproduces it and changes only that file back in an isolated control. If the control passes and the tester confirms the cause, the developer gets one repair attempt on the same job. Polyflow freezes the tests and requires a full rerun, strict compilation and a new independent review. Inconclusive evidence leaves the failed copy intact.
+Polyflow v0.2.0 supports an opt-in strict compiler check for the [gallery example](../examples/task-graph/gallery-layers/README.md#写回后自动返工). On the first write to the copy, Vitest must pass and the compiler must report one error in the changed source file. Polyflow reproduces it and changes only that file back in an isolated control. If the control passes and the tester confirms the cause, the developer gets one repair attempt on the same job. Polyflow freezes the tests and requires a full rerun, strict compilation and a new independent review. Inconclusive evidence leaves the failed copy intact.
 
 Check `$polyflow status` for the diagnosis. After V2 passes review, send “查看实际改动和测试结果” to see the delta from V1. Send “确认将这份改动写回示例副本” only after checking it. Polyflow verifies the copy again, applies the delta and reruns the checks. Changes to the copy or a stale approval block the write. “继续副本回归” remains a test-only retry.
 
@@ -85,7 +124,7 @@ After an ordinary TypeScript + Vitest job passes review, use `$polyflow status` 
 
 For repeated review rounds on an ordinary single-module Android job, read `status.next_review_attempt` and have the Skill use `repair-android --expected-attempt N`. Reuse N for retries of that request. Use the newly reported number to resume after another rejection or interruption. Usage separates execution (`active_ms`), user wait (`user_wait_ms`) and wall time (`wall_ms`). Missing durations or token totals stay unknown. Known amounts are reported separately.
 
-With the local candidate, ask the Skill to list `roles`. Run `set-role-strategy developer impact-v1` to focus on callers and maintenance trade-offs, or `set-role-strategy developer default-v1` to restore the default. The change applies to new jobs for the registered project across chats. Restore pinned instructions before resuming if their contents changed. Confirm a repaired snapshot with the preview's `candidate_id` and `evidence_id`.
+With v0.2.0, ask the Skill to list `roles`. Run `set-role-strategy developer impact-v1` to focus on callers and maintenance trade-offs, or `set-role-strategy developer default-v1` to restore the default. The change applies to new jobs for the registered project across chats. Restore pinned instructions before resuming if their contents changed. Confirm a repaired snapshot with the preview's `candidate_id` and `evidence_id`.
 
 Use `set-role-strategy tester generalize-v1` to have the tester derive a shared rule from a specific defect and choose related callers and inputs. Restore the default with `set-role-strategy tester default-v1`. This affects future jobs for this project. The tester uses only the supplied public evidence and its own instructions. Mutation scoring remains a separate experiment. [Blind trial and costs](../examples/task-graph/transfer-results.md)
 
@@ -99,7 +138,7 @@ In the [historical test update trial](../examples/task-graph/schedule-conflict/h
 
 The [multiple-assertion trial](../examples/task-graph/schedule-conflict/multiple-assertions.md) preserves the original method and replays each independent check separately. This exposes failures hidden by the first exception. Compare the tester’s decisions with each independent review and the measured results on faulty outputs.
 
-The [offline podcast trial](../examples/task-graph/podcast/README.md) uses TypeScript and Vitest. Compare the tester’s line-by-line decisions with both independent reviews. Then check which faults the historical suite catches on its own. This local experiment uses a synthetic project and a predefined table of expected behavior. Regular jobs do not automatically rewrite historical tests.
+The [offline podcast trial](../examples/task-graph/podcast/README.md) uses TypeScript and Vitest. Compare the tester’s line-by-line decisions with both independent reviews. Then check which faults the historical suite catches on its own. This local experiment uses a synthetic project and a predefined table of expected behavior. Text-only feature jobs retain historical tests. The local automatic document route can update verified assertions within its approved scope.
 
 The [gallery ticket experiment](../examples/task-graph/gallery/README.md) derives inputs from TypeScript parameter types. The tester proposes rules and the coordinator checks each input independently. Compare both reviews against the actual Vitest results. A missing decision pauses the experiment before development. [Resume the original trial](../examples/task-graph/gallery/resume.md#复现) with its question ID and one answer. Only unresolved inputs get new expectations. Vitest rechecks every input. This source-only trial keeps evidence outside the repository and does not apply changes.
 
@@ -121,11 +160,15 @@ The optional [blind comparison](../examples/task-graph/README.md#自动生成错
 
 ## Enable Polyflow in an ordinary Codex chat
 
-Install the complete [v0.1.4 Skill directory](https://github.com/P3rryW4ng/polyflow/tree/v0.1.4/skills/polyflow). Send `$polyflow on` in an ordinary Codex chat. On first use, the Skill shows the release source, version, install path and project. After you approve Codex's command prompt, the Skill checks the version, host chat ID and project returned by the installed runtime. The default project is an independent copy of the bundled sample. To use a project you have permission to access, tell the Skill its absolute path before enabling.
+Select the matching tag in [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases) and install its entire [skills/polyflow](../skills/polyflow) directory. Send `$polyflow on` in an ordinary Codex chat. On first use, the Skill shows the release source, version, install path and project. After you approve Codex's command prompt, the Skill checks the version, host chat ID and project returned by the installed runtime. Version 0.1.4 defaults to a private copy of the bundled sample. Version 0.2.0 checks the current project first for new chats and preserves existing bindings. To select a different authorized project, give its absolute path before enabling.
 
 Send the development request in the same chat. Polyflow returns the job ID. Use `$polyflow status` to see its delivery summary and active roles. Running `$polyflow on` again checks the release manifest. The installed runtime is reused if the version matches. An approved update is activated after validation, and a failed update leaves the previous version available.
 
 The default release source is [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases) and the default installation root is `~/.local/share/polyflow`. Public installs use the manifest and ZIP from the same release. A local package test verifies only that build.
+
+### Upgrade from v0.1.4 to v0.2.0
+
+Back up the old Skill outside the skills directory and replace the entire directory from the v0.2.0 source, including `SKILL.md` and `scripts/polyflow.py`. Ordinary chats check Latest by default. Before publication, test only against the matching local package in an isolated install. In the original chat, send `$polyflow on`. Check the source, target version and location before approving. Run `$polyflow status` to compare the job ID and delivery state. Enabling again reuses the runtime. Upgrading leaves blocked jobs and pending write-back decisions in place. Use a new chat for another project.
 
 ### Upgrade from v0.1.3
 

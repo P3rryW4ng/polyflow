@@ -6,11 +6,15 @@ Describe a feature in one Codex chat. Polyflow is a local Python scheduler that 
 
 ## Install and run
 
-Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete [v0.1.4 Skill directory](https://github.com/P3rryW4ng/polyflow/tree/v0.1.4/skills/polyflow). Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. To use a specific project, give its absolute path before enabling. Send a request in the same chat and use `$polyflow status` to see the job, tests, review, and write-back status. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
+Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete [Skill directory](skills/polyflow) from the tag matching the [release](https://github.com/P3rryW4ng/polyflow/releases). Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. When upgrading from v0.1.4, replace the entire Skill first and use the same command to update the runtime. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
+
+**Automatic mode in v0.2.0** Open a new chat at the gallery project root and send `$polyflow on`. Check the detected project, then attach one or more documents in a single message. Polyflow reports the job ID, tests and review in that chat. It asks for clarification if a business decision is missing. [Automatic mode and limits](docs/guide.en.md#automatic-document-mode)
 
 To try a shipping message change, copy the bundled TypeScript example and run a job with Node.js and npm. [TypeScript example and receipts](docs/guide.en.md#try-the-typescript-shipping-example)
 
-The commands below create a project console from `main`. This branch includes unreleased impact previews and compatibility checks before write-back. Ordinary chats install the published runtime by default. Cloning the source leaves that runtime unchanged. [Feature matrix](docs/roadmap.md) · [Reproduce the checks](docs/refactoring-v0.2.md#从干净检出复测)
+For an impact preview first, use `$polyflow on 只读预览`. The [gallery refund example](docs/guide.en.md#gallery-refund-example) shows how to confirm development, inspect the patch and approve applying it to a separate copy. Use `$polyflow status` to check progress at any time.
+
+The commands below create a project console from `main`. Cloning the source leaves the ordinary chat runtime unchanged. [Feature matrix](docs/roadmap.md) · [Reproduce the checks](docs/refactoring-v0.2.md#从干净检出复测)
 
 ```sh
 git clone https://github.com/P3rryW4ng/polyflow.git

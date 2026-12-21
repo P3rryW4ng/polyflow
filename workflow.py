@@ -430,6 +430,8 @@ def run_ordinary_job(job, request, running, *, meter=None):
                 {"name":f"用户答复 {len(history)}","sha256":sha(text.encode()),"warnings":[],
                  "segments":[{"id":answer["source_ref"],"text":text}]}]
         options = {"source_docs":docs,"clarification_history":history,"expected_base":checkpoint["base_commit"]}
+    if request.get("automatic") is True:
+        options["automatic"] = True
     report = run_job(request["config"],request["title"],request["files"],out,meter=meter,workflow=request.get("workflow","feature"),**options)
     if report["status"] == "needs_clarification":
         decisions = report.get("clarifications", [])
@@ -444,7 +446,7 @@ def run_ordinary_job(job, request, running, *, meter=None):
 
 
 def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None,
-            clarification_history=None,expected_base=None,workflow="feature"):
+            clarification_history=None,expected_base=None,workflow="feature",automatic=False):
     preview = workflow == "impact-preview"
     execution = None if preview else Execution(workflow)
     out=Path(out).resolve()
@@ -463,6 +465,8 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
                 raise WorkflowError("等待澄清期间业务基线已改变。")
             before_review=partial(checkpoint_review,repo,base,checkpoint,report) if checkpoint is not None else None
             plan=inspect_project(repo,base)
+            if automatic and not preview and plan["profile"] in ("typescript", VITEST):
+                raise WorkflowError("当前 TypeScript 基线需要先预览影响，不能按普通自动单继续开发。请核对项目后重新派单。")
             extension=None
             if not preview and config.get("adapters"):
                 from extensions import route
@@ -502,7 +506,7 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
                 from impact_preview import analyze
                 stage="impact"
                 original = blobs(repo,base,plan["snapshot_files"])
-                result = analyze(plan,original,rooms,contract,out,base)
+                result = analyze(plan,original,rooms,contract,out,base,automatic=automatic)
                 if base_of(repo) != base:
                     raise WorkflowError("预览期间基线发生变化，请重新预览。")
                 report.update(result)

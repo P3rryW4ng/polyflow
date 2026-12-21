@@ -122,7 +122,31 @@ def reconcile(steps, routes, chain, history, contract, scope, proposal):
                 parameters=[_line(p["name"],64) for p in steps[chain[-1]]["parameters"]])
 
 
-def _inspect(runner, original, rooms, contract, title=None):
+AUTO_GUIDE = """
+本轮有完整的静态转发链 caller_chain 和各入口可达的核心输入编号，按真实映射决定影响范围。
+变更只在对应条件的核心输出中表达。上游不能到达的输入无需新增入口；原有前缀、分隔符和其他输入保持原状，
+程序会将所有可达输入的完整输出逐层与原实现对照。这类保留要求无需改变转发关系。
+preserve_ids 仅列完全由上述对照覆盖、没有要求改变行为的验收编号，不含 changes/outputs 对应项，
+也不含由 compatibility 单独验证的兼容要求。不要漏掉合同中的变化或将它们当作保留项。
+旧调用的原声明类型与运行时值可能不同。以需求原话为准，不把 verification_hint 的举例当成附加需求。
+如确有无法核实的条件，在 questions 中说明具体未决点，不要猜测。
+"""
+
+
+def _coverage(contract, preview, scope, plan):
+    """Every acceptance needs an agreed change, a legacy case or the exhaustive preservation check."""
+    explicit = {row["acceptance"] for row in preview["changes"]}
+    if gap := preview.get("compatibility"):
+        require(gap["scope"]["acceptance"] == gap["assessment"]["acceptance"], "两岗的兼容验收编号不一致。")
+        explicit.add(gap["assessment"]["acceptance"])
+    required = {row["id"] for row in contract["acceptance"]}
+    expected = sorted(required - explicit)
+    require(explicit <= required and expected == sorted(scope["preserve_ids"]) == sorted(plan["preserve_ids"]),
+            "验收项与变更、兼容保护或逐层保留对照无法一一核实，已停止。")
+    preview["preserve_ids"] = expected
+
+
+def _inspect(runner, original, rooms, contract, requirements=None, *, automatic=False):
     paths = runner.plan["production_files"]
     for path in [*paths, *runner.plan["test_files"]]:
         _line(safe_path(path))
@@ -143,29 +167,43 @@ def _inspect(runner, original, rooms, contract, title=None):
                   history=history, reachable={routes[p]["name"]:list(routes[p]["calls"]) for p in chain})
     coordinator = dict(shared, role_contract=SCOPE_GUIDE, core=text_files(original, [core]))
     scope_schema, plan_schema = SCOPE, PLAN
-    discover = title is not None and REGISTERED_CASE not in json.loads(original["package.json"][0])
+    discover = requirements is not None and REGISTERED_CASE not in json.loads(original["package.json"][0])
     if discover:
         scope_schema, plan_schema = compatibility.schema(SCOPE), compatibility.schema(PLAN, tester=True)
         coordinator["role_contract"] += compatibility.GUIDE
         tester["role_contract"] += compatibility.TEST_GUIDE
-        coordinator["request_text"] = tester["request_text"] = title
+        coordinator["request_segments"] = tester["request_segments"] = [
+            s for document in requirements for s in document["segments"]]
+    if automatic:
+        scope_schema = obj(dict(scope_schema["properties"], preserve_ids=array(STR)))
+        plan_schema = obj(dict(plan_schema["properties"], preserve_ids=array(STR)))
+        for docs in (coordinator, tester):
+            docs["role_contract"] += AUTO_GUIDE
+            docs["caller_chain"] = [dict(function=routes[p]["name"], transfer=_transfer(steps[p]),
+                                         reachable=list(routes[p]["calls"])) for p in chain]
     require(max(len(canonical(d)) for d in (coordinator, tester)) <= 220000, "预览材料过多，请缩小影响范围。")
     scope = rooms.call("coordinator", coordinator, scope_schema)
     # The tester never sees the coordinator's proposed input set.
     plan = rooms.call("tester", tester, plan_schema)
+    if automatic and (scope["questions"] or plan["questions"]):
+        problems = [f"{role}：" + _line(" ".join(question.split()), 400)
+                    for role, data in (("协调者",scope),("测试者",plan)) for question in data["questions"][:1]]
+        rooms.check(problems)
+        raise WorkflowError("影响分析未通过。" + " ".join(problems)[:405])
     preview = reconcile(steps, routes, chain, history, contract, scope, plan)
     if discover:
-        compatibility.qualify(preview, history, contract, title, scope, plan)
+        compatibility.qualify(preview, history, contract, requirements, scope, plan)
+    if automatic:
+        _coverage(contract, preview, scope, plan)
     return preview
 
 
-def analyze(plan, original, rooms, contract, out, base):
+def analyze(plan, original, rooms, contract, out, base, *, automatic=False):
     with tempfile.TemporaryDirectory(prefix="polyflow-impact-") as tmp:
         runner = prepare(Path(tmp).resolve()/"dependencies", original, plan)
         try:
             sources = json.loads((out/"sources.json").read_bytes())
-            title = next((s["text"] for d in sources for s in d["segments"] if s["id"] == "chat"), "")
-            preview = _inspect(runner, original, rooms, contract, title)
+            preview = _inspect(runner, original, rooms, contract, sources, automatic=automatic)
             phase = "impact_preview"
         except WorkflowError as exc:
             phase = "impact_unresolved"
@@ -250,6 +288,7 @@ def handoff(folder, response):
     report = response.get("result", {})
     phase = report.get("status", response["state"])
     extra = {}
+    automatic = response.get("automatic") is True
     if response["state"] == "finished" and phase in ("impact_preview", "impact_unresolved"):
         try:
             data = _verified(folder, report)
@@ -258,7 +297,7 @@ def handoff(folder, response):
             if phase == "impact_preview" and set(data["inputs"]) == set(BOUND_INPUTS):
                 if reason := execution_limit(data):
                     lines.append(reason)
-                else:
+                elif not automatic:
                     extra.update(can_confirm_preview=True, preview_id=report["preview_sha256"])
         except (OSError, ValueError, TypeError, KeyError, IndexError):
             phase = "impact_unresolved"
@@ -266,10 +305,11 @@ def handoff(folder, response):
     elif phase == "needs_clarification":
         lines = ["影响预览等待需求澄清"]
     elif response["state"] == "running":
-        lines = ["正在进行只读影响预览"]
+        lines = ["自动模式 · 正在分析需求与测试影响" if automatic else "正在进行只读影响预览"]
     else:
         phase = "blocked"
-        lines = ["影响预览受阻", " ".join(str(report.get("reason") or "请核对本次预览的执行环境。").split())[:250]]
+        lines = ["自动分析受阻" if automatic else "影响预览受阻",
+                 " ".join(str(report.get("reason") or response.get("error") or "请核对本次预览的执行环境。").split())[:250]]
     lines.append("未修改源码或历史测试，未生成交付补丁。")
     return dict(phase=phase, reply="\n".join(lines), original_writeback="not_applied",
                 candidate_commit=None, review_commit=None, code_location=None, writeback_target=None, **extra)

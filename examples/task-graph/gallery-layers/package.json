@@ -1,0 +1,15 @@
+{
+  "name": "gallery-ticket",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check:tickets": "vitest run --config vitest.config.ts",
+    "check:copy-types": "tsc --noEmit --project tsconfig.copy.json"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "6.4.1",
+    "vitest": "3.2.6"
+  }
+}

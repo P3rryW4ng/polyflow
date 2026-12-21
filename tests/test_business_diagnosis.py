@@ -54,7 +54,9 @@ class BusinessDiagnosisTests(unittest.TestCase):
             save(job/"artifacts/impact-preview.json", dict(parameters=["channel","flag"],
                 changes=[dict(core_args=[value, True]) for value in ("left","right")],
                 layers=[dict(file="src/item.ts", function="show")]))
-            save(job/"request.json", dict(title=source))
+            def freeze(text):
+                save(job/"confirmed/artifacts/sources.json", [dict(segments=[dict(id="chat", text=text)])])
+            freeze(source)
             decision = dict(classification="code", reason="missing fallback", code="business",
                             file="src/item.ts", expected="legacy", quote=source)
             self.assertTrue(diagnosis.confirmed(job, decision, observations()))
@@ -63,14 +65,30 @@ class BusinessDiagnosisTests(unittest.TestCase):
                 self.assertFalse(diagnosis.confirmed(job, dict(decision,**changes), observations()))
             self.assertFalse(diagnosis.confirmed(job, decision, observations(neutral="legacy")))
             for title in ("其他规则不变", source+"旧渠道 null 显示「new」。"):
-                save(job/"request.json",dict(title=title))
+                freeze(title)
                 self.assertFalse(diagnosis.confirmed(job, decision, observations()))
             for text in ("渠道为 null 时由「legacy」改为「new」。", "渠道为 null 时不再沿用「legacy」。",
                          "flag 为 null 时仍显示「legacy」。", "渠道为 null 仍显示「legacy」或「new」。"):
-                save(job/"request.json",dict(title=text))
+                freeze(text)
                 save(job/"confirmed/artifacts/contract.json", dict(acceptance=[
                     dict(evidence=[dict(ref="chat", quote=text)])]))
                 self.assertFalse(diagnosis.confirmed(job, dict(decision,quote=text), observations()))
+
+    def test_copy_diagnosis_uses_the_same_frozen_attachment_segment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp).resolve()
+            folder = job/"confirmed/artifacts"
+            rule = "渠道为 null 时仍显示「legacy」。"
+            ref = "0123456789ab#L3"
+            save(job/"artifacts/impact-preview.json", dict(parameters=["channel","flag"],
+                changes=[dict(core_args=[value, True]) for value in ("left","right")],
+                layers=[dict(file="src/item.ts", function="show")]))
+            save(folder/"contract.json", dict(acceptance=[dict(evidence=[dict(ref=ref, quote=rule)])]))
+            decision = dict(classification="code", reason="missing fallback", code="business",
+                            file="src/item.ts", expected="legacy", quote=rule)
+            for actual in (ref, "chat", "0123456789ab#L2"):
+                save(folder/"sources.json", [dict(segments=[dict(id=actual, text="其他条件不变。\n" + rule)])])
+                self.assertEqual(diagnosis.confirmed(job, decision, observations()), actual == ref)
 
     def test_case_must_be_callable_and_only_omit_the_shared_discriminant(self):
         case = observations()["original_error"]["case"]

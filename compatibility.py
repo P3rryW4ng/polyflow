@@ -1,6 +1,5 @@
 """Confirm one missing legacy call without treating a type declaration as a runtime guarantee."""
 import json
-import re
 
 import business_diagnosis
 from common import STR, WorkflowError, array, canonical, obj, sha
@@ -19,7 +18,7 @@ GUIDE = """
 另外独立核对需求中明示要保留、却不在 inputs 声明域中的旧调用。只将有原文依据的这种例外
 列在 compatibility，不能塞入常规变更、outputs 或 add；没有则填空数组。不要猜测输入或引用。
 function 写共享业务函数，arguments_json 用严格 JSON 数组字符串表达完整实参，保留类型与位置。
-expected 是应保留的完整文案。quote 逐字引用支持该行为的完整原句，acceptance 填对应验收编号。
+expected 是应保留的完整文案。quote 逐字引用 request_segments 中支持该行为的完整原句，acceptance 填对应验收编号。
 reason 简要说明源码、已声明输入与此例外的关系。旧调用在声明域外本身不构成疑问。
 """
 TEST_GUIDE = GUIDE + """对每条例外独立比对 history 的完整实参与受测入口，有精确保护填 keep，
@@ -38,11 +37,11 @@ def _case(core, row):
     return dict(file=core["file"], function=core["function"], args=args, expected=row["expected"])
 
 
-def qualify(preview, history, contract, title, scope, proposal):
+def qualify(preview, history, contract, requirements, scope, proposal):
     """Both roles must infer the same rule. Neither sees the other's proposed answer."""
     left, right = scope["compatibility"], proposal["compatibility"]
     if not left and not right:
-        require(not re.search(r"\bnull\b", title, re.ASCII),
+        require(not business_diagnosis.null_sentences(requirements),
                 "原文涉及声明域外输入，尚未得到可核实的兼容判断。")
         return
     require(len(left) == len(right) == 1, "声明域外的兼容规则缺失、不唯一或岗位判断不一致。")
@@ -58,7 +57,7 @@ def qualify(preview, history, contract, title, scope, proposal):
         source = dict(acceptance=[c for c in contract["acceptance"] if c["id"] == row["acceptance"]])
         require(all(t.strip() and t.isprintable() and len(t) <= 480
                     for t in (row["expected"], row["reason"], row["quote"]))
-                and business_diagnosis.preservation_rule(title, source, preview, case, row["quote"], row["expected"]),
+                and business_diagnosis.preservation_rule(requirements, source, preview, case, row["quote"], row["expected"]),
                 "兼容保留规则缺少唯一原文、验收依据或明确预期。")
     tag = legacy_tag(case["args"])
     hits = [r for r in history.values() if r["entry"] == core["file"] and r["input"] == tag]

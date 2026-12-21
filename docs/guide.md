@@ -2,16 +2,57 @@
 
 [返回快速入门](../README.md) · [English](guide.en.md)
 
-## 本地维护版专用功能（尚未发布）
+## v0.2.0 使用范围
 
-日常安装请直接看[正式版使用步骤](#从普通-codex-聊天开启)。本节功能来自 `main`，尚未包含在 `v0.1.4` 中。
+先核对[正式安装与升级步骤](#从普通-codex-聊天开启)。以下文档自动模式、只读预览、原单确认和副本回归需要 v0.2.0 的完整 Skill 和运行时。若 GitHub Latest 仍为 v0.1.4，请使用该版本的[指南](https://github.com/P3rryW4ng/polyflow/blob/v0.1.4/docs/guide.md)。
 
 验证源码时，取同一提交的 [Skill 目录](../skills/polyflow/SKILL.md)和运行时。在仓库根目录运行 `python3 build_release.py 版本 输出目录`，版本用三段数字，输出到新的空目录。在独立测试聊天的执行环境中设置 `POLYFLOW_RELEASE_DIR` 指向该目录，`POLYFLOW_SKILL_HOME` 指向独立的安装目录。开启时核对包来源和项目路径。
+
+## 文档自动模式
+
+**使用 v0.2.0 配套的 Skill 和运行时。** 在下方展馆示例的准备命令中，复制完文件后即可使用普通目录，无需初始化 Git 或准备写回副本。将以下原文存为该目录里的 `requirements.md`。有 Git 的项目请使用已纳入干净基线的文档，或把文件放在登记的需求目录中。
+
+> 展馆退票，活动取消时，已过期且未核销的票，线上购买的显示「线上复核」，窗口购买的显示「窗口复核」。其他情况和页面原有的前缀、分隔符都保持不变。历史订单渠道为 null 时沿用原有规则，活动取消且过期未核销仍显示「申请复核」。
+
+1. 在项目根目录新开普通 Codex 聊天，发送 `$polyflow on`。核对回复中的项目目录。已有聊天沿用原绑定和只读偏好。新聊天在当前目录找 Git 或根构建文件，无匹配时仍绑定内置示例。
+2. 在原聊天仅附上 `requirements.md`，正文留空。不要附加命令或确认语。宿主仍可能请求授权安装或启动工单。
+3. 聊天会先显示工单号，再在同一轮报告结果。业务条件不明确时，直接回答问题，原单续办。证据不一致、环境异常或无法定位调用时，查看停止原因。原聊天被中断后可用 `$polyflow status` 查进度，没有离线推送。
+
+本例按两个可核对的业务输入拆分，因共用同一函数，合并为一个隔离补丁。查看调用方、测试、终审和补丁位置后再验收。兼容回归被确认为代码问题，或首审退回时，最多自动返工一次。自动模式不授权写回、提交或发布。想先只看影响时，用 `$polyflow on 只读预览`。原聊天改回开发用 `$polyflow on 恢复默认派单`。
+
+上述验证限单包 TypeScript + Vitest 的可解析静态链和单个共享函数。其他项目按现有适配器处理。文档须是聊天引用的项目或登记资料目录内独立文件，不能是符号链接或多重硬链接。仅发送文字时仍沿用原文字工单流程。
+
+### 多份资料怎样发
+
+同一条消息可附 1–12 份文件。例如把上面第一句放入 `requirements.md`，历史渠道约定放入 `backend.md`，页面格式放入 `ui.md`，三份一起发。后续消息不会自动并入已派的工单。埋点表也可以作为 XLSX 附上。协调者能引用行号、PDF 页码和表格单元格，仍需核实每个关键事件和字段都有验收依据。
+
+- 支持 UTF-8 Markdown、TXT、有文字层的 PDF（需 Poppler）和 XLSX。每份最多 8 MiB，提取文字、引文定位等来源数据合计最多 190,000 字节。表格公式不会重新计算。
+- 接口 JSON 或 YAML 可将相关字段、示例和约束整理到 Markdown。Figma 地址仅作文字记录。请把关键 UI 状态、文案和交互规则写入支持的文档。图片、设计节点与像素效果不在自动验收范围内。
+- 自动分析会合并多份来源。当前示例需要一条可唯一核对的历史 `null` 规则。多处独立的 `null` 示例可能令分析停止。遇到这种情况请检查工单原因。
+
+## 展馆退票示例
+
+用 macOS、Node.js 和 npm，在解压的 v0.2.0 ZIP 或同版本源码根目录执行以下命令。将五层示例和共用的锁文件、配置放在一起，建立临时基线和独立副本。命令只在新建的临时目录生成 Git 历史。首次解析和回归需要能访问 npm 官方源，并允许启动 `sandbox-exec`。
+
+```sh
+demo="$(mktemp -d)"
+mkdir "$demo/gallery"
+cp -R examples/task-graph/gallery-layers/lib examples/task-graph/gallery-layers/specs "$demo/gallery/"
+cp examples/task-graph/gallery-layers/package.json examples/task-graph/gallery-layers/tsconfig.copy.json "$demo/gallery/"
+cp examples/task-graph/gallery/package-lock.json examples/task-graph/gallery/tsconfig.json examples/task-graph/gallery/vitest.config.ts "$demo/gallery/"
+git -C "$demo/gallery" init -q --template=
+git -C "$demo/gallery" add -f -- .
+git -C "$demo/gallery" -c user.name=Demo -c user.email=demo@example.invalid -c core.hooksPath=/dev/null commit -qm baseline --no-gpg-sign
+git clone -q --template= --no-local --no-hardlinks "$demo/gallery" "$demo/copy"
+printf '%s\n' "$demo/gallery" "$demo/copy"
+```
+
+把打印的两条路径依次填入下方开启消息。若只想预览，省略副本参数。项目开关只对当前聊天生效。请在测试项目中运行，避免占用已绑定其他项目的聊天。
 
 **先看影响，暂不开发**。在普通 Codex 聊天中指定项目并说 `$polyflow on 只读预览`。绑定后只发业务需求，再查 `$polyflow status`。例如以下三条消息。
 
 ```text
-$polyflow on 只读预览，项目为 /你的项目绝对路径
+$polyflow on 只读预览，项目为 /第一条路径，写回副本为 /第二条路径
 展馆退票，活动取消时，已过期且未核销的票，线上购买的显示「线上复核」，窗口购买的显示「窗口复核」。其他情况和页面原有的前缀、分隔符都保持不变。
 $polyflow status
 ```
@@ -71,7 +112,7 @@ Skill 沿用已展示的工单号、写回确认标识和失败轮号。只重�
 
 **副本回归确认是代码错误时**
 
-本地维护版的[展馆示例](../examples/task-graph/gallery-layers/README.md#写回后自动返工)可以选择启用严格编译。第一次写回后，若 Vitest 全过、严格编译只报一处本次改动的源码错误，Polyflow 会在原单复现并做对照。测试岗确认是代码问题后，开发者在隔离环境返工一次。原测试全部保留，重新测试、编译、独立评审。证据不足时保留现场，不派开发。
+v0.2.0 的[展馆示例](../examples/task-graph/gallery-layers/README.md#写回后自动返工)可以选择启用严格编译。第一次写回后，若 Vitest 全过、严格编译只报一处本次改动的源码错误，Polyflow 会在原单复现并做对照。测试岗确认是代码问题后，开发者在隔离环境返工一次。原测试全部保留，重新测试、编译、独立评审。证据不足时保留现场，不派开发。
 
 用 `$polyflow status` 查看归因和进度。V2 通过后，发送「查看实际改动和测试结果」，核对相对 V1 的增量。只有再回复「确认将这份改动写回示例副本」，才会更新副本并重新回归。旧确认失效。若副本有手工改动，写回会停止。普通的「继续副本回归」始终只重测。
 
@@ -85,7 +126,7 @@ Skill 沿用已展示的工单号、写回确认标识和失败轮号。只重�
 
 普通 Android 单模块终审退回后允许多轮续修。先查询 `status.next_review_attempt`，再由 Skill 传入 `repair-android --expected-attempt N`。同一操作重试时沿用 N。后续再次被退回或执行中断时，用新查询的轮号明确续修。查询用量时，`active_ms` 统计执行，`user_wait_ms` 统计等待，`wall_ms` 统计总历时。缺失的时间或 token 显示未知，已知部分单列。
 
-在本地候选的普通聊天中说“查看岗位策略”，或让 Skill 执行 `roles`。用 `set-role-strategy developer impact-v1` 开启调用方与维护成本核对，用 `set-role-strategy developer default-v1` 恢复默认策略。选择作用于同一登记项目后续新单。旧单保留原模型与策略。若派单时固定的岗位说明已改变，先恢复原文再继续。多轮返工单写回时需给回预览中的 `candidate_id` 和 `evidence_id`。
+在 v0.2.0 的普通聊天中说“查看岗位策略”，或让 Skill 执行 `roles`。用 `set-role-strategy developer impact-v1` 开启调用方与维护成本核对，用 `set-role-strategy developer default-v1` 恢复默认策略。选择作用于同一登记项目后续新单。旧单保留原模型与策略。若派单时固定的岗位说明已改变，先恢复原文再继续。多轮返工单写回时需给回预览中的 `candidate_id` 和 `evidence_id`。
 
 用 `set-role-strategy tester generalize-v1` 让测试者从一个具体问题归纳共同规则，自行选择有相同职责的调用方和输入范围。用 `set-role-strategy tester default-v1` 恢复。只影响该登记项目后续新单。模型只能依据本岗已获准的材料推导。策略不会自动执行变异测试。[查看盲测结果和成本](../examples/task-graph/transfer-results.md)
 
@@ -99,7 +140,7 @@ Skill 沿用已展示的工单号、写回确认标识和失败轮号。只重�
 
 [同一方法内的多条断言](../examples/task-graph/schedule-conflict/multiple-assertions.md)示例演示首次失败如何遮住后面的错误。程序保留原方法，同时单独运行每条独立断言。需要查看测试岗的逐条选择、独立评审意见和反例实测。
 
-[播客离线播放实验](../examples/task-graph/podcast/README.md)演示如何在 TypeScript 与 Vitest 中核对旧断言。先看测试岗逐行引用的需求，再看两份独立评审和错误注入结果。此本地实验使用合成项目和预设的状态表，普通派单不会自动改写历史测试。
+[播客离线播放实验](../examples/task-graph/podcast/README.md)演示如何在 TypeScript 与 Vitest 中核对旧断言。先看测试岗逐行引用的需求，再看两份独立评审和错误注入结果。此本地实验使用合成项目和预设的状态表。纯文字功能单保留历史测试。本地文档自动单仅在计划核验通过后更新受影响的断言。
 
 [展馆票实验](../examples/task-graph/gallery/README.md)从参数类型确定输入范围，按需求逐条核对历史测试。先看测试岗和协调者各自的依据，再读两份评审和待澄清问题。此入口在仓库外保存实验结果。缺少业务决定时暂停。在[原目录提交答复](../examples/task-graph/gallery/resume.md#复现)可续办一次。只为待答组合重新推导目标，全部输入重新测试。此实验不写回。
 
@@ -111,7 +152,7 @@ Skill 沿用已展示的工单号、写回确认标识和失败轮号。只重�
 
 要核对不同文件是否保护同一行为，按[跨模块示例](../examples/task-graph/gallery-modules/README.md#复现)运行。先看 `decision.json` 的逐条决定，再看 `witnesses.json`。同一业务输入下，`both` 记录两个断言一起失败的错误样本，`split` 记录只有一侧失败的样本。页面前缀出错时核心规则仍可通过，因此页面测试需要保留。此实验只支持一个包内的直接调用。
 
-本地重构版普通工单默认按功能开发。明确要求先复现再修复时，让 Skill 在派单时加 `--workflow bugfix`，MCP 的 `start_job` 也接受 `workflow="bugfix"`。已跑的原版用例全部通过时返回 `not_reproduced`，没有开发补丁。用例未执行、跳过或遇到运行错误时需要排查测试环境。仅通用适配器支持此选项。Android 模块、设备维护和分次提交沿用各自入口。
+v0.2.0 普通工单默认按功能开发。明确要求先复现再修复时，让 Skill 在派单时加 `--workflow bugfix`，MCP 的 `start_job` 也接受 `workflow="bugfix"`。已跑的原版用例全部通过时返回 `not_reproduced`，没有开发补丁。用例未执行、跳过或遇到运行错误时需要排查测试环境。仅通用适配器支持此选项。Android 模块、设备维护和分次提交沿用各自入口。
 
 需要按依赖拆单时，先准备干净的 Git 基线、内置 Python unittest 项目和受跟踪的 `integration/test_delivery.py`。在普通聊天明确要求按依赖串行或最多两项并行。Skill 给 `start` 加 `--graph-concurrency 1` 或 `--graph-concurrency 2`，MCP 传 `graph_concurrency`，两者均省略 `workflow`。仅当状态返回 `can_resume_graph=true` 时，按当前 `graph_attempt` 执行 `resume-graph --expected-attempt N`。重发同一请求时沿用原轮号。成功后查看本地功能分支的最终回归与终审提交，合并需另行决定。[运行串并行示例](../examples/task-graph/README.md)
 
@@ -121,11 +162,15 @@ Skill 沿用已展示的工单号、写回确认标识和失败轮号。只重�
 
 ## 从普通 Codex 聊天开启
 
-把 [v0.1.4 的完整 polyflow 目录](https://github.com/P3rryW4ng/polyflow/tree/v0.1.4/skills/polyflow)安装到 Codex 的技能目录。打开普通聊天，发送 `$polyflow on`。首次使用会显示发行包来源、版本、安装位置和将绑定的项目。通过 Codex 的命令审批后，Skill 核对运行时返回的版本、聊天 ID 和项目。默认绑定发行包内置样例的一份独立副本。要使用已经获准访问的项目，请在开启前告诉 Skill 它的绝对路径。
+从 [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases) 选定标签。把该标签下完整的 [skills/polyflow](../skills/polyflow) 目录安装到 Codex 的技能目录。打开普通聊天，发送 `$polyflow on`。首次使用会显示发行包来源、版本、安装位置和将绑定的项目。通过 Codex 的命令审批后，Skill 核对运行时返回的版本、聊天 ID 和项目。v0.1.4 首次默认绑定发行包内置样例的独立副本。v0.2.0 在新聊天优先识别当前项目，原聊天保留已有绑定。需要指定其他获准项目时，在开启前告诉 Skill 它的绝对路径。
 
 开启后，在原聊天直接提开发需求。Polyflow 返回工单号，`$polyflow status` 显示同一工单的交付摘要和在岗角色。再次发送 `$polyflow on` 会检查发行清单。同版复用已装运行时，新版经批准及验证后才成为当前版本。更新失败时保留先前版本。
 
 运行时来自 [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases)，默认安装到 `~/.local/share/polyflow`。公开安装使用同一 Release 的清单和 ZIP。本地构建测试只验证本地包。
+
+### 从 v0.1.4 升级到 v0.2.0
+
+先将整个旧 Skill 备份到技能目录以外，用 v0.2.0 同一来源的完整目录替换，包含 `SKILL.md` 和 `scripts/polyflow.py`。普通聊天默认检查 Latest，待发布时只在隔离目录使用同一候选包。回到原聊天发送 `$polyflow on`，核对来源、目标版本和安装位置再授权。用 `$polyflow status` 比较原工单号和交付状态。重复开启应复用运行时。升级不会替你重跑受阻工单或确认写回。要切换项目，请另开聊天。
 
 ### 从 v0.1.3 升级
 
