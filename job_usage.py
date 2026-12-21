@@ -5,6 +5,8 @@ from time import monotonic_ns
 from threading import Lock
 
 from common import ROLES, utc_now
+import model_recovery
+import job_progress
 
 
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens", "cached_input_tokens",
@@ -50,7 +52,7 @@ def problem(record, operations=()):
 
 def initial():
     return {"started_ns": monotonic_ns(), "created_at": utc_now(), "calls": [],
-            "history": [], "reason": "initial"}
+            "history": [], "reason": "initial", "events": []}
 
 
 def _interval(start, end):
@@ -78,7 +80,7 @@ def _round(record, raw, elapsed, now):
             "active_ms": None if mixed else elapsed, "user_wait_ms": None if mixed else wait}
 
 
-def continue_meter(current_record, reason):
+def continue_meter(current_record, reason, *, same_worker=False):
     """Seal one run and keep a single ordered list for legacy operation offsets."""
     if current_record["state"] == "running":
         raise ValueError("正在执行的工单不能重复启动。")
@@ -89,6 +91,9 @@ def continue_meter(current_record, reason):
     for call in raw["calls"]:
         if call["status"] == "running":
             call["status"] = "interrupted"
+    # Reserve the rendered terminal cursor so that a resumed observer cannot miss a call.
+    if not same_worker and "events" in raw:
+        job_progress.append(raw, "continued", "上一轮已结束，原单继续。")
     previous = _round(current_record, raw, raw.pop("elapsed_ms", None), utc_now())
     raw.setdefault("history", []).append(previous)
     raw.pop("ended_at", None)
@@ -146,7 +151,7 @@ class JobMeter:
         self.step = None
         self._lock = Lock()
 
-    def begin(self, role, rework, *, scope=None):
+    def begin(self, role, rework, *, scope=None, recovery=None, model=None):
         with self._lock:
             row = {"role": role, "step": self.step, "rework": rework, "status": "running",
                    "started_ns": monotonic_ns(), "started_at": utc_now(), "elapsed_ms": None, "usage": None}
@@ -154,12 +159,43 @@ class JobMeter:
                 instance = f"{scope}:{role}"
                 attempt = 1 + sum(call.get("instance") == instance for call in self.raw["calls"])
                 row.update(task=scope, instance=instance, attempt=attempt)
+            if recovery is not None:
+                row.update(recovery=recovery, technical_retry=True, retry_wait_ms=recovery["wait_ms"])
+            if model:
+                row["model"] = model
             self.raw["calls"].append(row)
+            job_progress.started(self.raw, row)
             self.publish()
             return row
 
-    def end(self, row, usage, status):
+    def reconnect(self, row):
         with self._lock:
+            if row.get("reconnecting") or row["status"] != "running":
+                return
+            row["reconnecting"] = True
+            label = job_progress.ROLES[row["role"]]
+            job_progress.append(self.raw, "reconnecting", f"{label}的模型连接中断，Codex 正在重连，仍在原工单。",
+                                role=row["role"], model=row.get("model"))
+            self.publish()
+
+    def testing(self, evidence=None):
+        with self._lock:
+            if evidence is None:
+                job_progress.append(self.raw, "checking", "正在运行本地测试。")
+            else:
+                job_progress.checks(self.raw, evidence)
+            self.publish()
+
+    def end(self, row, usage, status, *, recovery=None):
+        with self._lock:
+            if recovery is not None:
+                row["recovery"] = recovery
+            elif "recovery" in row and status == "succeeded":
+                row["recovery"] = {**row["recovery"], "phase": "recovered"}
+            if row.get("reconnecting") and status == "succeeded":
+                job_progress.append(self.raw, "reconnected", f"{job_progress.ROLES[row['role']]}已恢复连接并返回结果。",
+                                    role=row["role"], model=row.get("model"))
+            job_progress.ended(self.raw, row)
             row.update(status=status, elapsed_ms=(monotonic_ns() - row["started_ns"]) // 1_000_000,
                        usage=_tokens(usage), ended_at=utc_now())
             self.publish()
@@ -178,14 +214,20 @@ class JobMeter:
         self.raw["elapsed_ms"] = (monotonic_ns() - self.raw["started_ns"]) // 1_000_000
         self.raw["ended_at"] = utc_now()
 
-    def next_round(self, reason, *, outcome='needs_changes'):
+    def next_round(self, reason, *, outcome='needs_changes', feedback=None):
         """Automatic transitions within the same worker have no user wait."""
         with self._lock:
-            if any(call["status"] == "running" for call in self.raw["calls"]):
+            if (any(call["status"] == "running" for call in self.raw["calls"])
+                    or any(event["phase"] == "waiting" for event in
+                           model_recovery.progress({"state": "running", "_meter": self.raw}))):
                 raise ValueError("岗位仍在执行，不能开始下一轮。")
             self.finish()
             record = {"state": "finished", "_meter": self.raw, "result": {"status": outcome}}
-            updated = continue_meter(record, reason)
+            updated = continue_meter(record, reason, same_worker=True)
+            if reason == "review_rework":
+                job_progress.reviewed(updated, feedback)
+            elif reason == "checks_rework":
+                job_progress.append(updated, "checks_returned", "测试未达到验收条件，原工单自动返工。")
             updated["history"][-1]["user_wait_ms"] = 0
             self.raw.clear()
             self.raw.update(updated)
@@ -202,7 +244,8 @@ def _statistics(rows):
     problems = {}
     for row in rows:
         issue = row.get("contract_validation",{}).get("issue")
-        for code in (row["rework"], row["status"] if row["status"] not in {"succeeded", "running"} else None, issue):
+        for code in (None if row["technical_retry"] else row["rework"],
+                     row["status"] if row["status"] not in {"succeeded", "running"} else None, issue):
             if code:
                 problems[code] = problems.get(code, 0) + 1
     result = {"calls": len(rows), "failed_calls": sum(row["status"] not in {"succeeded", "running"} for row in rows),
@@ -212,6 +255,7 @@ def _statistics(rows):
               "elapsed_ms": (sum(row["elapsed_ms"] for row in rows) if all(row["elapsed_ms"] is not None for row in rows) else None),
               "missing_usage_calls": missing, "known_tokens": sum(u["total_tokens"] for u in known),
               "technical_retry_calls": len(retries),
+              "retry_wait_ms": sum(r.get("retry_wait_ms", 0) for r in retries),
               "technical_retry_known_tokens": sum(u["total_tokens"] for u in retry_usage),
               "technical_retry_tokens": (sum(u["total_tokens"] for u in retry_usage)
                                          if len(retries) == sum(u.get("complete", True) for u in retry_usage) else None),
@@ -254,7 +298,12 @@ def summary(record, *, details=False):
     rows = []
     for call in raw["calls"]:
         row = {k: call[k] for k in ("role", "step", "rework", "status", "elapsed_ms", "usage")}
-        row.update({k: call[k] for k in ("task", "instance", "attempt", "started_at", "ended_at") if k in call})
+        row.update({k: call[k] for k in ("task", "instance", "attempt", "started_at", "ended_at",
+                                       "technical_retry", "retry_wait_ms") if k in call})
+        if "recovery" in call:
+            event = call["recovery"]
+            row.update(model=event["model"], fallback=event["fallback"], model_attempt=event["attempt"],
+                       retry_reason=event["reason"])
         if "contract_validation" in call:
             row["contract_validation"] = call["contract_validation"]
         if row["status"] == "running":
@@ -284,7 +333,7 @@ def summary(record, *, details=False):
         offset = part["end"]
         for row in calls:
             row["round"] = index
-            row["technical_retry"] = part["reason"] == "technical_retry"
+            row["technical_retry"] = row.get("technical_retry", False) or part["reason"] == "technical_retry"
         rounds.append({"round": index, "reason": part["reason"], "outcome": part["outcome"],
                        "active_ms": part["active_ms"],
                        "elapsed_ms": part["elapsed_ms"], "user_wait_ms": part["user_wait_ms"],

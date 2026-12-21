@@ -20,6 +20,8 @@ if __name__ == "__main__":
 from common import project_binding as binding
 import chat_session
 import job_usage
+import job_progress
+import model_recovery
 import lifecycle
 from delivery import delivery_summary, StaleDelivery, MissingDeliveryEvidence
 import job_handoff
@@ -43,18 +45,19 @@ def tool(name, desc, fields=None, required=(), read_only=False):
             "annotations":{"readOnlyHint":read_only}}
 
 
-assignment = {"type":"object", "properties":{"backend":STR,"model":STR}, "required":["backend","model"],
+assignment = {"type":"object", "properties":{"backend":STR,"model":STR,
+              "fallback_model":{"type":["string","null"]}}, "required":["backend","model"],
               "additionalProperties":False}
 TOOLS = [
     tool("chat_on","确认当前控制台连接可用，并开启当前宿主聊天的自动派单。"),
     tool("chat_off","关闭当前宿主聊天的自动派单，保留绑定；已经派发的工单继续执行。"),
-    tool("chat_status","查询当前宿主聊天的开关、工单绑定、交付摘要和在岗角色。",read_only=True),
+    tool("chat_status","查询当前宿主聊天的开关、工单绑定、模型重试进度、交付摘要和在岗角色。",read_only=True),
     tool("list_models","读取已安装后端的实时模型目录、隔离身份和模型可用性说明。",read_only=True),
     tool("inspect_project","识别当前项目、模块、受控测试入口及适配范围。",read_only=True),
-    tool("get_roles","查看当前项目四个角色的后端和模型。",read_only=True),
+    tool("get_roles","查看当前项目四个角色的后端、主模型和已授权的备用模型。",read_only=True),
     tool("set_role_strategy","仅替换指定岗位的已登记执行策略。下一张新工单生效。",
          {"role":{"type":"string","enum":list(ROLES)}, "strategy":STR}, ["role","strategy"]),
-    tool("set_roles","按实际隔离身份与目录，持久化指定角色的具体模型；已启动的任务继续使用派单时的配置。",
+    tool("set_roles","按实时目录设置岗位模型，仅对新工单生效。仅在用户明确指定时授权同后端的 Codex 备用模型 fallback_model。传 null 清除，更换主模型默认清除。",
          {"roles":{"type":"object","properties":dict.fromkeys(ROLES,assignment),"minProperties":1,
                    "additionalProperties":False}},["roles"]),
     tool("get_coordinator_strategy","查看新派单将使用的需求分析流程及其可选版本。",read_only=True),
@@ -80,7 +83,7 @@ TOOLS = [
          dict(RID,retry_of={"type":"integer","minimum":1}),["run_id"]),
     tool("resume_android_review","从普通 Android 工单的退回轮或中断轮续修。重试传同一个轮号。",
          dict(RID,expected_attempt={"type":"integer","minimum":1}),["run_id"]),
-    tool("status","查看本次派单状态、岗位用量与公开产物。handoff.reply 是当前交付阶段、代码位置和原工作区写回状态的首轮答复。active_roles 来自尚未结束的岗位调用，空列表表示无，null 表示未知。step 可读取某笔子任务的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
+    tool("status","查看本次派单状态、岗位用量与公开产物。model_recovery 显示各岗位故障原因、尝试进度及下次调用时间。handoff.reply 是当前交付阶段、代码位置和原工作区写回状态的首轮答复。active_roles 来自尚未结束的岗位调用，空列表表示无，null 表示未知。step 可读取某笔子任务的实际 Git diff、测试和评审。running 时继续等待。",dict(RID,step={"type":"integer","minimum":1,"maximum":12},wait_seconds={
         "type":"integer","minimum":0,"maximum":15}),["run_id"],True),
     tool("get_usage","查看这张工单各岗位实际 token、耗时、模型调用、返工和失败次数。归档前可逐次查看；旧单或未报告的计数为未知。",RID,["run_id"],True),
     tool("answer_job","用用户的答复原话继续等待澄清的普通工单、双子任务或依赖图。question_id 来自该单当前状态。",
@@ -142,18 +145,22 @@ def select_roles(roles, catalog):
     if not isinstance(roles,dict) or not roles or set(roles)-set(ROLES):
         raise ValueError("请选择 coordinator、developer、tester 或 reviewer。")
     for role, spec in roles.items():
-        if not isinstance(spec,dict) or set(spec)!={"backend","model"} or not all(
-                isinstance(val,str) and 0<len(val)<=200 for val in spec.values()):
+        if not isinstance(spec,dict) or set(spec)-{"backend","model","fallback_model"} or not all(
+                isinstance(spec.get(key),str) and 0<len(spec[key])<=200 for key in ("backend","model")):
             raise ValueError("每个角色需要明确的 backend 和 model。")
         backend, model = spec["backend"], spec["model"]
+        fallback = spec.get("fallback_model")
+        if not model_recovery.valid_fallback(spec):
+            raise ValueError(f"{role} 备用模型须为同一 Codex 后端中不同于主模型的具体模型。")
         provider = catalog.get(backend, {})
         if (provider.get("installed") is not True or provider.get("catalog_status")!="ok" or
                 provider.get("isolation_status") not in {"checked","checked_on_call"} or
                 provider.get("isolated_auth_status")!="signed_in"):
             raise ValueError(f"{role} 所选后端的独立执行环境、认证或实时目录尚不可用：{backend}。")
-        item = next((v for v in provider["models"] if v["id"]==model and v.get("kind")=="model"),None)
-        if item is None or item.get("availability") in {"unavailable","denied"}:
-            raise ValueError(f"{role} 的模型不是此后端可选的具体模型：{model}。请调用 list_models。")
+        for target in ([model, fallback] if fallback is not None else [model]):
+            item = next((v for v in provider["models"] if v["id"]==target and v.get("kind")=="model"),None)
+            if item is None or item.get("availability") in {"unavailable","denied"}:
+                raise ValueError(f"{role} 的模型不是此后端可选的具体模型：{target}。请调用 list_models。")
 
 
 def default_roles(catalog):
@@ -196,7 +203,11 @@ def set_roles(roles):
     with assignment_lock():
         conf=load_config()
         for role, spec in roles.items():
-            conf["roles"][role] = {**conf["roles"].get(role, {}), **spec}
+            current = conf["roles"].setdefault(role, {})
+            # A fallback is authorized only for this role's current backend and primary.
+            if "fallback_model" in spec or any(current.get(k) != spec[k] for k in ("backend","model")):
+                current.pop("fallback_model", None)
+            current.update({key:value for key,value in spec.items() if value is not None})
         save_json(state_dir()/"config.json",conf)
         return {"roles":conf["roles"],"availability":"已核对目录与独立身份，模型实际可调用性以本次回执为准。"}
 
@@ -692,13 +703,14 @@ def _live_status(job, config, request=None, *, usage_only=False):
         return {"run_id":job.name, "state":res["state"], "outcome":job_usage.outcome(res),
                 "problem":job_usage.problem(res, usage.get("operations",())), "usage":usage}
     active_roles = job_usage.active_roles(res)
+    recovery = model_recovery.progress(res)
     if lifecycle.review_action(res):
         res["next_review_attempt"] = lifecycle.review_attempt(res)
     folder = lifecycle.artifacts(job, res)
     confirmation = res.pop("_confirmed_preview", None)
     copy_repair = res.pop("_copy_repair", None)
     repair=res.pop("_review_repair",None)
-    res.pop("_meter", None)
+    meter = res.pop("_meter", None)
     res.pop("_request_sha256", None)
     res.pop("_answer", None)
     res.pop("_android_attempt", None)
@@ -754,6 +766,12 @@ def _live_status(job, config, request=None, *, usage_only=False):
         progress=job/"artifacts"/"dual-subtasks.json"
         if progress.is_file() and progress.resolve()==progress:
             response["subtask_progress"]=read_json(progress)
+    if recovery:
+        response["model_recovery"] = recovery
+        response["handoff"]["reply"] += "\n" + "\n".join(model_recovery.lines(recovery, chat_session.ROLES))
+    progress_view = job_progress.view(meter, response)
+    if progress_view is not None:
+        response["progress"] = progress_view
     response["execution"] = lifecycle.progress(response)
     if "graph_concurrency" in request:
         response.update(graph_concurrency=request["graph_concurrency"], graph_attempt=graph_attempt,

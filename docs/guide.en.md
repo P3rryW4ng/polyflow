@@ -2,7 +2,7 @@
 
 [Quick start](../README.en.md) · [中文](guide.md)
 
-## Using v0.2.0
+## Versions and scope
 
 Check [installation and upgrades](#enable-polyflow-in-an-ordinary-codex-chat) first. Automatic document dispatch, read-only previews, same-job confirmation and copy regression require both the v0.2.0 Skill and runtime. If GitHub Latest still points to v0.1.4, follow the [v0.1.4 guide](https://github.com/P3rryW4ng/polyflow/blob/v0.1.4/docs/guide.en.md).
 
@@ -166,6 +166,12 @@ Send the development request in the same chat. Polyflow returns the job ID. Use 
 
 The default release source is [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases) and the default installation root is `~/.local/share/polyflow`. Public installs use the manifest and ZIP from the same release. A local package test verifies only that build.
 
+### Upgrade from v0.2.0 to v0.2.1
+
+**Use isolated candidate packages before publication.** Once released, back up the old Skill outside the skills directory. Replace the full `skills/polyflow` directory from the matching tag, including `SKILL.md` and `scripts/polyflow.py`. The old Skill ends an ordinary text turn after dispatch even if the runtime has been updated.
+
+Send `$polyflow on` in the original chat and check for version 0.2.1 before approving. Verify the chat, workspace and job ID. Upgrading neither resubmits jobs nor fabricates historical events. Existing workers keep their original runtime. Wait for an active turn to end before changing its Skill. See [live updates for new jobs](#follow-a-job-in-chat).
+
 ### Upgrade from v0.1.4 to v0.2.0
 
 Back up the old Skill outside the skills directory and replace the entire directory from the v0.2.0 source, including `SKILL.md` and `scripts/polyflow.py`. Ordinary chats check Latest by default. Before publication, test only against the matching local package in an isolated install. In the original chat, send `$polyflow on`. Check the source, target version and location before approving. Run `$polyflow status` to compare the job ID and delivery state. Enabling again reuses the runtime. Upgrading leaves blocked jobs and pending write-back decisions in place. Use a new chat for another project.
@@ -188,6 +194,38 @@ Polyflow v0.1.4 resumes an ordinary job in the same chat. For a request with a M
 Polyflow v0.1.4 verifies one rework round in the original chat and job on macOS. The verified scope is one directly changed module, a registered build environment, and the module's Gradle Debug unit tests. Have the matching Gradle distribution, JDK, Android SDK, and local offline dependencies available. To register project properties and a locked local Git dependency, run `python3 manage.py --state STATE register-android-gradle PROFILE.json`. Polyflow verifies the dependency commit against the lockfile at the job's baseline.
 
 When unit tests pass and final review requests changes, send “按终审意见继续修复” in the original chat. Repeating that request returns the same rework round. The independent tester first runs a new regression case on the baseline and the rejected candidate. Once it reproduces the difference, the developer receives the repair. The fixed candidate reruns the module tests, including the original cases and the new case. Use `$polyflow status` to see the first review, the repair, and the new evidence bound to final approval. Verification covers the module's JUnit tests. Device verification uses a separate maintenance workflow. [v0.1.4 release scope](roadmap.md#v014-已发布能力) · [Build setup and evidence](architecture.md#哪些判断由程序做)
+
+## Follow a job in chat
+
+**Local candidate only.** Use the Skill and runtime from the same checkout. The v0.2.0 release does not include these incremental updates.
+
+Enable `$polyflow on` in an ordinary chat, then send a requirement or document. The chat acknowledges the job ID and follows the worker in the same turn. It reports role changes, reconnection, retry delays, test counts, requests for changes and the final outcome. Fast transitions can be grouped. If a business decision is missing, answer the question in that chat.
+
+Use `$polyflow status` for a snapshot of active roles and models, elapsed time, the next action, retries and review rounds. During a retry delay, check the cause and countdown. Test counts use observed results. Write-back still requires separate confirmation.
+
+- An accepted job can keep running while the main chat reconnects. A reader that retains the last delivered sequence can catch up. A status check consumes no notifications.
+- Closing the chat, ending the turn or using `$polyflow off` stops chat updates. It does not cancel the worker. Return to the same chat and check `$polyflow status`. Polyflow cannot change the host chat model or guarantee immediate delivery during a host outage.
+- Run `python3 -IB examples/model-recovery/run.py --progress` for the [offline demonstration](../examples/model-recovery/README.md#观察普通文字工单). The Skill handles `wait --run-id <job UUID> --after <last sequence>` internally.
+
+## When a role times out or the server is busy
+
+**Local candidate only. This feature has not shipped.** Once a job has been accepted, its Codex worker waits automatically. Use `$polyflow status` to see the cause, attempt count, next model and remaining seconds. Do not resubmit the requirement. The primary model gets one retry. If both attempts fail, a previously authorized backup can make one final attempt. Each new call starts on the primary.
+
+Set `STATE` to the state directory of a registered project. Run the first command to list models. Set `PRIMARY` and `BACKUP` to two different concrete Codex model IDs before running the other two commands.
+
+```sh
+python3 manage.py --state "$STATE" models
+python3 manage.py --state "$STATE" set coordinator codex "$PRIMARY" --fallback-model "$BACKUP"
+python3 manage.py --state "$STATE" roles
+```
+
+To revoke authorization, run `python3 manage.py --state "$STATE" set coordinator codex "$PRIMARY" --clear-fallback`. In MCP, set the role's `fallback_model` with `set_roles` or pass `null` to clear it. Changes apply only to new jobs. Changing the primary or backend clears the old authorization.
+
+Explicit retry intervals in seconds or milliseconds take precedence, with a minimum of one second. Otherwise the delays are 5 and 10 seconds. Recovery stops if the cumulative scheduled wait would exceed 600 seconds for this call. Authentication, quota, rate limit, protocol and invalid delivery errors do not trigger failover. In `get_usage`, look for `technical_retry_calls` and `retry_wait_ms` to distinguish retries from business rework.
+
+A typed interruption can trigger an in-turn Codex reconnect. Repeated disconnects do not extend the original deadline. A final disconnect or reconnect timeout preserves any remaining explicit delay before applying the retry limits.
+
+The [offline example](../examples/model-recovery/README.md) exercises recovery within one worker. This does not recover a disconnected host chat, a terminated worker or a previously closed job.
 
 ## Try the TypeScript shipping example
 

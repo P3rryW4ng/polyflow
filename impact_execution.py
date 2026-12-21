@@ -394,7 +394,7 @@ def _execute(repo, original, config, preview, checkpoint, inputs, out, rooms, st
         steps.append("review_rework")
         rooms.review_rework = True
         if rooms.meter:
-            rooms.meter.next_round("review_rework")
+            rooms.meter.next_round("review_rework", feedback=feedback)
         retry = _Repair(original | tests | production, feedback, evidence)
         retry_dir = tmp/"review-rework"
         retry_dir.mkdir()

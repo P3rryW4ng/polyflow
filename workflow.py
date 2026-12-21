@@ -292,6 +292,8 @@ def check_generic(repo,base,plan,rooms,contract,standards,out,config,extension=N
         return tests, expected
 
     def check_snapshot(phase, changes):
+        if phase == "baseline" and getattr(rooms, "meter", None):
+            rooms.meter.testing()
         rooms.stage = "checks"
         execution.steps.append(phase)
         snapshot = {**original, **changes}
@@ -379,6 +381,8 @@ def review_generic(repo,base,plan,rooms,contract,out,shared,patch,production,tes
                    steps,before_review=None,*,require_checks=True):
     merged={**production,**tests}
     change_id,gate=evidence["change_id"],evidence["gate"]
+    if getattr(rooms, "meter", None):
+        rooms.meter.testing(evidence)
     evidence_id=sha(canonical(evidence));save(out/"evidence.json",evidence)
     evidence_bytes=(out/"evidence.json").read_bytes()
     if sha(canonical(json.loads(evidence_bytes)))!=evidence_id:

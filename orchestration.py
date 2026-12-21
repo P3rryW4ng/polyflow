@@ -59,7 +59,10 @@ class Execution:
         save(first/"decision.json", result)
         rooms.review_rework = True
         if meter is not None:
-            meter.next_round("review_rework")
+            if result.get("review_passed") is True:
+                meter.next_round("checks_rework")
+            else:
+                meter.next_round("review_rework", feedback=feedback)
         self.steps.append("review_rework")
         result = execute(feedback=feedback, execution=self)
         result["prior_attempt"] = prior

@@ -4,6 +4,8 @@ from pathlib import Path
 import secrets
 from common import HERE, ROLES, WorkflowError, canonical, sha
 import role_strategies
+from model_recovery import Recovery
+from provider_common import reconnect_notice
 
 
 def private_locations(config):
@@ -79,7 +81,6 @@ class Rooms:
                 raise WorkflowError("拦截了包含其他角色私有标记或整段笔记的投递或交付物。")
 
     def call(self,role,docs,schema):
-        from providers import call_role, check_shape
         self.check(docs)
         if role not in self.strategies:
             raise WorkflowError("未配置此岗位。")
@@ -111,28 +112,51 @@ class Rooms:
             rework = "review_rework"
         elif role == "coordinator" and "format_feedback" in docs:
             rework = "contract_retry"
-        row = self.meter.begin(role, rework, scope=self.scope) if self.meter is not None else None
-        if self.scope is not None and row is not None:
-            attempt["attempt"] = row["attempt"]
-        receipt = None
-        try:
-            result,receipt=call_role(backend,model,role,payload,schema)
-            self.check([result,receipt])
-            required = set(schema["required"])
-            if role == "reviewer" and "read_more" in required and isinstance(result, dict) and set(result) == required - {"read_more"}:
-                direct = {**result, "read_more": []}
-                if check_shape(schema, direct):
-                    result = direct
-            if not isinstance(result,dict) or set(result)!=required:
-                raise WorkflowError("角色交付字段与约定不一致。")
-            attempt["receipt"]=receipt
-        except Exception as exc:
-            invalid = receipt is not None or getattr(exc, "kind", None) == "invalid_delivery"
-            attempt["failure_kind"] = "invalid_delivery" if invalid else "provider_error"
-            if self.meter is not None:
-                usage = receipt.get("usage") if receipt is not None else getattr(exc, "usage", None)
-                self.meter.end(row, usage, attempt["failure_kind"])
-            raise
-        if self.meter is not None:
-            self.meter.end(row, receipt.get("usage"), "succeeded")
-        return result
+        return self._dispatch(role, payload, schema, attempt, rework)
+
+    def _dispatch(self, role, payload, schema, attempt, rework):
+        from providers import call_role, check_shape
+        recovery = Recovery(self.role_map[role])
+        while True:
+            if recovery.current:
+                attempt = {k:v for k,v in attempt.items()
+                           if k not in ("attempt", "failure_kind", "failure_reason")}
+                attempt["requested_model"] = recovery.model
+                attempt["technical_retry"] = True
+                self.calls.append(attempt)
+            row = self.meter.begin(role, rework, scope=self.scope, recovery=recovery.current, model=recovery.model) if self.meter else None
+            if self.scope is not None and row is not None:
+                attempt["attempt"] = row["attempt"]
+            receipt = None
+            try:
+                # A retry gets exactly this call's frozen inputs, never a previous model's output.
+                signal = reconnect_notice.set((lambda: self.meter.reconnect(row)) if self.meter else None)
+                try:
+                    result, receipt = call_role(recovery.backend, recovery.model, role, deepcopy(payload), deepcopy(schema))
+                finally:
+                    reconnect_notice.reset(signal)
+                self.check([result, receipt])
+                required = set(schema["required"])
+                if role == "reviewer" and "read_more" in required and isinstance(result, dict) and set(result) == required - {"read_more"}:
+                    direct = {**result, "read_more": []}
+                    if check_shape(schema, direct):
+                        result = direct
+                if not isinstance(result,dict) or set(result)!=required:
+                    raise WorkflowError("角色交付字段与约定不一致。")
+                attempt["receipt"] = receipt
+            except Exception as exc:
+                invalid = receipt is not None or getattr(exc, "kind", None) == "invalid_delivery"
+                attempt["failure_kind"] = "invalid_delivery" if invalid else "provider_error"
+                event = recovery.failed(exc)
+                if event and event.get("stop") != "non_retryable":
+                    attempt["failure_reason"] = event["reason"]
+                if self.meter:
+                    usage = receipt.get("usage") if receipt is not None else getattr(exc, "usage", None)
+                    self.meter.end(row, usage, attempt["failure_kind"], recovery=event)
+                if not event or event["phase"] != "waiting":
+                    raise
+                recovery.wait(event)
+                continue
+            if self.meter:
+                self.meter.end(row, receipt.get("usage"), "succeeded")
+            return result

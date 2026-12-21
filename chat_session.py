@@ -7,10 +7,10 @@ from uuid import UUID
 
 from archive_job import _json
 from common import save, utc_now
+from job_progress import ROLES
 
 
 COMMANDS = ("chat_on", "chat_off", "chat_status")
-ROLES = {"coordinator": "协调者", "developer": "开发者", "tester": "测试者", "reviewer": "评审者"}
 
 
 def chat_id(value):
@@ -87,9 +87,12 @@ def control(command, state, identity, status, *, allow_preview_confirmation=Fals
                 # The Skill's version identifies the installed runtime, not the current patch.
                 if "version" in snapshot:
                     result["job_version"] = snapshot["version"]
-                for field in ("workflow", "automatic", "copy_regression", "copy_repair", "copy_diagnosis"):
+                for field in ("workflow", "automatic", "copy_regression", "copy_repair", "copy_diagnosis", "model_recovery"):
                     if field in snapshot:
                         result[field] = snapshot[field]
+                if "progress" in snapshot:
+                    result["progress"] = snapshot["progress"]
+                    lines.extend(snapshot["progress"]["lines"])
                 lines.append(handoff["reply"])
                 if "impact_confirmation" in snapshot:
                     result["impact_confirmation"] = snapshot["impact_confirmation"]
@@ -142,6 +145,9 @@ def control(command, state, identity, status, *, allow_preview_confirmation=Fals
                     lines.append(f"如需从第 {expected} 轮继续，请回复「按终审意见继续修复」。")
             result["active_roles"] = roles
             active = "未知" if roles is None else "、".join(ROLES[role] for role in roles) or "无"
+            waiting = [ROLES[item["role"]] for item in result.get("model_recovery", ()) if item["phase"] == "waiting"]
+            if waiting:
+                active += "（等待重试：" + "、".join(dict.fromkeys(waiting)) + "）"
             lines.append(f"当前在岗：{active}")
         return {**result, "reply": "\n".join(lines)}
 

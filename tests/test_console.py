@@ -35,8 +35,8 @@ class TestConsole(unittest.TestCase):
         self.inputs=self.root/"inputs"
         self.inputs.mkdir()
         for f in ("server.py","manage.py","archive_job.py","managed_worktrees.py","common.py","writeback_target.py","lifecycle.py",
-                  "coordinator_strategy.py","job_usage.py","job_handoff.py","chat_session.py","delivery.py","decision_review.py",
-                  "role_strategies.py","role_notes.py","rooms.py","AGENTS.md"):
+                  "coordinator_strategy.py","job_usage.py","job_progress.py","job_handoff.py","chat_session.py","delivery.py","decision_review.py",
+                  "role_strategies.py","role_notes.py","rooms.py","model_recovery.py","provider_common.py","AGENTS.md"):
             shutil.copy(HERE/f,self.package/f)
         shutil.copytree(HERE/"private-roles",self.package/"private-roles")
         (self.package/"providers.py").write_text("def list_providers():\n    return "+repr(MODELS))

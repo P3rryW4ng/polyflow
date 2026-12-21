@@ -23,6 +23,7 @@ def runtime_version():
 
 # Only update unmodified factory instructions in an existing console.
 LEGACY_INSTRUCTIONS_SHA256={
+    "67cedb0da567213a4e9219eefa0e98b7c040b79155ed55270c6bb3808cf09398",
     "9bdc59a96da5b52b2898fb67b754ea3544abe5fc177cbed2b102bb566ba4d235",
     "606e1811be41d306bde78dd1c70115032fe2d6d1e6d4c6ca461dee9823e8833c",
     "d3df44f3586247d719049d7e79e2f53a10698bee5f6548680b41f56913f47324",
@@ -209,6 +210,9 @@ def main():
     p.add_argument("role",choices=server.ROLES)
     p.add_argument("backend")
     p.add_argument("model")
+    fallback = p.add_mutually_exclusive_group()
+    fallback.add_argument("--fallback-model", help="为新工单明确授权该岗位可用的另一个 Codex 模型。")
+    fallback.add_argument("--clear-fallback", action="store_true", help="清除该岗位的备用模型授权。")
     p=cmd("run")
     p.add_argument("--workflow", choices=server.WORKFLOWS, action=_SelectWorkflow, default=server.DEFAULT_WORKFLOW,
                    help="普通工单默认 feature。bugfix 先复现再开发。impact-preview 只预览测试影响。")
@@ -293,7 +297,10 @@ def main():
         elif args.action=="inspect":
             result=server.inspect_project()
         elif args.action in {"set","set-roles"}:
-            result=server.set_roles({args.role:{"backend":args.backend,"model":args.model}})
+            spec = {"backend":args.backend, "model":args.model}
+            if args.clear_fallback or args.fallback_model is not None:
+                spec["fallback_model"] = args.fallback_model
+            result=server.set_roles({args.role:spec})
         elif args.action=="run":
             scope = None
             if args.android_source or args.android_module or args.android_context:

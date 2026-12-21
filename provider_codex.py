@@ -1,8 +1,10 @@
 """Isolated stdio Codex app-server transport. Does not load workspace files."""
 import json
+import math
 import os
 import queue
 import re
+import selectors
 import shutil
 import subprocess
 import tempfile
@@ -10,7 +12,7 @@ import threading
 import time
 
 from common import utc_now
-from provider_common import ModelCallError, token_count
+from provider_common import ModelCallError, reconnect_notice, token_count
 
 
 DISABLED_FEATURES = (
@@ -24,6 +26,76 @@ class InheritedServers(ModelCallError):
     def __init__(self, names):
         super().__init__("角色线程发现继承的 MCP 服务，未发送角色材料。")
         self.names = names
+
+
+def _denied(error):
+    # A client retry flag alone must never bypass auth, quota or rate limiting.
+    info = error.get("codexErrorInfo")
+    if info in ("unauthorized", "usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded"):
+        return True
+    # Connection errors carry the HTTP status inside a tagged enum.
+    nested = [obj for obj in info.values() if isinstance(obj, dict)] if isinstance(info, dict) else []
+    return any(obj.get(key) in (401, 403, 429) for obj in (error, *nested)
+               for key in ("code", "httpStatusCode"))
+
+
+def _overload(error, *envelopes, rpc=False):
+    """Only trust protocol codes. Messages and additionalDetails can contain user data."""
+    if not isinstance(error, dict):
+        return None
+    data = error.get("data") if rpc else None
+    fields = (data, error) if isinstance(data, dict) else (error,)
+    if any(_denied(obj) for obj in (*fields, *envelopes)):
+        return None
+    info = next((obj["codexErrorInfo"] for obj in fields if obj.get("codexErrorInfo") is not None), None)
+    if info is None and rpc:
+        # Codex app-server's request queue reports overload as JSON-RPC -32001.
+        info = next((obj["code"] for obj in fields if "code" in obj), None)
+        if info == -32001:
+            info = "serverOverloaded"
+    if info not in ("serverOverloaded", "server_overloaded"):
+        return None
+    return ModelCallError("Codex 服务器繁忙。", kind="server_overloaded",
+                          retry_after_seconds=_retry_delay(*fields, *envelopes))
+
+
+def _retry_delay(*fields):
+    # v2 TurnError need not carry an interval. Never guess units from prose.
+    hints = []
+    for obj in fields:
+        for key, scale in (("retryAfterSeconds", 1), ("retry_after_seconds", 1),
+                           ("retryAfterMs", 1000), ("retry_after_ms", 1000)):
+            value = obj.get(key)
+            if type(value) is int and value >= 0:
+                hints.append((value + scale - 1) // scale)
+            elif type(value) is float and math.isfinite(value) and value >= 0:
+                hints.append(math.ceil(value / scale))
+    return max(hints, default=None)
+
+
+def _disconnect(error):
+    """0.167.1 loses upstream details in some SSE retry notices. Do not infer overload."""
+    info = error.get("codexErrorInfo")
+    if _denied(error) or not isinstance(info, dict) or set(info) != {"responseStreamDisconnected"}:
+        return False
+    detail = info["responseStreamDisconnected"]
+    if not isinstance(detail, dict) or "httpStatusCode" not in detail:
+        return False
+    status = detail["httpStatusCode"]
+    return status is None or (type(status) is int and status in (502, 503, 504))
+
+
+def _terminal_failure(error, *fields):
+    if any(_denied(obj) for obj in fields):
+        return None
+    busy = _overload(error, *fields)
+    if busy is not None:
+        return busy
+    if isinstance(error, dict) and _disconnect(error):
+        detail = error["codexErrorInfo"]["responseStreamDisconnected"]
+        return ModelCallError("Codex 响应流中断，本次连接已结束。", kind="stream_disconnected",
+                              retry_after_seconds=_retry_delay(error, detail, *fields))
+    return None
 
 
 def server_setting(name):
@@ -60,6 +132,9 @@ def command(binary, disabled_servers=()):
 
 
 class Session:
+    reconnecting = None
+    final_envelope = None
+
     def __init__(self, cwd, disabled_servers=()):
         explicit = os.environ.get("ROLE_CODEX_BIN")
         if explicit and not os.path.isabs(explicit):
@@ -75,6 +150,7 @@ class Session:
         self.seq = 0
         self.message = None
         self.finished = None
+        self.early_error = None
         self.turn_id = None
         self.thread_id = None
         self.usage_turn_id = None
@@ -93,36 +169,116 @@ class Session:
         threading.Thread(target=collect, daemon=True).start()
 
     def close(self):
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
-        self.process.stdin.close()
-        self.process.stdout.close()
+        # execute() must reap the old app-server before exposing a retryable failure.
+        try:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=3)
+            if self.process.poll() is None:
+                raise ModelCallError("无法确认 Codex app-server 已退出，停止重试。")
+            self.process.stdin.close()
+            self.process.stdout.close()
+        except (OSError, subprocess.SubprocessError):
+            raise ModelCallError("无法确认 Codex app-server 已退出，停止重试。") from None
 
     def send(self, message):
-        self.process.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode())
-        self.process.stdin.flush()
+        # Large attachments can fill the pipe before next() gets to check the deadline.
+        data = memoryview((json.dumps(message, ensure_ascii=False) + "\n").encode())
+        fd = self.process.stdin.fileno()
+        os.set_blocking(fd, False)
+        with selectors.DefaultSelector() as ready:
+            ready.register(fd, selectors.EVENT_WRITE)
+            while data:
+                remaining = self.deadline - time.monotonic()
+                if remaining <= 0 or not ready.select(remaining):
+                    raise ModelCallError("Codex app-server 发送超时。", kind="timeout")
+                try:
+                    sent = os.write(fd, data)
+                except BlockingIOError:
+                    continue
+                if not sent:
+                    raise ModelCallError("Codex app-server 输入管道已关闭。")
+                data = data[sent:]
+
+    def _notify_reconnect(self):
+        tid, _ = self.reconnecting
+        if self.turn_id != tid:
+            raise ModelCallError("Codex 重连事件未通过回合核对。")
+        notify = reconnect_notice.get()
+        if notify is not None:
+            notify()
+
+    def _respect_reconnect_delay(self, failure):
+        if self.reconnecting is None:
+            return failure
+        tid, until = self.reconnecting
+        if tid != self.turn_id:
+            return ModelCallError("Codex 重连事件未通过回合核对。")
+        remaining = until - time.monotonic_ns()
+        if remaining > 0:
+            failure.retry_after_seconds = max(failure.retry_after_seconds or 0,
+                                              (remaining + 999_999_999) // 1_000_000_000)
+        return failure
+
+    def _wait_error(self):
+        if self.reconnecting is None:
+            return ModelCallError("Codex app-server 等待超时。", kind="timeout")
+        return self._respect_reconnect_delay(
+            ModelCallError("Codex 响应流中断，等待重连超时。", kind="stream_disconnected"))
+
+    def _handle_error(self, params):
+        tid = params.get("turnId")
+        error = params.get("error")
+        if (not self.thread_id or params.get("threadId") != self.thread_id
+                or not isinstance(tid, str) or not tid or self.turn_id not in (None, tid)
+                or type(params.get("willRetry")) is not bool or not isinstance(error, dict)):
+            raise ModelCallError("Codex 错误事件未通过回合核对。")
+        # Events may race the turn/start reply. Validate identities before publication.
+        if _denied(params):
+            raise ModelCallError("Codex 拒绝调用，请检查当前登录、额度与权限。")
+        failure = _overload(error, params) if params["willRetry"] else _terminal_failure(error, params)
+        if failure:
+            if self.turn_id is not None:
+                raise self._respect_reconnect_delay(failure)
+            self.early_error = (tid, failure)
+            return
+        if not params["willRetry"] or not _disconnect(error):
+            raise ModelCallError("Codex 模型回合失败，请检查当前登录、网络和模型可用性。")
+        # Let the CLI try to recover within the original turn. Its deadline never moves.
+        previous_tid, until = self.reconnecting or (tid, 0)
+        if previous_tid != tid:
+            raise ModelCallError("Codex 重连事件未通过回合核对。")
+        delay = _retry_delay(error, params, error["codexErrorInfo"]["responseStreamDisconnected"])
+        if delay:
+            until = max(until, time.monotonic_ns() + delay * 1_000_000_000)
+        self.reconnecting = (tid, until)
+        if self.turn_id is not None:
+            self._notify_reconnect()
 
     def next(self):
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
-            raise ModelCallError("Codex app-server 等待超时。")
+            raise self._wait_error()
         try:
             msg = self.events.get(timeout=remaining)
         except queue.Empty:
-            raise ModelCallError("Codex app-server 等待超时。") from None
+            raise self._wait_error() from None
         if not isinstance(msg, dict):
             raise ModelCallError("Codex app-server 已结束或协议异常。")
         method = msg.get("method")
         if method and "id" in msg:
             raise ModelCallError("Codex 请求额外的客户端能力，本角色无此权限。")
         params = msg.get("params", {})
+        if not isinstance(params, dict):
+            raise ModelCallError("Codex 事件参数无效。")
         if method and self.thread_id and params.get("threadId") not in (None, self.thread_id):
             raise ModelCallError("Codex 返回了其他线程的事件。")
+        if method == "error":
+            self._handle_error(params)
         if method in {"item/started", "item/completed"}:
             item = params.get("item", {})
             kind = item.get("type")
@@ -143,8 +299,17 @@ class Session:
                 counters = params.get("tokenUsage")
                 self.usage_turn_id = tid
                 self.usage = token_usage(counters.get("total") if isinstance(counters, dict) else None)
-        if method == "turn/completed":
-            self.finished = params.get("turn", {})
+        if method in {"turn/completed", "turn/failed"}:
+            if not self.thread_id or params.get("threadId") != self.thread_id:
+                raise ModelCallError("Codex 回合结束事件未通过线程核对。")
+            turn = params.get("turn", {})
+            if not isinstance(turn, dict):
+                raise ModelCallError("Codex 回合结束事件无效。")
+            self.final_envelope = params
+            if method == "turn/failed":
+                turn = {"status": "failed", "id": turn.get("id", params.get("turnId")),
+                        "error": turn.get("error", params.get("error"))}
+            self.finished = turn
         return msg
 
     def observed_usage(self):
@@ -162,6 +327,9 @@ class Session:
             if msg.get("id") != self.seq:
                 continue
             if "error" in msg:
+                failure = _overload(msg["error"], rpc=True)
+                if failure:
+                    raise self._respect_reconnect_delay(failure)
                 raise ModelCallError(f"Codex 拒绝了 {method} 请求，请检查 CLI 版本及账户。")
             return msg.get("result") or {}
 
@@ -211,9 +379,24 @@ class Session:
             "outputSchema": schema, **({"effort": effort} if effort is not None else {})})
         turn_started_at = utc_now()
         self.turn_id = start["turn"]["id"]
+        if not isinstance(self.turn_id, str) or not self.turn_id:
+            raise ModelCallError("Codex 未返回有效回合编号。")
+        if self.reconnecting is not None:
+            self._notify_reconnect()
+        if self.early_error:
+            tid, failure = self.early_error
+            if tid != self.turn_id:
+                raise ModelCallError("Codex 错误事件未通过回合核对。")
+            raise self._respect_reconnect_delay(failure)
+        if start["turn"].get("status") == "failed":
+            self.finished = start["turn"]
         while self.finished is None:
             self.next()
         turn_ended_at = utc_now()
+        if self.finished.get("id") == self.turn_id and self.finished.get("status") == "failed":
+            failure = _terminal_failure(self.finished.get("error"), self.finished, self.final_envelope or {})
+            if failure:
+                raise self._respect_reconnect_delay(failure)
         if self.finished.get("id") != self.turn_id or self.finished.get("status") != "completed":
             raise ModelCallError("Codex 模型回合未完成，请检查当前登录、网络和模型可用性。")
         try:

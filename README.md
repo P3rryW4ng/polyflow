@@ -6,9 +6,11 @@
 
 ## 安装与使用
 
-需要 macOS、Python 3.11+、Git、Codex 和已登录的 Codex CLI。从与[发行包](https://github.com/P3rryW4ng/polyflow/releases)相同的标签安装完整的 [Skill 目录](skills/polyflow)，在普通聊天发送 `$polyflow on`，按 Codex 提示批准安装。从 v0.1.4 升级请先替换整份 Skill，再用同一条命令更新运行时。[安装 Skill 与首次开启](docs/guide.md#从普通-codex-聊天开启)
+需要 macOS、Python 3.11+、Git、Codex 和已登录的 Codex CLI。从与[发行包](https://github.com/P3rryW4ng/polyflow/releases)相同的标签安装完整的 [Skill 目录](skills/polyflow)，在普通聊天发送 `$polyflow on`，按 Codex 提示批准安装。从 v0.2.0 或更早版本升级请先替换整份 Skill，再用同一条命令更新运行时。[安装 Skill 与首次开启](docs/guide.md#从普通-codex-聊天开启)
 
-**v0.2.0 默认自动模式**　在展馆示例根目录开启新聊天，发送 `$polyflow on`，核对项目后把一份或多份需求资料放在同一条消息里发出。Polyflow 在原聊天报告工单号、测试和终审结果。若有业务歧义，它会先提问。[自动模式与限制](docs/guide.md#文档自动模式)
+**v0.2.1 候选 · 进度通知**　发出需求后，在同一聊天回合收到岗位切换、等待重试、评审退回和完成通知。随时用 `$polyflow status` 查看用时和下一步。需同时更新 Skill 和运行时。[升级与使用](docs/guide.md#从-v020-升级到-v021)
+
+**文档自动模式**　在展馆示例根目录开启新聊天，发送 `$polyflow on`，核对项目后把一份或多份需求资料放在同一条消息里发出。Polyflow 在原聊天报告工单号、测试和终审结果。若有业务歧义，它会先提问。[自动模式与限制](docs/guide.md#文档自动模式)
 
 先试配送文案，可以从发行包复制 TypeScript 示例，用 Node.js 和 npm 跑一张「今天发货」工单。[TypeScript 示例与回执](docs/guide.md#试跑-typescript-配送示例)
 

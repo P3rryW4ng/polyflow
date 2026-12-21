@@ -278,7 +278,8 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
                 raise
             finally:
                 if len(rooms.calls) > index:
-                    record["model_call_index"] = index
+                    # Transport retries are distinct calls. Validate the actual responding attempt.
+                    record["model_call_index"] = len(rooms.calls) - 1
             record["output_sha256"] = sha(canonical(response))
             try:
                 checked = validate(response)

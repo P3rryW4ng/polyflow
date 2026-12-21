@@ -293,10 +293,11 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
                 lines.append("基线调用链（静态分析） " + " → ".join(trace["functions"]))
             else:
                 lines.append("基线调用链未能确认。")
-    if not confirmation or code:
+    if code or (not confirmation and state != "running"):
         lines.append(f"代码保存位置：{code or UNKNOWN}")
-    lines.append(f"原工作区写回：{writeback}")
-    if not confirmation and (not subject or subject["kind"] != "patch_snapshot"):
+    if state != "running" or writeback != UNKNOWN:
+        lines.append(f"原工作区写回：{writeback}")
+    if state != "running" and not confirmation and (not subject or subject["kind"] != "patch_snapshot"):
         lines.extend((f"候选提交：{candidate or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
                       f"终审提交：{review_commit or ('无' if phase == BASELINE_DONE else UNKNOWN)}"))
     if copy:
@@ -309,7 +310,7 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
             if regression.get("status") != "passed":
                 phase = "copy_regression_failed"
                 lines[0] = "副本已写入，回归未通过或未完成"
-    else:
+    elif confirmation or state != "running":
         lines.append("自动模式不会写回。" if automatic else
                      "本次确认不授权写回。" if confirmation else f"写回目标：{target or UNKNOWN}")
     reply = "\n".join(lines)

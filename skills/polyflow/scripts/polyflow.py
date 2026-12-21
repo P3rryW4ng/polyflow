@@ -374,7 +374,31 @@ def bound_command(root, identity, args):
     return show_mode(result, preview_only) if args.command == "status" else result
 
 
-def wait_for_job(root, identity, run_ids):
+def _updates(result, after):
+    # The cursor belongs to this observer. Reading status never consumes an event.
+    if not result["enabled"]:
+        return {**{k:result[k] for k in ("run_id","job_state","enabled","chat_id")},
+                "notifications":[], "cursor":after}
+    progress = result.get("progress")
+    if progress is None:
+        if after and result["job_state"] != "archived":
+            raise ValueError("当前工单缺少进度记录，不能沿用这个游标。")
+        return {**result, "notifications": [], "cursor": after}
+    events, cursor = progress["events"], progress["cursor"]
+    if (cursor != len(events) or after > cursor or
+            any(e["seq"] != i for i,e in enumerate(events, 1))):
+        raise ValueError("进度游标与当前工单不一致。")
+    # Only send new public events to the host model. Omit earlier events on every poll.
+    updates = {"notifications":events[after:], "cursor":cursor}
+    if result["job_state"] == "running":
+        return {**{key:result[key] for key in ("run_id","job_state","enabled","active_roles","chat_id")},
+                **updates}
+    return {**result, **updates, "progress":{k:v for k,v in progress.items() if k != "events"}}
+
+
+def wait_for_job(root, identity, run_ids, after=None):
+    if after is not None and (type(after) is not int or after < 0):
+        raise ValueError("--after 须为非负整数。")
     try:
         run_id, = run_ids
         if str(UUID(run_id)) != run_id:
@@ -389,9 +413,13 @@ def wait_for_job(root, identity, run_ids):
         if result["run_id"] != run_id:
             raise ValueError("当前聊天绑定的工单与等待的工单不一致。")
         remaining = deadline - time.monotonic()
+        if after is not None:
+            result = _updates(result, after)
+            if result["notifications"] or not result["enabled"]:
+                return result
         if result["job_state"] != "running" or remaining <= 0:
             return result
-        time.sleep(min(2, remaining))
+        time.sleep(min(0.5 if after is not None else 2, remaining))
 
 
 def main():
@@ -412,6 +440,7 @@ def main():
     wait = commands.add_parser("wait")
     wait.add_argument("--run-id", action="append", required=True, help="当前聊天已绑定的工单号")
     commands.add_parser("off")
+    wait.add_argument("--after", type=int, help="只读等待该工单在指定序号之后的进度通知。")
     commands.add_parser("roles")
     strategy = commands.add_parser("set-role-strategy")
     strategy.add_argument("role")
@@ -453,7 +482,7 @@ def main():
         elif args.command == "activate":
             result = activate(root, identity, args.workspace, args.sha256, args.preview_only, writeback_copy)
         elif args.command == "wait":
-            result = wait_for_job(root, identity, args.run_id)
+            result = wait_for_job(root, identity, args.run_id, args.after)
         else:
             # Activation must not change the selected mode between reading it and dispatching a job.
             dispatch = args.command in {"start", "answer", "confirm-preview", "preview-copy", "confirm-copy", "retry-copy",

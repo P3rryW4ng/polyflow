@@ -2,7 +2,7 @@
 
 [返回快速入门](../README.md) · [English](guide.en.md)
 
-## v0.2.0 使用范围
+## 版本与使用范围
 
 先核对[正式安装与升级步骤](#从普通-codex-聊天开启)。以下文档自动模式、只读预览、原单确认和副本回归需要 v0.2.0 的完整 Skill 和运行时。若 GitHub Latest 仍为 v0.1.4，请使用该版本的[指南](https://github.com/P3rryW4ng/polyflow/blob/v0.1.4/docs/guide.md)。
 
@@ -168,6 +168,12 @@ v0.2.0 普通工单默认按功能开发。明确要求先复现再修复时，�
 
 运行时来自 [GitHub Releases](https://github.com/P3rryW4ng/polyflow/releases)，默认安装到 `~/.local/share/polyflow`。公开安装使用同一 Release 的清单和 ZIP。本地构建测试只验证本地包。
 
+### 从 v0.2.0 升级到 v0.2.1
+
+**发布前仅使用隔离候选包。** 正式发布后，先备份旧 Skill 到技能目录之外，再用对应标签的完整 `skills/polyflow` 替换，包含 `SKILL.md` 和 `scripts/polyflow.py`。仅更新运行时，旧 Skill 仍会在文字派单后结束回合。
+
+在原聊天发送 `$polyflow on`，确认目标版本为 0.2.1 再授权。核对升级前后的聊天、项目和工单号。升级不重派任务，也不会补造历史事件。已有执行器继续使用启动时的运行时。新单的提醒见[聊天跟进](#在聊天里跟进工单)。若当前聊天仍在运行，先等该回合结束再更换 Skill。
+
 ### 从 v0.1.4 升级到 v0.2.0
 
 先将整个旧 Skill 备份到技能目录以外，用 v0.2.0 同一来源的完整目录替换，包含 `SKILL.md` 和 `scripts/polyflow.py`。普通聊天默认检查 Latest，待发布时只在隔离目录使用同一候选包。回到原聊天发送 `$polyflow on`，核对来源、目标版本和安装位置再授权。用 `$polyflow status` 比较原工单号和交付状态。重复开启应复用运行时。升级不会替你重跑受阻工单或确认写回。要切换项目，请另开聊天。
@@ -190,6 +196,38 @@ v0.1.4 支持普通工单在同一聊天答复。派单时可附上已登记项�
 v0.1.4 在 macOS 上验证了已登记构建环境、一个直接变更模块的 Gradle Debug 单测，以及原聊天、原工单的一轮返工。先准备匹配项目 Wrapper 的 Gradle、JDK、Android SDK 和本机离线依赖。需要固定项目属性和本地锁定 Git 依赖时，在项目状态目录执行 `python3 manage.py --state STATE register-android-gradle PROFILE.json`。依赖提交按业务基线的锁文件校验。
 
 单测通过、终审退回后，在原聊天发送「按终审意见继续修复」。重复发送沿用同一轮返工。独立测试者先在原版和退回候选执行同一个新反例，确认行为差异后才派开发。修正候选重新执行模块单测，包括首轮全部用例和新增反例。用 `$polyflow status` 查看首轮意见、修复说明和重新绑定的终审证据。实测范围为模块 JUnit 单测。设备验证有独立的维护流程。[实测范围](roadmap.md#v014-已发布能力) · [构建环境与测试绑定](architecture.md#哪些判断由程序做)
+
+## 在聊天里跟进工单
+
+**本地候选，需搭配同一份源码的 Skill 和运行时。** 正式 v0.2.0 不含本节的逐步通知。
+
+在普通聊天开启 `$polyflow on`，然后发送需求或文档。例如「请把发货天数为整数 0 时的提示改成『今天发货』，其他输入沿用现有行为。」聊天先显示工单号，随后在本轮主动报告岗位交接、断流重连、等待重试、测试结果、评审退回和最终交付状态。连续变化可能合并成一条消息。没有变化时不会反复提醒。需要业务决定时直接回答问题。
+
+随时发 `$polyflow status` 可看在岗人员、模型、本次用时、下一步及重试与返工次数。等待时看原因和倒计时。多岗并行时分别列出。测试结果只引用已收集的实际计数。终审通过后仍需另外确认写回。
+
+- 主聊天短时重连期间，已启动的工单可以继续。聊天恢复跟进后，从上次已报序号补读。手动查状态不会吃掉消息。
+- 关掉聊天、停止当前回合或发 `$polyflow off` 后，不会继续在窗口里提醒。原单不因此取消。回到原聊天用 `$polyflow status` 查看。宿主本身过载时，Polyflow 无法替它选择主聊天模型或保证消息即时送达。
+- [本地验证](../examples/model-recovery/README.md#观察普通文字工单)使用 `python3 -IB examples/model-recovery/run.py --progress`。Skill 内部的 `wait --run-id <工单号> --after <已报序号>` 只读取新增事件，普通使用无需输入该命令。
+
+## 协调者超时或服务器繁忙
+
+**限本地候选，尚未发布。** 已受理工单的 Codex 岗位会自行等待。输入 `$polyflow status` 可以查看失败原因、当前尝试次数、下一次调用的模型和剩余秒数。无需再次发需求。没有备用授权时，只重试主模型一次。已授权时，主模型两次失败后可以再用备用模型一次。下一项任务仍从主模型开始。
+
+要给协调者配置备用模型，先将 `STATE` 设为已登记项目的状态目录。用第一条命令查目录，选两个不同的 Codex 具体模型编号，分别设为 `PRIMARY`、`BACKUP`，再运行后两条命令。
+
+```sh
+python3 manage.py --state "$STATE" models
+python3 manage.py --state "$STATE" set coordinator codex "$PRIMARY" --fallback-model "$BACKUP"
+python3 manage.py --state "$STATE" roles
+```
+
+可用 `python3 manage.py --state "$STATE" set coordinator codex "$PRIMARY" --clear-fallback` 取消授权。MCP 对应 `set_roles` 指定岗位的 `fallback_model`，传 `null` 清除。只影响新工单。更换主模型或后端会清除旧授权。
+
+有明确等待秒数或毫秒数时按提示等待，至少 1 秒。没有提示时依次等待 5 秒、10 秒。单次岗位调用累计计划等待上限为 600 秒，超出即停止。鉴权、配额、限流、协议或交付错误不会触发模型切换。查看 `get_usage` 中的 `technical_retry_calls` 和 `retry_wait_ms`，可区分模型重试与业务返工。
+
+收到明确的响应流中断通知时，先允许 Codex 在原回合重连。重复断流不会延长岗位期限。重连未成功时保留仍有效的等待要求，再按次数和等待上限处理。
+
+[离线复现](../examples/model-recovery/README.md)覆盖同一执行器内的恢复。主聊天连不上服务、执行器已退出或旧工单已结束时，这项功能无法接管。
 
 ## 试跑 TypeScript 配送示例
 

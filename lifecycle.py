@@ -96,6 +96,8 @@ def progress(snapshot):
     if phase == "running":
         active = snapshot.get("active_roles") or []
         phase = "executing" if active else "preparing_or_checking"
+        if not active and any(item["phase"] == "waiting" for item in snapshot.get("model_recovery", ())):
+            phase = "waiting_for_model"
     elif phase == "finished":
         phase = report.get("status", "finished")
         checked = snapshot.get("handoff", {}).get("phase")

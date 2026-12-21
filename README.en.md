@@ -6,9 +6,11 @@ Describe a feature in one Codex chat. Polyflow is a local Python scheduler that 
 
 ## Install and run
 
-Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete [Skill directory](skills/polyflow) from the tag matching the [release](https://github.com/P3rryW4ng/polyflow/releases). Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. When upgrading from v0.1.4, replace the entire Skill first and use the same command to update the runtime. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
+Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete [Skill directory](skills/polyflow) from the tag matching the [release](https://github.com/P3rryW4ng/polyflow/releases). Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. When upgrading from v0.2.0 or earlier, replace the entire Skill first and use the same command to update the runtime. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
 
-**Automatic mode in v0.2.0** Open a new chat at the gallery project root and send `$polyflow on`. Check the detected project, then attach one or more documents in a single message. Polyflow reports the job ID, tests and review in that chat. It asks for clarification if a business decision is missing. [Automatic mode and limits](docs/guide.en.md#automatic-document-mode)
+**v0.2.1 candidate · Progress updates** After dispatch, the same chat turn reports role changes, retry delays, review feedback and completion. Check elapsed time and the next action with `$polyflow status`. Update both the Skill and the runtime. [Upgrade and usage](docs/guide.en.md#upgrade-from-v020-to-v021)
+
+**Automatic document mode** Open a new chat at the gallery project root and send `$polyflow on`. Check the detected project, then attach one or more documents in a single message. Polyflow reports the job ID, tests and review in that chat. It asks for clarification if a business decision is missing. [Automatic mode and limits](docs/guide.en.md#automatic-document-mode)
 
 To try a shipping message change, copy the bundled TypeScript example and run a job with Node.js and npm. [TypeScript example and receipts](docs/guide.en.md#try-the-typescript-shipping-example)
 
