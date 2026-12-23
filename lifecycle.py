@@ -18,12 +18,40 @@ def review_attempt(record):
     return checkpoint.get("attempt", 2) if checkpoint else 1
 
 
+# Each continuation retains the earlier pins, but only the newest owns the live status.
+OFFLINE_STAGES = ("_android_slice", "_android_batch", "_android_entry")
+_OFFLINE_DIRS = {"_android_slice":"android-slices", "_android_batch":"android-batches",
+                 "_android_entry":"android-entries"}
+
+
+def offline_stage(record):
+    return next((stage for stage in reversed(OFFLINE_STAGES) if stage in record), None)
+
+
 def artifacts(job, record, version=1):
     """Resolve the current delivery from persisted identity, never a caller's path."""
     if type(version) is not int or version < 1:
         raise ValueError("工单版本无效。")
     if version > 1:
         out = job / f"revision-v{version}" / "artifacts"
+    elif stage := offline_stage(record):
+        import re
+        frozen = record[stage]
+        if not isinstance(frozen, dict) or not isinstance(frozen.get("pin_id"), str):
+            raise ValueError("Android 子任务检查点无效。")
+        key, number = frozen["pin_id"], frozen.get("attempt")
+        if not re.fullmatch("[0-9a-f]{64}", key) or type(number) is not int or number < 1:
+            raise ValueError("Android 子任务检查点或轮次无效。")
+        root = job / _OFFLINE_DIRS[stage] / key
+        # The original slice format placed attempt 1 directly under its pin.
+        out = (root if stage == "_android_slice" and number == 1 else root/f"attempt-{number}")/"artifacts"
+    elif record.get("_discovery"):
+        import re
+        frozen = record["_discovery"]
+        key, number = frozen["checkpoint_id"], frozen["attempt"]
+        if not re.fullmatch("[0-9a-f]{64}", key) or type(number) is not int or number < 1:
+            raise ValueError("发现检查点或轮次无效。")
+        out = job/"android-discovery"/key/f"attempt-{number}"
     elif record.get("_copy_repair"):
         out = job / "confirmed" / "repair" / "artifacts"
     elif record.get("_confirmed_preview"):
@@ -41,6 +69,8 @@ def artifacts(job, record, version=1):
 
 
 def review_action(record):
+    if offline_stage(record):
+        return None
     report = record.get("result", {})
     if record.get("_review_repair") and (
         record["state"] == "failed" or report.get("status") == "blocked"

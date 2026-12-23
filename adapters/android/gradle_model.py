@@ -1,5 +1,6 @@
 """Query the main Gradle project model from a locked, disposable source snapshot."""
 from contextlib import contextmanager
+from collections import Counter
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import tarfile
 import tempfile
 
 from android_discovery import DiscoveryError, MODULE_NAME, git, signature_text
+from android_engine import WorkflowError, allowed_edit, git as batch_git
 from gradle_runner import execute_sandboxed
 
 
@@ -18,6 +20,8 @@ INIT_SCRIPT = Path(__file__).resolve().with_name("project_model.init.gradle")
 PREFIX = "POLYFLOW_GRADLE_MODEL="
 LOCKFILES = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml")
 UNIT_TEST = re.compile(r"test(?:[A-Z][A-Za-z0-9]*UnitTest)?")
+# The legacy selector sees up to six 220-character snippets per file.
+INLINE_MATCH_LIMIT = 32
 
 
 def local_dependency_roots(repo, base):
@@ -191,40 +195,233 @@ def _model_sources(project):
     return {key:sorted(set(values)) for key,values in roots.items()}
 
 
-def _tracked_sources(repo, base):
-    tracked = git(repo,"ls-tree","-r","--name-only","-z",base).decode().split("\0")
-    return {p for p in tracked if p.endswith((".kt",".java",".xml")) and p.isascii()}
+def _catalog_files(repo, base, model):
+    """Index only tracked regular files owned by an editable main-build source set."""
+    owners = {}
+    for project in model["projects"]:
+        for kind, roots in _model_sources(project).items():
+            for root in roots:
+                owners[root] = (project["path"], kind)
+    files = {}
+    names = set()
+    for entry in git(repo, "ls-tree", "-r", "-l", "-z", base).split(b"\0"):
+        if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+            continue
+        info, raw = entry.split(b"\t", 1)
+        if not raw.isascii() or not raw.endswith((b".kt", b".java", b".xml")):
+            continue
+        path = raw.decode("ascii")
+        for parent in PurePosixPath(path).parents:
+            root = parent.as_posix()
+            if root not in owners:
+                continue
+            name, kind = owners[root]
+            role = "developer" if kind == "production" else "tester"
+            try:
+                if allowed_edit(path, [root], role):
+                    if path.casefold() in names:
+                        raise DiscoveryError("候选源码存在大小写别名，请先核实模块目录。")
+                    names.add(path.casefold())
+                    _, _, oid, size = info.split()
+                    if int(size) <= 12_000_000:  # Same file limit as android_engine.snapshot.
+                        files[path] = (name, kind, oid, int(size))
+            except WorkflowError:
+                # The Android editor rejects private paths and unsupported names.
+                pass
+            break
+    return files
 
 
-def _matches(repo, base, paths, text):
-    # Match distinctive literals already in the actual requirement. Do not infer a Gradle
-    # path from a similarly named file in an included build.
-    tokens={term for term in re.findall(r"\b[A-Za-z][A-Za-z0-9_]{3,}\b", text)
-            if "_" in term or any(char.isupper() for char in term[1:])}
-    if not paths or not tokens:
-        return {}
-    pattern="(^|[^[:alnum:]_])("+"|".join(sorted(tokens))+")([^[:alnum:]_]|$)"
-    matches={}
-    raw=git(repo,"grep","-I","-i","-l","-z","-E","-e",pattern,base,"--",*paths,allowed=(0,1))
-    for ref in sorted(raw.decode().split("\0")):
-        if not ref:
-            continue
-        _, path=ref.split(":",1)
-        if not path.endswith((".kt",".java",".xml")):
-            continue
-        raw_lines=git(repo,"grep","-I","-i","-h","-n","-E","-e",pattern,base,"--",path,allowed=(0,1))
-        lines=[line[:220] for line in raw_lines.decode(errors="replace").splitlines()[:6]]
+def _identifiers(text):
+    return {t.lower() for t in re.findall(r"\b[A-Za-z][A-Za-z0-9_]{3,95}\b", text, re.ASCII)
+            if "_" in t or any(c.isupper() for c in t[1:])}
+
+
+WORD = re.compile(rb"\b[A-Za-z]\w{3,95}\b")
+
+
+def _source_batches(files):
+    batch, size = [], 0
+    for path, (_, _, oid, length) in files.items():
+        if batch and (len(batch) >= 1024 or size + length > 8_000_000):
+            yield batch
+            batch, size = [], 0
+        batch.append((path, oid, length))
+        size += length
+    if batch:
+        yield batch
+
+
+def _read_blobs(repo, files):
+    """Batch by validated object ID so special filenames never become pathspecs."""
+    for batch in _source_batches(files):
+        payload = b"".join(oid + b"\n" for _, oid, _ in batch)
+        raw = batch_git(repo, "cat-file", "--batch", data=payload, raw=True)
+        offset = 0
+        for path, oid, size in batch:
+            header = oid + b" blob " + str(size).encode("ascii") + b"\n"
+            start = offset + len(header)
+            end = start + size
+            if not raw.startswith(header, offset) or raw[end:end+1] != b"\n":
+                raise DiscoveryError("固定基线中的源码读取结果与目录记录不一致。")
+            if b"\0" not in raw[start:min(end, start+8192)]:
+                yield path, raw[start:end]
+            offset = end + 1
+        if offset != len(raw):
+            raise DiscoveryError("固定基线的批量源码读取结果包含未请求的数据。")
+
+
+# A qualified name in acceptance text can refer to a shared extension or type.
+# Keep declaration locations separate from keyword hits (including imports).
+QUALIFIED = re.compile(r"\b([A-Z]\w{1,80}\??)\.([A-Za-z_]\w{1,80})\b", re.ASCII)
+DECL = re.compile(rb"(?m)^[ \t]*(?:(?:public|internal|private|protected|inline|suspend|data|sealed|enum|open|abstract|value|override|final|actual|expect|static)[ \t]+)*"
+                  rb"(?:(?:object|class|interface|enum)[ \t]+(\w+)\b|fun[ \t]+(\w+\??\.\w+)[ \t]*\()")
+
+
+def _catalog_hits(repo, files, text):
+    """Collect matching identifiers once per file, never retain lines of source."""
+    terms = {t.encode("ascii") for t in _identifiers(text)}
+    qualified = QUALIFIED.findall(text)
+    targets = {name.encode("ascii") for owner, method in qualified
+               for name in (owner.rstrip("?"), owner+"."+method)}
+    hits, declarations = {}, []
+    if terms or targets:
+        for path, content in _read_blobs(repo, files):
+            found = terms.intersection(WORD.findall(content.lower()))
+            if found:
+                hits[path] = {t.decode("ascii") for t in found}
+            module, kind = files[path][:2]
+            if not targets or kind != "production" or not path.endswith((".kt",".java")):
+                continue
+            for match in DECL.finditer(content):
+                symbol = match[1] or match[2]
+                if symbol in targets:
+                    declarations.append(dict(module=module, path=path, symbol=symbol.decode("ascii"),
+                                             line=content.count(b"\n", 0, match.start())+1))
+    return hits, declarations
+
+
+def build_catalog(repo, base, model, requirement, acceptance, *, bound_paths=()):
+    """Local allowlist; only public_catalog's bounded projection goes to a model."""
+    catalog, _ = _index(repo, base, model, requirement, acceptance, bound_paths)
+    return catalog
+
+
+def _index(repo, base, model, requirement, acceptance, bound_paths):
+    validate_model(model)
+    files = _catalog_files(repo, base, model)
+    hits, declarations = _catalog_hits(repo, files, "\n".join([requirement, *acceptance]))
+    counts = Counter(t for terms in hits.values() for t in terms)
+    bound = set(bound_paths)
+    modules = {}
+    for row in model["projects"]:
+        roots = _model_sources(row)
+        modules[row["path"]] = dict(module=row["path"], directory=row["directory"],
+                                    test_tasks=sorted(row["tests"]), dependencies=sorted(set(row["dependencies"])),
+                                    production_roots=roots["production"], test_roots=roots["tests"],
+                                    production=[], tests=[], evidence={})
+
+    scores = {}
+    for path, (owner, kind, _, _) in files.items():
+        # Term frequency counts files, independent of repeated lines and module size.
+        # Exact filename and contract bindings win ties over incidental imports.
+        stem = PurePosixPath(path).stem.lower()
+        terms = sorted(hits.get(path, ()), key=lambda t: (counts[t], t))
+        scores[path] = (path in bound, sum(1 / counts[t] for t in terms),
+                        stem in terms or stem.removesuffix("test") in terms)
+        module = modules[owner]
+        module[kind].append(path)
+        evidence = (["binding"] if path in bound else []) + terms[:4]
+        if evidence:
+            module["evidence"][path] = evidence
+
+    def rank(path):
+        binding, relevance, named = scores[path]
+        return (-binding, -relevance, -named, path)
+
+    def priority(row):
+        best = min((rank(paths[0])[:3] for paths in (row["production"], row["tests"]) if paths),
+                   default=(0, 0, 0))
+        return (*best, row["module"])
+
+    for module in modules.values():
+        for kind, count in (("production", "production_count"), ("tests", "test_count")):
+            module[kind].sort(key=rank)
+            module[count] = len(module[kind])
+    catalog = dict(base_commit=base, modules=sorted(modules.values(), key=priority),
+                   term_file_counts=dict(sorted(counts.items())), declarations=declarations)
+    return catalog, files
+
+
+def public_catalog(catalog):
+    """Keep every module visible, allocating extra examples to stronger matches."""
+    modules = catalog["modules"]
+    rows = []
+    for item in modules:
+        row = {k:item[k] for k in ("module", "production_count", "test_count", "test_tasks", "dependencies")}
+        row.update(production=[], tests=[], evidence={})
+        rows.append(row)
+
+    def size(value):
+        return len(json.dumps(value, ensure_ascii=False))
+
+    limit = 80_000
+    if size(rows) > limit:
+        for row in rows:
+            for key in ("dependencies", "test_tasks"):
+                row[key+"_count"] = len(row[key])
+                row[key] = row[key][:3]
+    remaining = limit - size(rows)
+    if remaining < 0:
+        raise DiscoveryError("模块索引的名称或任务清单超出 80000 字符，请核对 Gradle 模型。")
+    for kind, index in (("production", 0), ("tests", 0), ("production", 1),
+                        ("production", 2), ("tests", 1), ("production", 3)):
+        for item, row in zip(modules, rows):
+            if index >= len(item[kind]):
+                continue
+            path = item[kind][index]
+            if index and path not in item["evidence"]:
+                continue
+            candidate = {**row, kind:row[kind]+[path]}
+            if path in item["evidence"]:
+                candidate["evidence"] = {**row["evidence"], path:item["evidence"][path]}
+            cost = size(candidate) - size(row)
+            if cost <= remaining:
+                row.update(candidate)
+                remaining -= cost
+    return rows
+
+
+def _matches(repo, files, identifiers):
+    """Reproduce the small selector's numbered snippets from the same fixed blobs."""
+    terms = {term.encode("ascii") for term in identifiers}
+    matches = {}
+    if not terms:
+        return matches
+    for path, content in _read_blobs(repo, files):
+        lines = []
+        for index, line in enumerate(content.splitlines(), 1):
+            if not terms.isdisjoint(WORD.findall(line.lower())):
+                lines.append((str(index) + ":" + line.decode(errors="replace"))[:220])
+                if len(lines) == 6:
+                    break
         if lines:
-            matches[path]=lines
+            matches[path] = lines
     return matches
 
 
-def scoped_plan(repo, base, model, requirement, acceptance, selector=None, *, bound_paths=()):
-    tracked=_tracked_sources(repo,base)
-    projects={row["path"]:row for row in model["projects"]}
-    roots={path:_model_sources(row) for path,row in projects.items()}
-    candidate_paths={file for scope in roots.values() for key in ("production","tests") for file in scope[key]}
-    matches=_matches(repo, base, sorted(candidate_paths), "\n".join([requirement,*acceptance]))
+def _selected(selection, options):
+    if isinstance(selection, dict):
+        option = next((o for o in options if o["module"] == selection.get("module")), None)
+        proof, reason = selection.get("evidence_files"), selection.get("reason")
+        if (option and isinstance(proof, list) and proof and all(isinstance(p, str) for p in proof)
+                and isinstance(reason, str) and reason.strip()
+                and set(proof) <= set(option["production"]) | set(option["tests"])):
+            return option, proof, reason
+    raise DiscoveryError("所选模块缺少实际主构建模型中的源码或测试依据。")
+
+
+def _inline_scope(projects, roots, tracked, matches, bound_paths, selector):
     options=[]
     for name,row in projects.items():
         scope=roots[name]
@@ -255,13 +452,36 @@ def scoped_plan(repo, base, model, requirement, acceptance, selector=None, *, bo
         if selector is None:
             raise DiscoveryError("实际 Gradle 模型包含多个匹配模块，需要结合源码和测试范围确认。",
                                  [{"module":option["module"]} for option in options[:12]])
-        selection=selector(options)
-        name=selection["module"]
-        option=next((o for o in options if o["module"]==name),None)
-        proof=selection["evidence_files"]
-        reason=selection["reason"]
-        if not option or not proof or not reason.strip() or not set(proof)<=set(option["production"])|set(option["tests"]):
-            raise DiscoveryError("所选模块缺少实际主构建模型中的源码或测试依据。")
+        return _selected(selector(options), options)
+    return option, proof, reason
+
+
+def _scope(repo, base, model, requirement, acceptance, selector, bound_paths, projects, roots):
+    # Determine breadth before fetching snippets. Only the callback may ask for
+    # code on a broad request; the legacy inline prompt is never materialized.
+    catalog, files = _index(repo, base, model, requirement, acceptance, bound_paths)
+    rows = catalog["modules"]
+    candidates = {p for row in rows for p in row["evidence"]}
+    ambiguous = not candidates and sum(bool(row["production"] and row["test_tasks"]) for row in rows) > 1
+    layered = getattr(selector, "layered", None)
+    if callable(layered) and (len(candidates) > INLINE_MATCH_LIMIT or ambiguous):
+        item, proof, reason = _selected(layered(catalog), rows)
+        if len(proof) > 12:
+            raise DiscoveryError("分层发现的模块依据超过 12 个文件，请缩小选择范围。")
+        selected = set(proof)
+        option = {"module": item["module"], "production": selected.intersection(item["production"]),
+                  "tests": selected.intersection(item["tests"])}
+        return files, option, proof, reason
+    matches = _matches(repo, {p:files[p] for p in sorted(candidates)}, catalog["term_file_counts"])
+    return files, *_inline_scope(projects, roots, files, matches, bound_paths, selector)
+
+
+def scoped_plan(repo, base, model, requirement, acceptance, selector=None, *, bound_paths=()):
+    projects={row["path"]:row for row in model["projects"]}
+    roots={path:_model_sources(row) for path,row in projects.items()}
+    tracked, option, proof, reason = _scope(repo, base, model, requirement, acceptance, selector,
+                                           bound_paths, projects, roots)
+    name=option["module"]
     row=projects[name]
     task=choose_test(row)
     production=[p for p in roots[name]["production"] if any(f.startswith(p+"/") for f in tracked)]
@@ -276,8 +496,8 @@ def scoped_plan(repo, base, model, requirement, acceptance, selector=None, *, bo
     for test in option["tests"]:
         name_hint=Path(test).stem.removesuffix("Test").removesuffix("Tests")
         focus.update(f for f in tracked if Path(f).stem==name_hint and any(f.startswith(p+"/") for p in production))
-    signatures = {path:signature_text(path, git(repo,"show",f"{base}:{path}").decode())
-                  for path in sorted(focus)[:12] if path.endswith((".kt",".java"))}
+    signature_files = {p:tracked[p] for p in sorted(focus)[:12] if p.endswith((".kt",".java"))}
+    signatures = {path:signature_text(path, content.decode()) for path, content in _read_blobs(repo, signature_files)}
     return {"production_roots":production,"review_production_roots":production,"test_roots":tests,
             "public_files":[],"api_signatures":signatures,"build_files":[build],"modules":[name],
             "dependencies":{project:info["dependencies"] for project,info in projects.items()},

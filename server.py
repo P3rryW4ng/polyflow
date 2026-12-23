@@ -470,6 +470,266 @@ def resume_android_repair(run_id, retry_of=None):
     return status(run_id)
 
 
+def resume_android_discovery(run_id, checkpoint_id=None, base_commit=None):
+    """Preview, or pin this precise blocked job for a draft-only discovery retry."""
+    from android_discovery_checkpoint import freeze
+    from archive_job import archive_index, job_lock
+    from common import git, utc_now
+    job, config = job_dir(run_id), load_config()
+    if (checkpoint_id is None) != (base_commit is None):
+        raise ValueError("须同时指定检查点与完整原基线。")
+    with job_lock(job):
+        if archive_index(job, config) is not None:
+            raise ValueError("归档工单不能继续发现。")
+        request, current = read_json(job/"request.json"), read_json(job/"status.json")
+        lifecycle.check_request(current, request)
+        if binding(request["config"]) != binding(config):
+            raise ValueError("只能继续本项目的原工单。")
+        if lifecycle.offline_stage(current):
+            raise ValueError("当前已有 Android 子任务，不能重新启动模块发现。")
+        prior = current.get("_discovery")
+        if (prior and checkpoint_id and base_commit == prior["base_commit"]
+                and checkpoint_id in (prior["checkpoint_id"], prior.get("retry_id"))):
+            return _live_status(job, config, request)
+        if current["state"] == "running":
+            raise ValueError("工单正在运行，不得重复派单。")
+        with (job/"active.lock").open("r") as active:
+            try:
+                fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("执行器仍在使用此工单。") from None
+            if prior:
+                from android_discovery_checkpoint import load_frozen
+                if current["state"] != "failed" and current.get("result", {}).get("status") != "blocked":
+                    raise ValueError("发现已完成，不能重复启动。")
+                load_frozen(job, request, prior)
+                # A technical retry must explicitly bind the new failure too.
+                root = job/"android-discovery"/prior["checkpoint_id"]
+                original = read_json(root/"prior-status.json")
+                checkpoint = {**freeze(job, request, original), "attempt":prior["attempt"] + 1}
+            else:
+                original = current
+                checkpoint = {**freeze(job, request, current), "attempt":1}
+            key = lifecycle.request_digest([checkpoint["checkpoint_id"], lifecycle.request_digest(current)])
+            if prior:
+                checkpoint["retry_id"] = key
+            token = checkpoint.get("retry_id",checkpoint["checkpoint_id"])
+            head = git(config["workspace"], "rev-parse", "HEAD").stdout.decode().strip()
+            if checkpoint_id is None:
+                return dict(run_id=run_id, checkpoint_id=token, head=head, draft_only=True,
+                            **{k:checkpoint[k] for k in ("base_commit","acceptance_count","clarification_count","attempt")})
+            if token != checkpoint_id or checkpoint["base_commit"] != base_commit:
+                raise ValueError("发现检查点或基线不一致，请重新预览。")
+            checkpoint.update(started_at=utc_now(), head_at_start=head)
+            folder = lifecycle.artifacts(job, {"_discovery":checkpoint})
+            # An interrupted preparation may have persisted the inputs but not
+            # the running status yet. Never reuse a directory with worker output.
+            folder.mkdir(parents=True, exist_ok=True)
+            expected = {"checkpoint.json","prior-failure.json"} if prior else {"checkpoint.json"}
+            if any(p.name not in expected for p in folder.iterdir()):
+                raise ValueError("发现目录已有执行结果，不能覆盖。")
+            from archive_job import _data
+            previous = folder/"prior-failure.json" if prior else folder.parent/"prior-status.json"
+            if previous.exists() or previous.is_symlink():
+                if json.loads(_data(previous)) != (current if prior else original):
+                    raise ValueError("发现目录中的原状态不一致。")
+            else:
+                save_json(previous, current if prior else original)
+            marker = folder/"checkpoint.json"
+            if marker.exists() or marker.is_symlink():
+                prepared = json.loads(_data(marker))
+                if any(prepared.get(k) != v for k,v in checkpoint.items() if k not in ("started_at","head_at_start")):
+                    raise ValueError("发现目录中的准备记录不一致。")
+            save_json(marker, checkpoint)
+            initial = lifecycle.continue_job(current, "discovery_resume", _discovery=checkpoint)
+            initial["_meter"].setdefault("events", [])
+            save_json(job/"status.json", initial)
+            _launch_worker(job, active, initial)
+    return status(run_id)
+
+
+def resume_android_slice(run_id, pin_id=None, base_commit=None, focus_id=None):
+    """Preview or run one offline slice of a frozen development draft under the same job."""
+    return _resume_android_offline(run_id, pin_id, base_commit, "_android_slice", focus_id=focus_id)
+
+
+def resume_android_batch(run_id, pin_id=None, base_commit=None):
+    """Classify the remaining criteria and run the offline subset under one approval."""
+    return _resume_android_offline(run_id, pin_id, base_commit, "_android_batch")
+
+
+def resume_android_entry(run_id, pin_id=None, base_commit=None):
+    """Select a real cross-module caller from the approved batch's pending integrations."""
+    return _resume_android_offline(run_id, pin_id, base_commit, "_android_entry")
+
+
+_BATCH_PIN_FIELDS = ("base_commit", "module", "acceptance_count", "clarification_count",
+                     "prior_change_id", "prior_evidence_id")
+
+
+_OFFLINE_FIELDS = {
+    "_android_slice": ("focus_id", "base_commit", "module", "draft_sha256", "acceptance_ids",
+                       "acceptance_count", "clarification_count"),
+    "_android_batch": _BATCH_PIN_FIELDS,
+    "_android_entry": (*_BATCH_PIN_FIELDS, "integration_count"),
+}
+_OFFLINE_RESULT = {"_android_slice":"slice_passed", "_android_batch":"batch_passed", "_android_entry":"entry_passed"}
+_NEXT_ANDROID_STAGE = {"development_draft":"_android_slice", "slice_passed":"_android_batch",
+                       "batch_passed":"_android_entry"}
+
+
+def _next_android_stage(record):
+    report = record.get("result", {})
+    stage = _NEXT_ANDROID_STAGE.get(report.get("status"))
+    if stage == "_android_entry" and not any(row["category"] == "integration" for row in report.get("coverage", ())):
+        return None
+    return stage
+
+
+def continue_android_offline(run_id, expected_attempt=None):
+    """Advance a verified offline checkpoint on the same job, without write-back."""
+    if expected_attempt is not None and (type(expected_attempt) is not int or expected_attempt < 2):
+        raise ValueError("重新验证跨模块入口须使用状态返回的轮号。")
+    _resume_android_offline(run_id, None, None, None, sequence=True, expected_attempt=expected_attempt)
+    return status(run_id)
+
+
+def _offline_engine(stage):
+    if stage == "_android_entry":
+        import android_entry as engine
+    elif stage == "_android_batch":
+        import android_batch as engine
+    elif stage == "_android_slice":
+        import android_slice as engine
+    else:
+        raise ValueError("未知的 Android 离线验收阶段。")
+    return engine
+
+
+def _resume_android_offline(run_id, pin_id, base_commit, checkpoint, *, focus_id=None,
+                            sequence=False, in_worker=False, expected_attempt=None):
+    from android_draft_pin import freeze_draft, load_draft
+    from archive_job import archive_index, job_lock, _json, _regular
+    from common import utc_now
+
+    if (pin_id is None) != (base_commit is None):
+        raise ValueError("须同时指定子任务检查点和完整原基线。")
+    job, config = job_dir(run_id), load_config()
+    with job_lock(job):
+        if archive_index(job, config) is not None or _revision_numbers(job):
+            raise ValueError("归档或多版本工单不能从此入口继续。")
+        request, current = _json(job/"request.json"), _json(job/"status.json")
+        lifecycle.check_request(current, request)
+        if binding(request["config"]) != binding(config) or current.get("run_id") != run_id:
+            raise ValueError("工单与登记项目不一致。")
+        if sequence:
+            if expected_attempt is not None:
+                checkpoint = lifecycle.offline_stage(current)
+                if checkpoint != "_android_entry" or not current.get("_android_sequence"):
+                    raise ValueError("原单没有从普通聊天接入的跨模块入口记录。")
+                previous_attempt = current[checkpoint]["attempt"]
+                if expected_attempt <= previous_attempt:
+                    return
+                if expected_attempt != previous_attempt + 1:
+                    raise ValueError("跨模块入口的重验轮号已改变，请重新查看状态。")
+            elif not in_worker and current.get("_android_sequence"):
+                return  # The same continuation is a read, including after it finishes.
+            else:
+                if current["state"] != "finished":
+                    raise ValueError("离线续办需要已完成并可核对的原单检查点。")
+                checkpoint = _next_android_stage(current)
+                if checkpoint is None or not current.get("_discovery"):
+                    raise ValueError("原单没有可继续的 Android 离线检查点。")
+        stages = lifecycle.OFFLINE_STAGES
+        position = stages.index(checkpoint)
+        earlier = stages[:position]
+        if any(k in current for k in stages[position+1:]):
+            raise ValueError("已有后续验收记录，不能通过旧入口重复启动。")
+        prior = current.get(checkpoint)
+        if prior:
+            if not earlier and focus_id != prior.get("focus_id"):
+                raise ValueError("验收编号与已确认的子任务不一致。")
+            if (pin_id and base_commit == prior["base_commit"]
+                    and pin_id in (prior["pin_id"], prior.get("retry_id"))):
+                return _live_status(job, config, request)
+        if current["state"] == "running":
+            raise ValueError("工单正在运行，不能重复启动。")
+        _regular(job/"active.lock")
+        with contextlib.nullcontext() if in_worker else (job/"active.lock").open("rb") as active:
+            if not in_worker:
+                try:
+                    fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise ValueError("执行器仍在使用此工单。") from None
+            if prior:
+                outcome = current.get("result", {}).get("status")
+                if outcome in _OFFLINE_RESULT.values():
+                    # A fresh preview may restart invalidated evidence only. A replay of
+                    # the old confirmation above remains a read, even if evidence is stale.
+                    outcome = _live_status(job, config, request)["result"]["status"]
+                if current["state"] != "failed" and outcome not in {"blocked", "needs_changes", "needs_revalidation"}:
+                    raise ValueError("子任务已结束，不能重复启动。")
+                root = lifecycle.artifacts(job, {checkpoint:dict(prior,attempt=1)}).parent
+                original = _json((root.parent if earlier else root)/"prior-status.json")
+            else:
+                original = current
+            if earlier:
+                if (original["state"] != "finished" or lifecycle.offline_stage(original) != earlier[-1]
+                        or original.get("result",{}).get("status") != _OFFLINE_RESULT[earlier[-1]]
+                        or not all(original.get(k) for k in ("_discovery", *earlier))):
+                    raise ValueError("只允许从原单已验收的上一离线阶段继续。")
+                if prior and any(current.get(k) != original.get(k) for k in
+                                 (*earlier,"_discovery","_answer","_previous_answers","_request_sha256")):
+                    raise ValueError("前置验收、需求或澄清记录已改变，不能沿用旧验收。")
+                frozen = _offline_engine(checkpoint).freeze(job, request, original)
+                if prior and any(prior.get(k) != v for k,v in frozen.items()):
+                    raise ValueError("离线验收的原始检查点已改变。")
+            elif prior:
+                load_draft(job, request, prior, original)
+                frozen = prior
+            else:
+                if (current["state"] != "finished" or current.get("result",{}).get("status") != "development_draft"
+                        or not current.get("_discovery")):
+                    raise ValueError("只允许从 Android 原单的首步开发草稿继续。")
+                frozen = freeze_draft(job, request, original, focus_id=focus_id)
+            pin = dict(frozen, attempt=prior["attempt"] + 1 if prior else 1)
+            if prior:
+                pin["retry_id"] = lifecycle.request_digest(current)
+            token = pin.get("retry_id", pin["pin_id"])
+            if pin_id is None and not sequence:
+                fields = _OFFLINE_FIELDS[checkpoint]
+                return dict(run_id=run_id, pin_id=token, attempt=pin["attempt"], writeback_allowed=False,
+                            **{k:pin.get(k) for k in fields})
+            if not sequence and (token != pin_id or pin["base_commit"] != base_commit
+                                 or not earlier and pin.get("focus_id") != focus_id):
+                raise ValueError("子任务检查点、验收编号或基线不一致，请重新预览。")
+            pin.update(started_at=utc_now())
+            out = lifecycle.artifacts(job, {checkpoint:pin})
+            out.mkdir(parents=True, exist_ok=True)
+            previous = out.parent/"prior-failure.json" if prior else (
+                out.parent.parent if earlier else out.parent)/"prior-status.json"
+            if any(out.iterdir()):
+                raise ValueError("子任务目录已有结果，不能覆盖。")
+            if previous.exists() or previous.is_symlink():
+                if _json(previous) != current:
+                    raise ValueError("子任务目录中的原状态与本轮不一致。")
+            else:
+                save_json(previous, current)
+            context = {key:original[key] for key in ("_discovery", *earlier)}
+            context[checkpoint] = pin
+            if sequence:
+                context["_android_sequence"] = True
+            initial = lifecycle.continue_job(current, checkpoint[1:], **context)
+            initial["_meter"].setdefault("events", [])
+            save_json(job/"status.json", initial)
+            if in_worker:
+                return
+            _launch_worker(job, active, initial)
+            if sequence:
+                return
+    return status(run_id)
+
+
 def resume_android_review(run_id, expected_attempt=1):
     from android_review_repair import freeze
     from archive_job import archive_index, job_lock
@@ -687,17 +947,37 @@ def _live_status(job, config, request=None, *, usage_only=False):
         raise ValueError("作业所属工作区配置已改变。")
     res=read_json(job/"status.json")
     lifecycle.check_request(res, request)
-    if res["state"]=="running":
+    sequence = res.get("_android_sequence")
+    advancing = sequence and not res.get("_android_sequence_error") and _next_android_stage(res)
+    if res["state"]=="running" or advancing:
         with (job/"active.lock").open("r") as active:
             try:
                 fcntl.flock(active,fcntl.LOCK_EX|fcntl.LOCK_NB)
             except BlockingIOError:
-                pass
+                if advancing:
+                    res = {**res, "state":"running", "_android_advancing":True}
             else:
                 res=read_json(job/"status.json")
                 if res["state"]=="running":
                     res={**res,"state":"failed","error":"后台进程在交付结果前终止。"}
                     save_json(job/"status.json",res)
+                elif advancing and _next_android_stage(res):
+                    res["_android_sequence_error"] = "执行器在启动下一离线阶段前停止。"
+                    save_json(job/"status.json",res)
+    # Offline approvals must match the current stage, even for usage and confirmation replays.
+    stage = lifecycle.offline_stage(res)
+    outcome = res.get("result", {}).get("status")
+    if outcome in _OFFLINE_RESULT.values():
+        try:
+            valid = (stage and res.get("_discovery") and (res["state"] == "finished" or res.get("_android_advancing"))
+                     and outcome == _OFFLINE_RESULT[stage]
+                     and all(res.get(k) for k in lifecycle.OFFLINE_STAGES[:lifecycle.OFFLINE_STAGES.index(stage)+1])
+                     and _offline_engine(stage).verify(lifecycle.artifacts(job, res), res["result"]) is True)
+        except (ValueError, OSError, TypeError, KeyError):
+            valid = False
+        if not valid:
+            res["result"] = dict(status="needs_revalidation", failed_stage="verify_version",
+                                 reason="子任务候选、测试或独立评审证据不一致，须重新验收。")
     usage = job_usage.summary(res, details=usage_only)
     if usage_only:
         return {"run_id":job.name, "state":res["state"], "outcome":job_usage.outcome(res),
@@ -709,6 +989,10 @@ def _live_status(job, config, request=None, *, usage_only=False):
     folder = lifecycle.artifacts(job, res)
     confirmation = res.pop("_confirmed_preview", None)
     copy_repair = res.pop("_copy_repair", None)
+    discovery=res.pop("_discovery",None)
+    offline_pin = res.get(stage)
+    for key in lifecycle.OFFLINE_STAGES:
+        res.pop(key, None)
     repair=res.pop("_review_repair",None)
     meter = res.pop("_meter", None)
     res.pop("_request_sha256", None)
@@ -719,13 +1003,37 @@ def _live_status(job, config, request=None, *, usage_only=False):
     res.pop("_graph_retry", None)
     res.pop("_previous_answers", None)
     res.pop("_clarification_checkpoint", None)
+    res.pop("_android_advancing", None)
+    res.pop("_android_sequence", None)
+    sequence_error = res.pop("_android_sequence_error", None)
     report=res.get("result",{})
     response={"run_id":job.name, "state":res["state"], **res,
               "usage":usage, "active_roles":active_roles, "coordinator_strategy":configured_strategy(request["config"]),
               "artifacts_dir":str(folder), "status_file":str(job/"status.json")}
     if request.get("automatic"):
         response["automatic"] = True
-    if request.get("workflow") == "impact-preview" and not confirmation:
+    if discovery or stage:
+        if discovery:
+            response["android_discovery"] = {k:discovery[k] for k in
+                ("base_commit","attempt","started_at","head_at_start","acceptance_count","clarification_count")}
+        if stage:
+            public_pin = {k:offline_pin.get(k) for k in (*_OFFLINE_FIELDS[stage], "attempt", "started_at")}
+            response[stage[1:]] = dict(public_pin, writeback_allowed=False)
+        response["android_offline"] = {"sequence":bool(sequence), "stopped_reason":sequence_error}
+        if stage == "_android_entry" and sequence and (res["state"] == "failed"
+                or report.get("status") in {"blocked", "needs_changes"}):
+            response["android_offline"]["retry_entry_attempt"] = offline_pin["attempt"] + 1
+        if stage == "_android_entry" and sequence and report.get("status") != "needs_revalidation":
+            from archive_job import _json
+            try:
+                batch = _json(folder.parents[1]/"prior-status.json")["result"]
+                if (batch["change_id"], batch["evidence_id"]) == (offline_pin["prior_change_id"], offline_pin["prior_evidence_id"]):
+                    response["android_offline"]["batch"] = {k:batch[k] for k in ("tasks", "coverage", "tests")}
+            except (ValueError, OSError, KeyError):
+                pass
+        response["writeback"] = "not_applied"
+        response["handoff"] = job_handoff.summarize(job,config,response,original_writeback="not_applied")
+    elif request.get("workflow") == "impact-preview" and not confirmation:
         from impact_preview import handoff
         response["handoff"] = handoff(folder, response)
         response["writeback"] = "not_applied"
@@ -892,6 +1200,19 @@ def get_usage(run_id):
 
 
 def work(run_id):
+    while True:
+        final = _work_stage(run_id)
+        if not (final.get("_android_sequence") and _next_android_stage(final)):
+            return
+        try:
+            _resume_android_offline(run_id, None, None, None, sequence=True, in_worker=True)
+        except (ValueError, OSError) as exc:
+            final["_android_sequence_error"] = str(exc) if isinstance(exc, ValueError) else "无法读取下一阶段的已登记材料。"
+            save_json(job_dir(run_id)/"status.json", final)
+            return
+
+
+def _work_stage(run_id):
     job=job_dir(run_id)
     req=read_json(job/"request.json")
     path=job/"status.json"
@@ -902,9 +1223,14 @@ def work(run_id):
         lifecycle.check_request(running, req)
         if binding(req["config"])!=binding(load_config()):
             raise ValueError("工作区设置在派单后改变。")
-        if "_review_repair" not in running:
+        if "_review_repair" not in running and "_discovery" not in running:
             req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
-        if "android_maintenance" in req:
+        if stage := lifecycle.offline_stage(running):
+            result = _offline_engine(stage).resume(job, req, running[stage], meter)
+        elif "_discovery" in running:
+            from android_scope import resume
+            result = resume(job, req, running["_discovery"], meter)
+        elif "android_maintenance" in req:
             from android_maintenance import run_android_maintenance
             result = run_android_maintenance(job, req, running.get("_android_attempt", 1),
                                              running.get("_android_checkpoint"), meter)
@@ -972,13 +1298,17 @@ def work(run_id):
         final["_review_repair"]=running["_review_repair"]
     if "_confirmed_preview" in running:
         final["_confirmed_preview"]=running["_confirmed_preview"]
-    for key in ("_copy_repair", "copy_diagnosis"):
+    for key in ("_copy_repair", "copy_diagnosis", "_discovery", "_android_sequence", *lifecycle.OFFLINE_STAGES):
         if key in running:
             final[key] = running[key]
     if meter is not None:
+        if final.get("_android_sequence") and _next_android_stage(final):
+            job_progress.append(raw, "checkpoint_passed", "本阶段已完成，核对下一阶段所需的原单证据。")
         meter.finish()
         final["_meter"]=raw
-    save_json(path,{**final,"run_id":run_id})
+    final["run_id"] = run_id
+    save_json(path,final)
+    return final
 
 
 def _start_copy_diagnosis(job, meta, response):
@@ -1055,6 +1385,8 @@ def _change(run_id, *, preview, approval=None):
             raise ValueError("该任务已进入归档，交付内容可在发布提交中查看。")
         record=_current_status(job,config)
         report=record.get("result",{})
+        if any(stage[1:] in record for stage in lifecycle.OFFLINE_STAGES):
+            raise ValueError("离线子任务结果仅用于核对，未验收整单，不能预览写回或应用。")
         if record.get("workflow") == "impact-preview":
             if record.get("impact_confirmation"):
                 raise ValueError("仅凭开发确认不能写回。请在原聊天单独查看实际改动并确认写回已登记的副本。")

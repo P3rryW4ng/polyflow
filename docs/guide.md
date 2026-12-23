@@ -4,7 +4,7 @@
 
 ## 版本与使用范围
 
-先核对[正式安装与升级步骤](#从普通-codex-聊天开启)。以下文档自动模式、只读预览、原单确认和副本回归需要 v0.2.0 的完整 Skill 和运行时。若 GitHub Latest 仍为 v0.1.4，请使用该版本的[指南](https://github.com/P3rryW4ng/polyflow/blob/v0.1.4/docs/guide.md)。
+先核对[正式安装与升级步骤](#从普通-codex-聊天开启)。以下文档自动模式、只读预览、原单确认和副本回归需要 v0.2.0 的完整 Skill 和运行时。当前正式安装源为 v0.2.1；下文单独标记 v0.2.2 本地候选。
 
 验证源码时，取同一提交的 [Skill 目录](../skills/polyflow/SKILL.md)和运行时。在仓库根目录运行 `python3 build_release.py 版本 输出目录`，版本用三段数字，输出到新的空目录。在独立测试聊天的执行环境中设置 `POLYFLOW_RELEASE_DIR` 指向该目录，`POLYFLOW_SKILL_HOME` 指向独立的安装目录。开启时核对包来源和项目路径。
 
@@ -190,6 +190,80 @@ v0.2.0 普通工单默认按功能开发。明确要求先复现再修复时，�
 ### 在原工单回答澄清问题
 
 v0.1.4 支持普通工单在同一聊天答复。派单时可附上已登记项目目录或需求资料目录里的 Markdown。收到工单号后，用 `$polyflow status` 查看协调者的问题，再在原聊天直接回答。Skill 从当前工单读取问题号并提交原话。协调者重新核对需求和答复后才开始开发。重试同一句只返回原单，已经受理的问题不能换成另一句答复。此入口需要工单返回问题号，正式 v0.1.3 的普通待澄清回执尚无该字段。[实测和适用范围](roadmap.md)
+
+### 在普通聊天继续 Android 离线工单
+
+此入口随 v0.2.2 本地候选提供。升级时先更换候选源码的完整 `skills/polyflow/`，再留在原聊天发送 `$polyflow on`，核对来源、SHA-256 和目标版本后按宿主提示授权。临时验证使用单独的 `POLYFLOW_SKILL_HOME` 和候选发行目录。原聊天、已有工单和运行中执行器继续使用原登记或原版本。全新安装从相同候选的 Skill 开始，按同样的开启步骤安装运行时。
+
+在已登记项目的普通聊天明确要求续办，并说明原工单号。运行时核对原需求、答复、固定 Git 基线、前置候选与实测证据。它自动尝试从已登记的开发草稿、已批准的离线单项或已批准的批次继续。原单如果停在大型项目首次模块发现，仍先使用下方维护入口核对检查点。没有旧工单资料时，从普通需求正常派单。
+
+聊天内查看 `$polyflow status`，跟进当前岗位、已完成的任务、外部依赖及当前候选。通知发生在跟进工单的聊天回合。处理范围为 macOS 上已登记的 Android Git 基线、锁定的本地 Kotlin/JVM 与 JUnit、可分离的同模块逻辑及一个可从源码追踪的直接跨模块调用。报告保留后端协议、其余调用方和设备等未验范围。该入口只交付隔离补丁与离线证据，写回入口会拒绝部分交付。
+
+历史 Android 离线回执的状态查询会在系统临时目录重建 Git 索引。宿主须允许写入临时目录。完全只读的沙箱可能显示「待重新验收」，需要在允许写临时目录的聊天环境中复查；查询不写入业务工作区。
+
+跨模块入口受阻后，新的明确续办指令可以从已批准的批次重验该入口。聊天自行读取当前轮号。同一次请求重传只返回已有轮次，保留首次阻塞材料和后续证据。
+
+### 从模块发现继续
+
+**本地候选，仅限源码检出的 CLI。** 适用于已停在 `discovery` 的普通 Android 工单。需要可读的原 Git 提交、原验收合同、历次答复（如有）、已查询的离线 Gradle 模型和原始报告。在 Polyflow 源码目录执行以下命令，将 `DIR` 和 `RUN_ID` 换为对应项目状态目录和工单号。
+
+```sh
+python3 manage.py --state DIR resume-android-discovery RUN_ID
+```
+
+第一步只预览。核对验收条数、澄清次数与原提交。即使当前分支已前进，也只会基于原提交开发。决定沿用这一版后，将 `ID` 和 `SHA` 换成预览返回的完整 `checkpoint_id` 和 `base_commit`。
+
+```sh
+python3 manage.py --state DIR resume-android-discovery RUN_ID --checkpoint-id ID --base-commit SHA
+```
+
+续办时复核原材料，按需读取源码，跳过重新分析需求和运行 Gradle。用 `python3 manage.py --state DIR status RUN_ID` 查进度。看到 `development_draft` 表示首步草稿 `draft.patch` 已保存在本轮工单目录中。还没有测试或评审批准，业务工作区保持原状。
+
+重复确认同一轮会返回原状态。若本轮执行受阻，先排除原因，再重新预览并使用新的检查点编号。输入超限时，按回执中的实际字符数和上限缩小单次读取范围。
+
+### 从开发草稿验收一个子任务
+
+**本地源码候选，仅限维护 CLI。** 在 `development_draft` 状态下，从原工单选一条无需 Android 环境或后端协议的规则。该入口支持同一个模块中的一份纯 Kotlin 草稿、一个新函数和一个 JVM 测试文件。需 macOS、`sandbox-exec`、Android Studio 自带的 JBR 21，以及本机 Gradle 缓存中[列出的校验版本](../android_kotlin_runner.py)，包括 Kotlin 2.2.21 和 JUnit 4.13.2。
+
+第一行只预览。把 `AC_ID` 换成原验收编号。核对原提交、模块、草稿摘要与澄清数量，决定继续后将预览的 `pin_id` 和 `base_commit` 分别填入第二行的 `PIN`、`SHA`。第三行查询原单。
+
+```sh
+python3 manage.py --state DIR resume-android-slice RUN_ID --focus-id AC_ID
+python3 manage.py --state DIR resume-android-slice RUN_ID --focus-id AC_ID --pin-id PIN --base-commit SHA
+python3 manage.py --state DIR status RUN_ID
+```
+
+`slice_passed` 仅批准本次范围。按 `result.iteration` 找到 `artifacts_dir` 下的 `round-N`，查看 `slice.patch`、`evidence.json` 与 `review.json`。对照是测试岗编写的故障样本。重复确认返回当前状态。若出现 `needs_revalidation`，原批准已失效，应核实变化并重新预览。整个流程都不能写回或代替 App 验收。
+
+### 在原单连续验收多个离线任务
+
+**本地维护 CLI，未发布。** 从 `slice_passed` 继续，沿用原有岗位和已核验的 Kotlin/JVM 环境。在 Polyflow 源码根目录运行第一行，只读取原单。核对原提交、原批准快照、验收与答复数量。确认在这个基线上继续后，把返回的完整 `pin_id` 和 `base_commit` 代入第二行的 `PIN` 和 `SHA`。不需要逐条指定编号、函数或测试。
+
+```sh
+python3 manage.py --state DIR resume-android-batch RUN_ID
+python3 manage.py --state DIR resume-android-batch RUN_ID --pin-id PIN --base-commit SHA
+python3 manage.py --state DIR status RUN_ID
+```
+
+确认一次后，协调者逐条核对原文。程序按依赖顺序派发新增规则或独立补测，完成单项对照后统一运行新旧测试，再交给独立评审。用第三行查看进度、分工和最终结果。重复确认返回当前状态。遇到无法安全执行的步骤会保留现场并停止。
+
+- `result.coverage` 中的 `reason` 说明分类依据，`remaining` 列出该条件还缺什么。一个条目可同时包含已验的纯逻辑和未接入的协议或页面。
+- `artifacts_dir/plan.json` 保存原文引文和计划。按 `result.iteration` 进入 `round-N`，查看 `batch.patch`、`regression/result.json` 和 `review.json`。每项的 `selected.json` 指向本轮实际使用的测试尝试。
+- `batch_passed` 只批准这批离线任务。证据失效时返回 `needs_revalidation`，核对变更后须重新预览并明确确认。该入口没有整单写回权限，不构建 APK。
+
+### 在原单验证一个跨模块页面入口
+
+**本地维护命令，未发布。** 从 `batch_passed` 继续，沿用原单状态目录、岗位和离线 Kotlin/JVM 工具链。在 Polyflow 检出中先执行第一行只读预览，核对 `integration_count`、上一批的候选标识及证据号。确认继续时，将预览返回的完整 `pin_id` 和 `base_commit` 代入第二行。第三行随时复查进度和结论。
+
+```sh
+python3 manage.py --state DIR resume-android-entry RUN_ID
+python3 manage.py --state DIR resume-android-entry RUN_ID --pin-id PIN --base-commit SHA
+python3 manage.py --state DIR status RUN_ID
+```
+
+确认后，Polyflow 从剩余 `integration` 条件点名的 ViewModel 查找同目录、同名前缀的 `*Screen.kt`。页面所在模块须直接依赖共享模块。无需指定验收编号或文件。当前只支持能从 Kotlin 源码单独提取并编译的状态类，以及用 `takeIf` 取值的可空字符串参数。
+
+`entry_passed` 仅表示该入口的取参逻辑、原批次测试和新增测试在离线回归后通过独立终审。查看 `result.focus_id`、`target_module`、`caller`、`tests` 和 `limits`。重复确认不会重启。证据失效时，先核对原因再重新预览。未运行完整页面、Gradle 构建、设备或后端联调，不能预览写回或应用补丁。
 
 ### 普通 Android 工单终审退回后继续修复
 

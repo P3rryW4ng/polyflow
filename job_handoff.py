@@ -143,6 +143,20 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
         if response.get("release_commit"):
             code = "发布提交 " + response["release_commit"]
         review_commit = _commit(response.get("review_commit"))
+    elif state == "finished" and result == "entry_passed" and response.get("android_entry"):
+        phase, message = result, "跨模块入口离线回归与独立评审通过，未做设备验收，整单未验收，不可写回"
+        code = response["artifacts_dir"]
+    elif state == "finished" and result == "batch_passed" and response.get("android_batch"):
+        phase, message = result, "离线子任务统一回归与独立评审通过，整单未验收，不可写回"
+        code = response["artifacts_dir"]
+    elif state == "finished" and result == "slice_passed" and response.get("android_slice"):
+        phase, message = result, "离线子任务测试与独立评审通过，整单未验收，不可写回"
+        code = response["artifacts_dir"]
+    elif state == "finished" and result == "needs_revalidation":
+        phase, message = result, "子任务待重新验收，不可写回"
+    elif state == "finished" and result == "development_draft":
+        phase, message = result, "开发岗已交付首步草稿，未测试、未终审，不可写回"
+        code = str(Path(response["artifacts_dir"])/"draft.patch")
     elif state == "finished" and result == BASELINE_DONE:
         phase, message = BASELINE_DONE, "原版已满足，本单没有生成代码改动"
         code, candidate, review_commit = "无代码改动", None, None
@@ -228,7 +242,65 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     delivery = response.get("delivery", {})
     subject = delivery.get("acceptance_subject")
     lines = [message]
-    if response.get("automatic") and not confirmation and phase in ("blocked", "needs_changes", "adapter_needed", "failed"):
+    if scope := response.get("android_discovery"):
+        lines += [f"原基线 {scope['base_commit']}，复用 {scope['acceptance_count']} 条验收条件、{scope['clarification_count']} 条答复。"]
+        if result == "development_draft":
+            lines.append("首步模块 " + report["module"] + "，依据 " + report["reason"])
+        elif report.get("reason") or response.get("error"):
+            lines.append(report.get("reason") or response["error"])
+    offline = response.get("android_offline", {})
+    if offline.get("stopped_reason"):
+        lines.append("后续离线阶段已停止：" + offline["stopped_reason"])
+    if prior_batch := offline.get("batch"):
+        lines.append("已完成离线任务：" + "；".join(
+            f"{task['id']}（{'、'.join(task['acceptance_ids'])}）{task['goal']}" for task in prior_batch["tasks"]))
+        for category, label in (("protocol", "依赖后端协议"), ("decision", "待业务裁决"), ("integration", "待验证调用方")):
+            remaining = [f"{row['id']} {row['reason']}" for row in prior_batch["coverage"]
+                         if row["category"] == category and (phase != "entry_passed" or row["id"] != report["focus_id"])]
+            if remaining:
+                lines.append(label + " · " + "；".join(remaining))
+    if entry := response.get("android_entry"):
+        lines.append(f"跨模块入口第 {entry['attempt']} 次启动，接入前待集成条件 {entry['integration_count']} 条。")
+        if phase == "entry_passed":
+            tests = report["tests"]
+            limits = report["limits"]
+            if isinstance(limits, list):
+                limits = "，".join(str(item) for item in limits)
+            lines.extend([f"本次范围：{report['focus_id']} · {report['goal']}",
+                          f"调用方：{report['target_module']} · {report['caller']}",
+                          f"复用模块：{entry['module']}",
+                          f"统一离线回归执行 {tests['executed']} 项，通过 {tests['passed']} 项，"
+                          f"失败 {tests['failed']} 项，跳过 {tests['skipped']} 项。",
+                          f"未验收范围：{limits}", f"候选标识：{report['change_id']}",
+                          f"测试证据号：{report['evidence_id']}"])
+    elif batch := response.get("android_batch"):
+        lines.append(f"多任务第 {batch['attempt']} 次启动，模块 {batch['module']}")
+        if phase == "batch_passed":
+            tests = report["tests"]
+            lines.extend([f"离线任务 {len(report['tasks'])} 项，验收范围仅限本次规则。",
+                          f"统一 Kotlin/JVM 回归执行 {tests['executed']} 项，通过 {tests['passed']} 项，"
+                          f"失败 {tests['failed']} 项，跳过 {tests['skipped']} 项。",
+                          f"候选标识：{report['change_id']}", f"测试证据号：{report['evidence_id']}"])
+        for task in report.get("tasks", []):
+            lines.append(f"{task['id']}（{'、'.join(task['acceptance_ids'])}）{task['goal']}")
+        for category, label in (("offline","本批离线规则"), ("covered","既有范围或持续约束"),
+                                ("protocol","依赖后端协议"), ("integration","待集成验证"),
+                                ("decision","待业务裁决")):
+            ids = [c["id"] for c in report.get("coverage", []) if c["category"] == category]
+            if ids:
+                lines.append(f"{label} · {'、'.join(ids)}")
+    elif part := response.get("android_slice"):
+        lines.append(f"子任务第 {part['attempt']} 次启动，模块 {part['module']}" +
+                     (f"，聚焦 {part['focus_id']}" if part.get("focus_id") else ""))
+        if phase == "slice_passed" and report.get("iteration"):
+            lines.append(f"第 {report['iteration']} 轮通过，自动返工 {report['iteration']-1} 次。")
+        if phase == "slice_passed":
+            tests = report["tests"]
+            lines.extend([f"范围：{report['scope']}", f"候选标识：{report['change_id']}",
+                          f"测试证据号：{report['evidence_id']}",
+                          f"离线 Kotlin/JVM 测试：执行 {tests['executed']} 项，通过 {tests['passed']} 项，"
+                          f"失败 {tests['failed']} 项，跳过 {tests['skipped']} 项。"])
+    if response.get("automatic") and not scope and not confirmation and phase in ("blocked", "needs_changes", "adapter_needed", "failed"):
         lines.append(" ".join(str(report.get("reason") or response.get("error") or "请核对执行环境。").split())[:400])
     if repair := response.get("copy_repair"):
         if repair["code"] == "business":
@@ -297,7 +369,7 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
         lines.append(f"代码保存位置：{code or UNKNOWN}")
     if state != "running" or writeback != UNKNOWN:
         lines.append(f"原工作区写回：{writeback}")
-    if state != "running" and not confirmation and (not subject or subject["kind"] != "patch_snapshot"):
+    if state != "running" and not scope and not confirmation and (not subject or subject["kind"] != "patch_snapshot"):
         lines.extend((f"候选提交：{candidate or ('无' if phase == BASELINE_DONE else UNKNOWN)}",
                       f"终审提交：{review_commit or ('无' if phase == BASELINE_DONE else UNKNOWN)}"))
     if copy:
@@ -310,6 +382,8 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
             if regression.get("status") != "passed":
                 phase = "copy_regression_failed"
                 lines[0] = "副本已写入，回归未通过或未完成"
+    elif scope:
+        lines.append("本轮只读原基线，未授权写回。")
     elif confirmation or state != "running":
         lines.append("自动模式不会写回。" if automatic else
                      "本次确认不授权写回。" if confirmation else f"写回目标：{target or UNKNOWN}")

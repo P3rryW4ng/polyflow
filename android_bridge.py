@@ -85,6 +85,8 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
                 "role_contract":"从本次 Gradle 主构建中的实际候选选一个最直接负责该行为的生产模块。"
                                 "优先核对同时匹配需求的实现和独立测试；区分实现归属、调用方和同名错误。"
                                 "evidence_files 只填所选模块资料中提供的路径，说明它们如何支持选择。"},schema)
+        from android_scope import select
+        select_scope.layered = lambda catalog: select(repo, rooms, contract, catalog, out/"android"/"scope")
         settings={key:config[key] for key in ("gradle_version","java_home","sdk_root","gradle_bin","readonly_modules_cache",
                                               "require_red","developer_context_mode","developer_explain") if key in config}
         bound_ids = {item["target_id"] for item in contract["bindings"]}

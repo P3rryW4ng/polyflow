@@ -17,6 +17,21 @@ def append(raw, kind, message, **fields):
                        round=len(raw.get("history", ()))+1, message=message, **fields))
 
 
+def _action(raw, role):
+    if raw.get("reason") == "android_entry":
+        return {"coordinator":"核对待集成条件和跨模块调用方", "developer":"将已验收规则接入页面调用方",
+                "tester":"设计入口测试与统一回归", "reviewer":"核对跨模块补丁、回归和离线验收边界"}[role]
+    if raw.get("reason") == "android_batch":
+        return {"coordinator":"区分离线规则与外部依赖", "developer":"开发可独立验证的规则",
+                "tester":"设计独立测试与回归用例", "reviewer":"核对合并补丁、统一回归与未验收范围"}[role]
+    if raw.get("reason") == "android_slice":
+        return {"coordinator":"确认离线子任务边界", "developer":"开发离线子任务",
+                "tester":"设计子任务独立测试", "reviewer":"核对子任务候选和实测证据"}[role]
+    if raw.get("reason") == "discovery_resume":
+        return {"coordinator":"按原验收条件定位模块", "developer":"准备首步草稿"}.get(role,ACTIONS[role])
+    return ACTIONS[role]
+
+
 def started(raw, row):
     role = row["role"]
     recovery = row.get("recovery")
@@ -31,7 +46,8 @@ def started(raw, row):
         append(raw, "retry_started", f"{label}第 {recovery['attempt']}/{recovery['max_attempts']} 次调用，"
                f"使用{target} {model}。", attempt=recovery["attempt"], fallback=recovery["fallback"], **info)
     else:
-        append(raw, "role_started", f"{label}开始{ACTIONS[role]}" + (f"（{model}）。" if model else "。"), **info)
+        action = _action(raw, role)
+        append(raw, "role_started", f"{label}开始{action}" + (f"（{model}）。" if model else "。"), **info)
 
 
 def ended(raw, row):
@@ -93,6 +109,14 @@ def terminal(snapshot):
         return "blocked", "当前版本须重新验收。"
     if phase == "written_back":
         return "written_back", "已写回，详见交付状态。"
+    if phase == outcome == "entry_passed":
+        return "ended", "跨模块入口离线回归与独立评审通过，未做设备验收，整单未验收，未写回。"
+    if phase == outcome == "batch_passed":
+        return "ended", "离线子任务统一回归和独立评审通过，整单未验收，未写回。"
+    if phase == outcome == "slice_passed":
+        return "ended", "离线子任务测试与独立评审通过，整单未验收，未写回。"
+    if phase == outcome == "development_draft":
+        return "ended", "原单模块定位完成，首步草稿未测试、未终审，未写回。"
     if outcome == "needs_clarification":
         return "clarification", "等待你的业务答复，按原问题继续。"
     report = snapshot.get("result", {})
@@ -146,7 +170,7 @@ def view(raw, snapshot):
             seconds = max(0,int((now-datetime.fromisoformat(start)).total_seconds())) if start else None
             model = row.get("model")
             reconnect = bool(row.get("reconnecting"))
-            action = "模型连接中断，Codex 正在重连" if reconnect else ACTIONS[role]
+            action = "模型连接中断，Codex 正在重连" if reconnect else _action(raw,role)
             label = ROLES[role] + (f"（{row['task']}）" if "task" in row else "")
             fields = [label, action]
             if model:
@@ -170,11 +194,16 @@ def view(raw, snapshot):
         elif role == "developer":
             next_step = "校验代码改动"
         elif role == "coordinator":
-            next_step = "核对验收条件，必要时提问"
+            next_step = ("核对独立开发范围" if raw.get("reason") in {"android_slice", "android_batch", "android_entry"}
+                         else "核对验收条件，必要时提问")
         else:
             next_step = "等待本轮结果"
         lines.append("下一步 · "+next_step+"，无需你操作。")
         current_round = len(raw.get("history", ())) + 1
+        caller = next((e for e in reversed(events) if e["kind"] == "android_caller"
+                       and e["round"] == current_round), None)
+        if caller:
+            lines.append(caller["message"])
         checked = next((e for e in reversed(events) if e["kind"] == "checks"
                         and e["round"] == current_round), None)
         if checked:

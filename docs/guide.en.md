@@ -4,7 +4,7 @@
 
 ## Versions and scope
 
-Check [installation and upgrades](#enable-polyflow-in-an-ordinary-codex-chat) first. Automatic document dispatch, read-only previews, same-job confirmation and copy regression require both the v0.2.0 Skill and runtime. If GitHub Latest still points to v0.1.4, follow the [v0.1.4 guide](https://github.com/P3rryW4ng/polyflow/blob/v0.1.4/docs/guide.en.md).
+Check [installation and upgrades](#enable-polyflow-in-an-ordinary-codex-chat) first. Automatic document dispatch, read-only previews, same-job confirmation and copy regression require the matching Skill and runtime from v0.2.0 onward. GitHub Latest is v0.2.1. Local v0.2.2 candidate features are identified separately below.
 
 To test the source build, use the [Skill directory](../skills/polyflow/SKILL.md) and runtime from the same commit. Run `python3 build_release.py VERSION OUTPUT_DIRECTORY` at the repository root with a three-part numeric version and a new empty directory. In the environment of an isolated test chat, point `POLYFLOW_RELEASE_DIR` at that directory and `POLYFLOW_SKILL_HOME` at a separate installation directory. Check the package source and project path when enabling.
 
@@ -188,6 +188,80 @@ For a local candidate, use its local source and release ZIP. For a published rel
 ### Answer a question on the original job
 
 Polyflow v0.1.4 resumes an ordinary job in the same chat. For a request with a Markdown attachment, use a file in the registered project or requirements directory. Run `$polyflow status` to see the coordinator's question. Reply in the same chat. The Skill reads the current question ID and sends your reply verbatim. The coordinator checks the original sources and your answer before dispatching development. An identical retry returns the same job. A conflicting reply to an answered question is rejected. The current question ID is required. Ordinary v0.1.3 receipts do not provide one. [Verification and scope](roadmap.md)
+
+### Continue an offline Android job in an ordinary chat
+
+This entry point is in the local v0.2.2 candidate. For an upgrade, replace the entire `skills/polyflow/` directory with the candidate copy first. In the original chat, send `$polyflow on` and verify the source, SHA-256 and target version before approving. For an isolated trial use a separate `POLYFLOW_SKILL_HOME` and the local release directory. Existing jobs retain their state and running workers keep their original runtime. For a clean install, start with the matching Skill and use the same activation step.
+
+Explicitly ask to continue the original job and supply its ID in a normal chat for the registered project. The runtime validates the original request, clarifications, fixed Git baseline, prior candidate and executed test evidence. It advances from a registered development draft, an approved offline slice, or an approved batch. If initial large-project discovery stopped before a draft, use the maintenance checkpoint procedure below. A new request with no historical checkpoint follows ordinary dispatch.
+
+`$polyflow status` shows the active role, completed work, remaining dependencies and current candidate. Notifications appear while the chat follows the job. Validation is limited to macOS, an existing registered Android Git baseline, pinned local Kotlin/JVM and JUnit, separable same-module logic and one traceable direct cross-module caller. Backend contracts, other callers and device behavior remain separate verification work. The write-back entry point refuses a partial result.
+
+The historical Android offline status check rebuilds a Git index in a temporary directory. The host must allow writes there. A fully read-only sandbox may display a revalidation result; use a chat that permits temporary files to check it again. The status check leaves the business worktree unchanged.
+
+After an entry check stops, a new explicit continuation can retry the entry stage from the approved batch. The chat reads the attempt number from the job. A retransmission returns the existing attempt, and the first failure and subsequent evidence stay available.
+
+### Resume module discovery
+
+**Local candidate, CLI from a source checkout only.** This applies to an ordinary Android job blocked at `discovery`. It requires the original Git commit, acceptance criteria, any clarification history, the recorded offline Gradle model and the original reports. From the Polyflow source directory, substitute the project state directory and job ID for `DIR` and `RUN_ID`.
+
+```sh
+python3 manage.py --state DIR resume-android-discovery RUN_ID
+```
+
+The preview is read-only. Check the acceptance and clarification counts and the original commit. The draft uses that commit even if the branch has advanced. To proceed on that baseline, replace `ID` and `SHA` with the full `checkpoint_id` and `base_commit` from the preview.
+
+```sh
+python3 manage.py --state DIR resume-android-discovery RUN_ID --checkpoint-id ID --base-commit SHA
+```
+
+Polyflow rechecks the saved inputs and reads source files on demand. It reuses the contract and Gradle model without rerunning requirements analysis or Gradle. Run `python3 manage.py --state DIR status RUN_ID` to check progress. A `development_draft` result means the current attempt directory contains a first-step `draft.patch`. Tests and review remain pending. The business checkout stays untouched.
+
+Repeating a confirmation returns the same attempt's status. If the attempt is blocked, resolve the cause and preview again to obtain a fresh checkpoint ID. If the input exceeds the limit, use the reported character counts to reduce the amount of material in a single request.
+
+### Verify one task from a development draft
+
+**Local source checkout, maintenance CLI only.** Start from `development_draft` and choose a rule that needs no Android runtime or backend protocol. The supported scope is one pure Kotlin draft, one new function and one JVM test file in the same module. This requires macOS, `sandbox-exec`, Android Studio's JBR 21 and the [pinned dependencies](../android_kotlin_runner.py) in the local Gradle cache, including Kotlin 2.2.21 and JUnit 4.13.2.
+
+Run the first command with an original acceptance ID in place of `AC_ID`. This read-only preview shows the commit, module, draft digest and clarification count. If the scope matches, put the returned `pin_id` and `base_commit` in place of `PIN` and `SHA` in the second command. Check the same job with the third command.
+
+```sh
+python3 manage.py --state DIR resume-android-slice RUN_ID --focus-id AC_ID
+python3 manage.py --state DIR resume-android-slice RUN_ID --focus-id AC_ID --pin-id PIN --base-commit SHA
+python3 manage.py --state DIR status RUN_ID
+```
+
+A `slice_passed` verdict covers only this task. Use `result.iteration` to select `round-N` under `artifacts_dir`. Inspect `slice.patch`, `evidence.json` and `review.json`. The tester supplied the faulty control. Repeating a confirmation returns the current status. If you see `needs_revalidation`, inspect what changed and request a fresh preview. This workflow cannot authorize writeback or establish that the app works end to end.
+
+### Run several offline tasks on the same job
+
+**Unreleased maintenance CLI.** Start from `slice_passed` with the same roles and offline Kotlin/JVM toolchain. Run the first command from the Polyflow checkout for a read-only preview. Verify the original commit, approved snapshot, acceptance count and clarification count. To continue, replace `PIN` and `SHA` in the second command with the full `pin_id` and `base_commit`. No list of task IDs, functions or tests is required.
+
+```sh
+python3 manage.py --state DIR resume-android-batch RUN_ID
+python3 manage.py --state DIR resume-android-batch RUN_ID --pin-id PIN --base-commit SHA
+python3 manage.py --state DIR status RUN_ID
+```
+
+After one confirmation, the coordinator classifies each original requirement. Polyflow schedules new rules and test-only tasks in dependency order. It runs each against a faulty control and the candidate, then runs the combined suite with the previously approved tests before independent review. Use the third command to check progress. Repeated confirmation returns the current status. If an execution step cannot proceed safely, the job stops and retains its evidence.
+
+- Inspect `reason` and `remaining` in `result.coverage`. A rule can pass locally while its API or UI integration remains open.
+- Inspect the quotes and plan in `artifacts_dir/plan.json`. Select `round-N` using `result.iteration` and check `batch.patch`, `regression/result.json` and `review.json`. Each task's `selected.json` identifies the trial used for that round.
+- `batch_passed` approves the offline scope only. Evidence changes return `needs_revalidation`. Inspect the changes and obtain a fresh preview before confirming a rerun. This entry point cannot authorize writeback or build an APK.
+
+### Verify one cross-module page entry on the same job
+
+**Unreleased maintenance CLI.** Start from `batch_passed` with the same state directory, roles and offline Kotlin/JVM toolchain. From the Polyflow checkout, run the first command for a read-only preview. Check `integration_count`, the prior candidate ID and evidence ID. To continue, replace `PIN` and `SHA` in the second command with the full `pin_id` and `base_commit` from the preview. Use the third command to check progress and the verdict.
+
+```sh
+python3 manage.py --state DIR resume-android-entry RUN_ID
+python3 manage.py --state DIR resume-android-entry RUN_ID --pin-id PIN --base-commit SHA
+python3 manage.py --state DIR status RUN_ID
+```
+
+After confirmation, Polyflow looks for a Compose `*Screen.kt` next to a ViewModel named in the remaining `integration` criteria. Both files must share a name prefix and the page module must directly depend on the shared module. It takes no file path or criterion ID. This version requires Kotlin state classes that can be extracted and compiled separately and a nullable string argument computed with `takeIf`.
+
+`entry_passed` covers independent review of the argument logic and the combined offline run of previous and new tests. Check `focus_id`, `target_module`, `caller`, `tests` and `limits` in `result`. Repeating confirmation does not restart execution. If evidence changes, investigate and preview again. The check does not run the full page, Gradle build, device tests or backend integration. Writeback preview and application are disabled.
 
 ### Rework an ordinary Android job after review
 

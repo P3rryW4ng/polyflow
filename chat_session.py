@@ -87,7 +87,7 @@ def control(command, state, identity, status, *, allow_preview_confirmation=Fals
                 # The Skill's version identifies the installed runtime, not the current patch.
                 if "version" in snapshot:
                     result["job_version"] = snapshot["version"]
-                for field in ("workflow", "automatic", "copy_regression", "copy_repair", "copy_diagnosis", "model_recovery"):
+                for field in ("workflow", "automatic", "copy_regression", "copy_repair", "copy_diagnosis", "model_recovery", "android_offline"):
                     if field in snapshot:
                         result[field] = snapshot[field]
                 if "progress" in snapshot:
@@ -170,6 +170,23 @@ def answer_bound_job(state, identity, question_id, answer, consume):
         if not record["run_id"]:
             raise ValueError("当前聊天没有绑定工单。")
         return consume(record["run_id"], question_id, answer)
+
+
+def continue_offline_job(state, identity, run_id, consume, *, expected_attempt=None):
+    if not isinstance(run_id, str) or request_uuid(run_id) != run_id:
+        raise ValueError("请提供原工单的完整 UUID。")
+    with locked(state, identity) as (path, record):
+        if not record["enabled"]:
+            raise ValueError("当前聊天已关闭，请先发送 $polyflow on。")
+        if record["run_id"] not in (None, run_id):
+            raise ValueError("当前聊天已绑定另一工单，请在原聊天或未绑定的聊天续办。")
+        result = (consume(run_id) if expected_attempt is None
+                  else consume(run_id, expected_attempt=expected_attempt))
+        if result.get("run_id") != run_id:
+            raise ValueError("续办回执的工单号不一致。")
+        if record["run_id"] is None:
+            save(path, {**record, "run_id":run_id})
+        return result
 
 
 def _consume_bound(state, identity, run_id, consume, *credentials):

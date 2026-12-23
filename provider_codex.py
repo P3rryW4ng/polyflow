@@ -15,6 +15,44 @@ from common import utc_now
 from provider_common import ModelCallError, reconnect_notice, token_count
 
 
+# Codex checks the decoded turn/start text, not its UTF-8 wire size or token count.
+MAX_INPUT_CHARS = 1_048_576
+
+
+def _input_stage(role, documents):
+    # Only publish fixed labels. Document names and contents may be private.
+    if role == "coordinator" and any(key in documents for key in (
+            "gradle_module_candidates", "gradle_module_catalog", "gradle_module_proofs")):
+        return "协调者（Android 模块发现）"
+    if role == "coordinator" and "proposed_contract" in documents:
+        return "协调者（验收条件核对）"
+    return {"coordinator": "协调者", "developer": "开发者", "tester": "测试者",
+            "reviewer": "评审者"}.get(role, "岗位")
+
+
+def _limit_error(stage, length, limit, *, local):
+    action = "已在本地拦截，未启动模型。" if local else "Codex 已拒绝 turn/start。"
+    return ModelCallError(
+        f"{stage}的 Codex 输入超限。实际 {length} 个字符，上限 {limit} 个字符。"
+        f"{action}请缩小单次读取范围，按模块或文件分批提供材料后重试。",
+        kind="input_too_large",
+        usage={"input_tokens": 0, "output_tokens": 0, "total_tokens": 0} if local else None)
+
+
+def _check_input(stage, text):
+    if len(text) > MAX_INPUT_CHARS:
+        raise _limit_error(stage, len(text), MAX_INPUT_CHARS, local=True)
+
+
+class _RoleInput:
+    """Serialize once before starting the CLI. Hand the checked text to every attempt."""
+    def __init__(self, role, payload):
+        self.stage = _input_stage(role, payload["documents"])
+        self.text = json.dumps(payload, ensure_ascii=False)
+        _check_input(self.stage, self.text)
+        self.document_names = sorted(payload["documents"])
+
+
 DISABLED_FEATURES = (
     "apps", "browser_use", "computer_use", "goals", "hooks", "image_generation",
     "memories", "multi_agent", "plugins", "shell_tool", "skill_search",
@@ -134,6 +172,7 @@ def command(binary, disabled_servers=()):
 class Session:
     reconnecting = None
     final_envelope = None
+    input_stage = "岗位"
 
     def __init__(self, cwd, disabled_servers=()):
         explicit = os.environ.get("ROLE_CODEX_BIN")
@@ -320,6 +359,9 @@ class Session:
         return self.usage
 
     def rpc(self, method, params):
+        if method == "turn/start":
+            text = params["input"][0]["text"]
+            _check_input(self.input_stage, text)
         self.seq += 1
         self.send({"id": self.seq, "method": method, "params": params})
         while True:
@@ -327,13 +369,24 @@ class Session:
             if msg.get("id") != self.seq:
                 continue
             if "error" in msg:
-                failure = _overload(msg["error"], rpc=True)
+                error = msg["error"]
+                # An installed CLI may enforce a smaller limit. Never echo its raw message.
+                if method == "turn/start" and isinstance(error, dict) and error.get("code") == -32602:
+                    message = error.get("message")
+                    limit = isinstance(message, str) and re.fullmatch(
+                        r"Input exceeds the maximum length of ([1-9][0-9]{0,8}) characters\.", message)
+                    if limit:
+                        raise _limit_error(self.input_stage, len(text), int(limit[1]), local=False)
+                failure = _overload(error, rpc=True)
                 if failure:
                     raise self._respect_reconnect_delay(failure)
-                raise ModelCallError(f"Codex 拒绝了 {method} 请求，请检查 CLI 版本及账户。")
+                raise ModelCallError(f"Codex 拒绝了 {method} 请求，未能识别具体原因。")
             return msg.get("result") or {}
 
     def run(self, cwd, role, model, payload, schema, instructions, turn_timeout=None):
+        if not isinstance(payload, _RoleInput):
+            payload = _RoleInput(role, payload)
+        self.input_stage = payload.stage
         self.rpc("initialize", {
             "clientInfo": {"name": "polyflow", "version": "1"},
             "capabilities": {"experimentalApi": True}})
@@ -375,7 +428,7 @@ class Session:
             raise ModelCallError("POLYFLOW_CODEX_REASONING_EFFORT 的设置无效。")
         start = self.rpc("turn/start", {
             "threadId": self.thread_id, "model": model, "environments": [],
-            "input": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+            "input": [{"type": "text", "text": payload.text}],
             "outputSchema": schema, **({"effort": effort} if effort is not None else {})})
         turn_started_at = utc_now()
         self.turn_id = start["turn"]["id"]
@@ -410,7 +463,7 @@ class Session:
             "thread_id": self.thread_id, "turn_id": self.turn_id, "response_id": self.turn_id,
             "model_source": "thread/start.model", "environment_access": False,
             "usage": self.observed_usage(),
-            "reachable_mcp_services": 0, "input_documents": sorted(payload["documents"]),
+            "reachable_mcp_services": 0, "input_documents": payload.document_names, "input_chars": len(payload.text),
             "turn_started_at": turn_started_at, "turn_ended_at": turn_ended_at,
             "reasoning_effort": effort if effort is not None else info.get("reasoningEffort"),
         }
@@ -455,11 +508,12 @@ def execute(cwd, model, role, documents, schema, instructions):
         if not setting.isascii() or not setting.isdecimal() or len(setting) > 3 or not 1 <= int(setting) <= 900:
             raise ModelCallError("POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS 须为 1 至 900 的整数。")
         turn_timeout = int(setting)
+    payload = _RoleInput(role, {"role": role, "documents": documents})
     disabled = set()
     for attempt in range(2):
         session = Session(cwd, disabled)
         try:
-            return session.run(cwd, role, model, {"role": role, "documents": documents}, schema, instructions, turn_timeout)
+            return session.run(cwd, role, model, payload, schema, instructions, turn_timeout)
         except InheritedServers as error:
             if attempt:
                 raise

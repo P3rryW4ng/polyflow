@@ -23,7 +23,10 @@ project.py typescript_vitest.py typescript_trace.py policy.py semantics.py intak
 examples/task-graph/vitest_forward.cjs examples/task-graph/vitest_domain.cjs
 compatibility.py preflight_probe.py
 impact_preview.py impact_suite.py impact_execution.py impact_writeback.py copy_regression.py copy_repair.py copy_typecheck.py copy_business.py business_diagnosis.py typescript_history.py examples/task-graph/vitest_inventory.cjs examples/task-graph/vitest_routes.cjs
-android_bridge.py android_maintenance.py android_review_repair.py adapters/go_standard.py
+android_bridge.py android_scope.py android_discovery_checkpoint.py android_draft_pin.py android_slice.py android_kotlin_runner.py
+android_batch.py android_batch_pin.py android_batch_plan.py android_batch_regression.py
+android_entry.py android_entry_pin.py android_entry_types.py android_entry_runner.py android_entry_probe.py android_entry_discovery.py
+android_maintenance.py android_review_repair.py adapters/go_standard.py
 adapters/android/android_discovery.py adapters/android/android_engine.py adapters/android/android_context.py
 adapters/android/gradle_runner.py adapters/android/device_runner.py adapters/android/instrumentation.init.gradle
 adapters/android/android_repair_phase.py adapters/android/gradle_model.py adapters/android/gradle_project.py adapters/android/project_model.init.gradle

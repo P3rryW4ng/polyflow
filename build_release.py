@@ -8,6 +8,9 @@ import zipfile
 
 from macos.build_launcher import KIT_FILES, PROJECT
 
+SKILL_FILES = ("skills/polyflow/SKILL.md", "skills/polyflow/scripts/polyflow.py")
+RELEASE_FILES = (*KIT_FILES, *SKILL_FILES)
+
 
 def build(version, output):
     if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version):
@@ -16,7 +19,7 @@ def build(version, output):
     archive = output / f"polyflow-{version}.zip"
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as package:
         package.writestr("VERSION", version + "\n")
-        for relative in KIT_FILES:
+        for relative in RELEASE_FILES:
             source = PROJECT / relative
             if source.resolve(strict=True) != source or not source.is_file():
                 raise ValueError(f"发行包需要普通的源码文件：{relative}")

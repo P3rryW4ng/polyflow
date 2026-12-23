@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
+import zipfile
 
 import build_release
 from skills.polyflow.scripts import polyflow as skill
@@ -32,7 +33,7 @@ class SkillInstallTests(unittest.TestCase):
         self.source = self.root / "source"
         self.source.mkdir()
         # Keep the installer, control plane and CLI real. Avoid querying model backends.
-        for filename in build_release.KIT_FILES:
+        for filename in build_release.RELEASE_FILES:
             destination = self.source / filename
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / filename, destination)
@@ -50,6 +51,13 @@ class SkillInstallTests(unittest.TestCase):
             manifest, archive = build_release.build(version, release)
         self.env["POLYFLOW_RELEASE_DIR"] = str(release)
         return json.loads(manifest.read_text())["sha256"], archive
+
+    def test_release_contains_matching_skill_sources(self):
+        _, archive = self.publish("0.2.2")
+        with zipfile.ZipFile(archive) as package:
+            self.assertEqual(package.read("VERSION"), b"0.2.2\n")
+            for filename in build_release.SKILL_FILES:
+                self.assertEqual(package.read(filename), (ROOT / filename).read_bytes())
 
     def call(self, *args, ok=True, env=None, cwd=None):
         process = subprocess.run([sys.executable, "-I", str(HELPER), *map(str, args)],

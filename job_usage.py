@@ -18,7 +18,7 @@ def outcome(record):
     value = record.get("result", {}).get("status")
     if value is None or value in {"passed","subtasks_passed","dual_subtasks_passed","needs_changes","needs_clarification","paused_before_development","blocked",
                                   "adapter_needed","not_reproduced","regression_failed","merge_conflict","subtask_dependency",
-                                  "dependency_failed","resolution_failed","impact_preview","impact_unresolved"}:
+                                  "dependency_failed","resolution_failed","impact_preview","impact_unresolved","development_draft","slice_passed","batch_passed","entry_passed","needs_revalidation"}:
         return value
     return "other"
 
@@ -29,7 +29,7 @@ def problem(record, operations=()):
         return {"kind": "worker_failed", "stage": "worker"}
     report = record.get("result", {})
     status = outcome(record)
-    if status is None or status in {"passed", "subtasks_passed", "dual_subtasks_passed", "paused_before_development", "impact_preview"}:
+    if status is None or status in {"passed", "subtasks_passed", "dual_subtasks_passed", "paused_before_development", "impact_preview", "development_draft", "slice_passed", "batch_passed", "entry_passed"}:
         return None
     kind = report.get("failure_kind")
     if kind not in {"build_or_runner_unavailable", "failing_test", "declared_tests_not_observed",
@@ -184,6 +184,11 @@ class JobMeter:
                 job_progress.append(self.raw, "checking", "正在运行本地测试。")
             else:
                 job_progress.checks(self.raw, evidence)
+            self.publish()
+
+    def android_caller(self, module, caller, library):
+        with self._lock:
+            job_progress.append(self.raw, "android_caller", f"正在核对调用方 {module} · {caller}，复用模块 {library}。")
             self.publish()
 
     def end(self, row, usage, status, *, recovery=None):
