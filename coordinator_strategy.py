@@ -240,15 +240,19 @@ def configured_strategy(config):
     return resolve_strategy(config.get("coordinator_strategy", DEFAULT_STRATEGY))
 
 
+def contract_input(docs, standards, plan, symbols):
+    return {"role_contract": COORD_GUIDE, "requirement_sources": docs, "standards": standards,
+               "project": {**{k: plan[k] for k in ("kind", "profile", "modules", "evidence")}, "public_symbols": symbols,
+                           **({"architecture": plan["architecture"]} if "architecture" in plan else {})}}
+
+
 def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_STRATEGY, trace=None,
                      clarifications=None, change_report=None):
     name = resolve_strategy(strategy)
     audit = {} if trace is None else trace
     implementation = STRATEGIES[name]
     audit.update(strategy=name, version=implementation["version"], stages=[])
-    payload = {"role_contract": COORD_GUIDE, "requirement_sources": docs, "standards": standards,
-               "project": {**{k: plan[k] for k in ("kind", "profile", "modules", "evidence")}, "public_symbols": symbols,
-                           **({"architecture": plan["architecture"]} if "architecture" in plan else {})}}
+    payload = contract_input(docs, standards, plan, symbols)
     if change_report is not None:
         payload["change_report"] = change_report
         payload["role_contract"] += (
@@ -259,8 +263,9 @@ def prepare_contract(rooms, docs, standards, plan, symbols, *, strategy=DEFAULT_
             "只保留不受影响的验收项，不沿用旧值填空。历史材料与测试岗的猜测都不能授权业务决定。")
     if clarifications:
         payload["clarifications"] = clarifications
-        if rooms.meter is not None:
-            audit["meter_offset"] = len(rooms.meter.raw["calls"]) - len(rooms.calls)
+    meter = getattr(rooms, "meter", None)
+    if meter is not None and (clarifications or meter.raw.get("history")):
+        audit["meter_offset"] = len(meter.raw["calls"]) - len(rooms.calls)
 
     def call(stage, materials, schema, validate):
         if clarifications and stage != "check_decisions":

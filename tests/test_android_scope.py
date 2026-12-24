@@ -5,8 +5,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from common import WorkflowError, git
-from android_scope import discover, _draft, _paths, _links
+from common import WorkflowError, canonical, git, read, save, sha
+from android_scope import discover, _draft, _paths, _links, reuse_scope, select
 import job_handoff
 from provider_codex import _limit_error
 
@@ -47,6 +47,62 @@ class AndroidScopeTests(unittest.TestCase):
 
     def discover(self):
         return discover(self.repo,self.rooms,self.contract,self.catalog,self.out)
+
+    def multi_scope(self):
+        from android_discovery import DiscoveryError
+        folder = self.out/"artifacts/android/scope"
+        self.answer["affected"].append(dict(ref=2, line=1, quote="fun String?.badge()", kind="change",
+                                            reason="caller", acceptance_ids=["C2"]))
+        self.rooms.call.side_effect = [self.query, self.answer]
+        marker = {}
+        with self.assertRaisesRegex(DiscoveryError, "多个直接变更模块"):
+            select(self.repo, self.rooms, self.contract, self.catalog, folder, multiple=marker)
+        return folder, marker
+
+    def test_verified_multi_module_selection_binds_plan_and_reads_for_reuse(self):
+        folder, marker = self.multi_scope()
+        plan, reads = read(folder/"plan.json"), read(folder/"reads.json")
+        self.assertEqual(marker, {"scope_plan_sha256":sha(canonical([plan, reads]))})
+        target = self.out/"next"
+        reused = reuse_scope(self.out, dict(report=marker), target)
+        self.assertEqual(reused["first_step"]["source_paths"], [SRC])
+        self.assertEqual(reused["deferred_ids"], ["C2"])
+        for name in ("plan.json", "reads.json", "declarations.json"):
+            self.assertEqual(read(target/name), read(folder/name))
+        self.assertEqual(self.rooms.call.call_count, 2)
+
+    def test_changed_plan_or_read_manifest_rejected_before_reuse(self):
+        folder, marker = self.multi_scope()
+        for name in ("plan.json", "reads.json"):
+            path = folder/name
+            original = path.read_bytes()
+            edited = read(path)
+            if name == "plan.json":
+                edited["first_step"]["source_paths"] = [OTHER]
+            else:
+                edited[0]["path"] = OTHER
+            save(path, edited)
+            target = self.out/"next"
+            with self.subTest(name=name), self.assertRaisesRegex(WorkflowError, "已变化"):
+                reuse_scope(self.out, dict(report=marker), target)
+            self.assertFalse(target.exists())
+            path.write_bytes(original)
+
+    def test_context_only_second_module_and_invalid_evidence_do_not_mark_a_handoff(self):
+        from android_discovery import DiscoveryError
+        second = dict(ref=2, line=1, quote="fun String?.badge()", kind="context",
+                      reason="caller", acceptance_ids=["C2"])
+        self.answer["affected"].append(second)
+        self.rooms.call.side_effect = [self.query, self.answer]
+        marker = {}
+        selected = select(self.repo, self.rooms, self.contract, self.catalog, self.out, multiple=marker)
+        self.assertEqual(selected["module"], ":lib")
+        self.assertEqual(marker, {})
+        second.update(kind="change", quote="invented text")
+        self.rooms.call.side_effect = [self.query, self.answer, self.answer]
+        with self.assertRaisesRegex(DiscoveryError, "引用"):
+            select(self.repo, self.rooms, self.contract, self.catalog, self.out/"invalid", multiple=marker)
+        self.assertEqual(marker, {})
 
     def test_original_tree_bounded_proofs_and_one_developer_read(self):
         self.rooms.call.side_effect=[self.query,self.answer,

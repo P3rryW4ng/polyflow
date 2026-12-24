@@ -1,6 +1,6 @@
 # Polyflow 维护能力表
 
-**2026-12-22 维护基线**　按 [v0.1.4](https://github.com/P3rryW4ng/polyflow/releases/tag/v0.1.4)、[v0.2.0](https://github.com/P3rryW4ng/polyflow/releases/tag/v0.2.0) 及[源码实验](#main-源码与独立实验)分列。维护进度见[六阶段重构和展馆退票验收](refactoring-v0.2.md)，取舍见[决策记录](decisions.md)。
+**2026-12-23 维护基线**　当前检出基于 [v0.2.2](https://github.com/P3rryW4ng/polyflow/releases/tag/v0.2.2)。　按 [v0.1.4](https://github.com/P3rryW4ng/polyflow/releases/tag/v0.1.4)、[v0.2.0](https://github.com/P3rryW4ng/polyflow/releases/tag/v0.2.0) 及[源码实验](#main-源码与独立实验)分列。维护进度见[六阶段重构和展馆退票验收](refactoring-v0.2.md)，取舍见[决策记录](decisions.md)。
 
 **[v0.2.0 已发布](#v020-正式源复验)，普通聊天默认支持文档自动派单。** 本次验证使用 macOS 上的展馆示例、单包 TypeScript、npm、Vitest 和一个可静态核对的共享函数。已有目录绑定优先，仅新聊天自动识别项目根。没有验证任意项目、图形界面拖拽或聊天结束后的主动推送。详见[自动文档单记录](refactoring-v0.2.md#本地自动文档单)。
 
@@ -35,10 +35,10 @@
 | 自动拆分的 Python 双子任务 | v0.1.3 已发布 | 内置 Python `unittest` 适配器，Git 基线和固定整体验收文件。并发度 1 或 2。明确依赖按证据重排或暂停，需求冲突用 `answer_job` 原单续办。交付本地功能分支，由用户决定合并。普通写回和 `archive_job` 清理不适用。 | [串并行与终审](../examples/dual-subtasks/README.md) · [冲突、重排和澄清](../examples/dual-conflicts/README.md) | 更多子任务、其他技术栈和双子任务归档 |
 | Android 设备维护单 | v0.1.3 已发布 | macOS 上单个 Android library 的 Debug 变体。设备测试先复现并暂停，新会话可凭工单号查询，用 `resume_android_repair` 同号续修。设备用例、Gradle 回归和终审绑定同一候选提交。候选写回须确认。归档入口有设备维护证据校验，仍须先写回并发布。 | [单模块设备交接和维护范围](guide.md#接手并续修-android-设备工单) · [生命周期回归](../tests/test_android_maintenance.py) · [归档校验](../archive_job.py) | 设备维护单的发布后归档实跑、整包、多渠道、跨仓联调，以及与普通澄清入口联动 |
 | 复合 Gradle 构建的团队 Android 普通单 | v0.1.4 已发布 | macOS，已登记离线环境。静态发现遇到复合构建时，使用匹配 Wrapper 的 Gradle 查询主构建模块、源码、依赖和任务。 | 团队实单已从需求与模型定位直接受影响模块和 Debug 单测，并在锁定 checkout 上执行原版与候选回归。[模型查询](../adapters/android/gradle_model.py) · [改名模块回归](../tests/test_gradle_model.py) | 多个变体无法唯一确定时的自动选择，以及其他团队构建。 |
-| Android 多任务同号续办 | 本地维护候选，未发布 | [从单项批准继续](guide.md#在原单连续验收多个离线任务)，逐条区分可执行与待依赖部分。按序开发或补测，统一回归及独立终审。 | [流程图](architecture.md#如何在同一单连续验证多项规则) · [隔离与重放](../tests/test_android_batch_resume.py) · [合并与退回](../tests/test_android_batch.py) · [方法级回归](../tests/test_android_batch_regression.py) | 限同一模块纯 Kotlin/JVM、离线工具链。未包含真实协议、宿主接入、设备或整单写回。 |
-| Android 跨模块页面入口 | 本地维护候选，未发布 | [在已批准批次上继续](guide.md#在原单验证一个跨模块页面入口)，从 ViewModel 定位一个 Compose 调用方，接入共享规则。分模块离线编译，新旧用例合跑并独立终审。 | [流程图](architecture.md#如何从离线批次接入一个页面) · [合成回归](refactoring-v0.2.md#android-原单跨模块入口验证) | 仅直接依赖、可提取的 Kotlin 状态类和 `takeIf` 可空字符串参数。未验整页、Gradle、设备或后端。禁止写回。 |
-| Android 草稿单项验收 | 本地候选，未发布 | [维护 CLI](guide.md#从开发草稿验收一个子任务)从原单草稿新增一项 Kotlin/JVM 规则，测试岗独立编写测试和错误对照，评审核实同一补丁与证据。 | [实单记录](refactoring-v0.2.md#android-草稿单项验收) · [同号和失效](../tests/test_android_slice_resume.py) · [执行器](../tests/test_android_kotlin_runner.py) | 限 macOS 离线工具链和单一纯函数。无协议、Gradle、页面、整单批准或写回。 |
-| Android 模块发现中断后同号续办 | 本地候选，未发布 | 原单有离线 Gradle 模型、已确认的验收合同及可读 Git 基线。[先预览再确认](guide.md#从模块发现继续)，按需读源码。成功只生成开发草稿。 | [原单材料校验](../tests/test_discovery_checkpoint.py) · [索引范围](../tests/test_gradle_catalog.py) · [源码与引用](../tests/test_android_scope.py) · [输入超限](../tests/test_codex_input_limit.py) · [实单与重放](refactoring-v0.2.md#android-模块发现续办) | 此入口未覆盖业务回归、终审、写回或迁移到新提交。 |
+| Android 多任务同号续办 | v0.2.2 已发布 | [从单项批准继续](guide.md#在原单连续验收多个离线任务)，逐条区分可执行与待依赖部分。按序开发或补测，统一回归及独立终审。 | [流程图](architecture.md#如何在同一单连续验证多项规则) · [隔离与重放](../tests/test_android_batch_resume.py) · [合并与退回](../tests/test_android_batch.py) · [方法级回归](../tests/test_android_batch_regression.py) | 限同一模块纯 Kotlin/JVM、离线工具链。未包含真实协议、宿主接入、设备或整单写回。 |
+| Android 跨模块页面入口 | v0.2.2 已发布 | [在已批准批次上继续](guide.md#在原单验证一个跨模块页面入口)，从 ViewModel 定位一个 Compose 调用方，接入共享规则。分模块离线编译，新旧用例合跑并独立终审。 | [流程图](architecture.md#如何从离线批次接入一个页面) · [合成回归](refactoring-v0.2.md#android-原单跨模块入口验证) | 仅直接依赖、可提取的 Kotlin 状态类和 `takeIf` 可空字符串参数。未验整页、Gradle、设备或后端。禁止写回。 |
+| Android 草稿单项验收 | v0.2.2 已发布 | [维护 CLI](guide.md#从开发草稿验收一个子任务)从原单草稿新增一项 Kotlin/JVM 规则，测试岗独立编写测试和错误对照，评审核实同一补丁与证据。 | [实单记录](refactoring-v0.2.md#android-草稿单项验收) · [同号和失效](../tests/test_android_slice_resume.py) · [执行器](../tests/test_android_kotlin_runner.py) | 限 macOS 离线工具链和单一纯函数。无协议、Gradle、页面、整单批准或写回。 |
+| Android 模块发现中断后同号续办 | v0.2.2 已发布 | 原单有离线 Gradle 模型、已确认的验收合同及可读 Git 基线。[先预览再确认](guide.md#从模块发现继续)，按需读源码。成功只生成开发草稿。 | [原单材料校验](../tests/test_discovery_checkpoint.py) · [索引范围](../tests/test_gradle_catalog.py) · [源码与引用](../tests/test_android_scope.py) · [输入超限](../tests/test_codex_input_limit.py) · [实单与重放](refactoring-v0.2.md#android-模块发现续办) | 此入口未覆盖业务回归、终审、写回或迁移到新提交。 |
 | 普通 Android 终审退回后同号返工 | v0.1.4 已发布 | macOS，已登记离线 Gradle 环境，一个直接变更模块及其模块单测。 | 原聊天同号返工一次。原版和退回候选实测新反例，修正补丁通过首轮 24 项和新增反例，终审绑定同一补丁与证据。[中文指南](guide.md#普通-android-工单终审退回后继续修复) · [English guide](guide.en.md#rework-an-ordinary-android-job-after-review) · [幂等与证据回归](../tests/test_android_review_repair.py) | 普通工单的多模块返工、设备验收及发布后归档。 |
 | Python 历史版本接手、写回和归档 | v0.1.3 已发布 | 既有多版本 Python 维护单。只发工单号查当前版本。写回副本前核对候选提交、证据号和批准提交。发布后确认清单摘要再归档，保留发布索引。 | [多版本接手和副本写回](guide.md#在副本验证写回) · [版本校验](../tests/test_version_handoff.py) · [副本归档](guide.md#归档已写回业务副本的-python-版本单) | 通用普通单的多版本登记 |
 | 已发布普通单与已登记工作树归档 | v0.1.3 已发布 | 已验收、写回并发布的普通单。先预览归档范围，再按真实发布提交确认。清理只处理核验过的文件和登记的工作树。 | [Android 合成示例全流程](../examples/favorites-lifecycle/README.md) · [工作树与归档回归](../tests/test_managed_worktrees.py) | 普通澄清单完成发布后的归档实跑 |
@@ -46,7 +46,23 @@
 | 团队 TypeScript 实单 | 尚待验证 | 优先选已授权、能隔离运行现有测试的单包 TypeScript 项目。只登记项目目录并提交真实待办原话。需求确有歧义时才提问。整单停在待确认写回。 | [已验收的合成 TypeScript 示例](guide.md#试跑-typescript-配送示例) | 若缺明确授权或真实待办，只索取获准的项目目录和需求原话。 |
 
 
-## v0.2.2 本地发布候选
+## v0.2.3 本地候选 · Android 草稿原生测试
+
+| 能力 | 状态 | 范围 | 代表证据 | 待验证 |
+| --- | --- | --- | --- | --- |
+| 原单多文件草稿 | 本地候选 | 同一 Android 模块，新增与修改可混合 | [冻结和逐文件校验](../tests/test_android_draft_pin.py) | 跨模块草稿仍受模块边界限制 |
+| 项目原生 Gradle 路线 | 本地候选，真实项目局部已验证 | 固定 Git 基线、一个直接变更模块、已登记离线环境 | 历史 344 项通过，修订验收用例在原版出现 5 项失败，返工候选 351 项通过，可编译错误对照 6 项失败。同号一次业务返工及一次终审技术重试。另见[路线和证据门槛](../tests/test_android_native_draft.py) | 外部协议、页面设备与整单集成验收 |
+
+## 本地候选的协调者恢复
+
+| 能力 | 验收方式 | 限制 |
+| --- | --- | --- |
+| 长回合持续输出 | [时钟边界测试](../tests/test_codex_reliability.py)验证有效增量刷新 150 秒空闲窗口，900 秒总时限固定 | 默认设置，仅限 Codex。显式超时值保留旧行为 |
+| 初次协调者超时 | [同号续办](../tests/test_coordinator_resume.py)与[已绑定聊天](../tests/test_coordinator_route.py)核对重复请求、执行锁、证据及轮次 | 普通 Git Android 功能单，classic-v1，合同未形成，最后一次超时且自动重试耗尽。须明确要求 |
+| 恢复后进入开发 | [多模块交接](../tests/test_android_scope.py)与[恢复实测](refactoring-v0.2.md#首次分析超时后的原单恢复)核对已读源码与首步选择 | 自动单的多模块路径只到隔离草稿。真实单分两段执行，最终自动交接用同单副本离线回放 |
+| 发布验收条件 | [安装与默认参数检查](../examples/model-recovery/installed_defaults.py)核验包内实现及成功回执 | 仅包检查无法证明真实模型交付。另需记录实单、执行来源和安装摘要 |
+
+## v0.2.2 正式版
 
 | 能力 | 适用范围 | 代表证据 | 尚缺验证 |
 | --- | --- | --- | --- |

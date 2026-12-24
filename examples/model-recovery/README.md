@@ -38,3 +38,20 @@ python3 -IB examples/model-recovery/run.py --progress
 | 去重 | 结束后再次跟进，保留原工单和同一进度编号，新增通知为空。只有一张工单，示例文件没有变化 | `replay.json` 和 `summary.json` |
 
 此命令验证 Skill 与执行器之间的事件传递。岗位回答和聊天跟进由本地脚本模拟，单元测试与交付校验实际执行。桌面聊天是否转述通知需另行实测。
+
+## 发布前核验默认配置
+
+从仓库根目录运行。先构建到新的空目录，然后核对 ZIP 与同一版本的 Skill。
+
+```sh
+python3 -B build_release.py "$VERSION" "$RELEASE_DIR"
+python3 -IB examples/model-recovery/installed_defaults.py "$RELEASE_DIR"
+```
+
+实单使用独立安装目录，通过 Skill 的 check、activate 和正常授权运行。启动前将最终子进程环境交给脚本的 `require_defaults(env)`。保留安装包摘要、安装路径、实际调用命令、工单号和回合结果。超时、推理强度、模型程序或演示事件有覆盖时不能算作默认安装验收。故障注入和真实调用分开记录。不得复制个人工单到示例。
+
+```sh
+python3 -IB examples/model-recovery/installed_defaults.py "$RELEASE_DIR" --report "$REPORT"
+```
+
+第二条检查读取真实工单的 `artifacts/report.json`，也支持有相邻 `calls.json` 的 Android 阶段报告。检查成功回执中的模型、推理设置来源、空闲和总时限。缺少成功回执时失败。脚本只验证交付材料中记录的配置，模型身份和进程来源还需结合安装与运行记录核对。

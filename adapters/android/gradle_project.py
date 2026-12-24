@@ -5,7 +5,10 @@ from pathlib import Path, PurePosixPath
 import re
 import subprocess
 
-from android_discovery import DiscoveryError, git
+if __package__:
+    from .android_discovery import DiscoveryError, git
+else:
+    from android_discovery import DiscoveryError, git
 
 
 SHA = re.compile(r"[0-9a-f]{40}")

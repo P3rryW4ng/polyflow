@@ -401,6 +401,41 @@ def _launch_worker(job, active, initial):
     return True
 
 
+def resume_coordinator(run_id, expected_attempt):
+    """Resume only a stopped, timed-out initial Android coordinator call."""
+    from archive_job import archive_index, job_lock
+    from coordinator_resume import prepare
+    if type(expected_attempt) is not int or expected_attempt < 1:
+        raise ValueError("expected_attempt 须为已查看的协调者轮号。")
+    job, config = job_dir(run_id), load_config()
+    with job_lock(job):
+        if archive_index(job, config) is not None:
+            raise ValueError("已归档工单不能恢复。")
+        request = read_json(job/"request.json")
+        current = read_json(job/"status.json")
+        lifecycle.check_request(current, request)
+        if binding(request["config"]) != binding(config):
+            raise ValueError("只能恢复当前项目的原工单。")
+        attempt = current.get("_coordinator_attempt", 1)
+        if expected_attempt < attempt:
+            return _live_status(job, config, request)
+        if expected_attempt != attempt or current["state"] == "running":
+            raise ValueError("工单正在运行或协调者轮号不匹配。")
+        with (job/"active.lock").open("r") as active:
+            try:
+                fcntl.flock(active, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError("原执行器仍在运行。") from None
+            history = prepare(job, request, current)
+            initial = lifecycle.continue_job(current, "technical_retry",
+                _coordinator_attempt=attempt + 1, _coordinator_preflight=True, _coordinator_history=history)
+            save_json(job/"status.json", initial)
+            if _launch_worker(job, active, initial) is False:
+                save_json(job/"status.json", current)
+                raise ValueError("未能启动原单执行器，原轮次已保留。")
+    return status(run_id)
+
+
 def resume_graph(run_id, expected_attempt):
     """Resume one failed execution without dispatching successful siblings again."""
     from archive_job import archive_index, job_lock
@@ -474,7 +509,7 @@ def resume_android_discovery(run_id, checkpoint_id=None, base_commit=None):
     """Preview, or pin this precise blocked job for a draft-only discovery retry."""
     from android_discovery_checkpoint import freeze
     from archive_job import archive_index, job_lock
-    from common import git, utc_now
+    from common import git
     job, config = job_dir(run_id), load_config()
     if (checkpoint_id is None) != (base_commit is None):
         raise ValueError("须同时指定检查点与完整原基线。")
@@ -507,6 +542,8 @@ def resume_android_discovery(run_id, checkpoint_id=None, base_commit=None):
                 root = job/"android-discovery"/prior["checkpoint_id"]
                 original = read_json(root/"prior-status.json")
                 checkpoint = {**freeze(job, request, original), "attempt":prior["attempt"] + 1}
+                if original["result"].get("scope_plan_sha256") and prior.get("reuse_scope"):
+                    checkpoint["reuse_scope"] = True
             else:
                 original = current
                 checkpoint = {**freeze(job, request, current), "attempt":1}
@@ -520,32 +557,50 @@ def resume_android_discovery(run_id, checkpoint_id=None, base_commit=None):
                             **{k:checkpoint[k] for k in ("base_commit","acceptance_count","clarification_count","attempt")})
             if token != checkpoint_id or checkpoint["base_commit"] != base_commit:
                 raise ValueError("发现检查点或基线不一致，请重新预览。")
-            checkpoint.update(started_at=utc_now(), head_at_start=head)
-            folder = lifecycle.artifacts(job, {"_discovery":checkpoint})
-            # An interrupted preparation may have persisted the inputs but not
-            # the running status yet. Never reuse a directory with worker output.
-            folder.mkdir(parents=True, exist_ok=True)
-            expected = {"checkpoint.json","prior-failure.json"} if prior else {"checkpoint.json"}
-            if any(p.name not in expected for p in folder.iterdir()):
-                raise ValueError("发现目录已有执行结果，不能覆盖。")
-            from archive_job import _data
-            previous = folder/"prior-failure.json" if prior else folder.parent/"prior-status.json"
-            if previous.exists() or previous.is_symlink():
-                if json.loads(_data(previous)) != (current if prior else original):
-                    raise ValueError("发现目录中的原状态不一致。")
-            else:
-                save_json(previous, current if prior else original)
-            marker = folder/"checkpoint.json"
-            if marker.exists() or marker.is_symlink():
-                prepared = json.loads(_data(marker))
-                if any(prepared.get(k) != v for k,v in checkpoint.items() if k not in ("started_at","head_at_start")):
-                    raise ValueError("发现目录中的准备记录不一致。")
-            save_json(marker, checkpoint)
-            initial = lifecycle.continue_job(current, "discovery_resume", _discovery=checkpoint)
-            initial["_meter"].setdefault("events", [])
+            initial = _discovery_round(job, current, checkpoint, head, prior)
             save_json(job/"status.json", initial)
             _launch_worker(job, active, initial)
     return status(run_id)
+
+
+def _discovery_round(job, current, checkpoint, head, prior=None):
+    from common import utc_now
+    checkpoint.update(started_at=utc_now(), head_at_start=head)
+    folder = lifecycle.artifacts(job, {"_discovery":checkpoint})
+    # An interrupted preparation may have persisted the inputs but not
+    # the running status yet. Never reuse a directory with worker output.
+    folder.mkdir(parents=True, exist_ok=True)
+    expected = {"checkpoint.json","prior-failure.json"} if prior else {"checkpoint.json"}
+    if any(p.name not in expected for p in folder.iterdir()):
+        raise ValueError("发现目录已有执行结果，不能覆盖。")
+    from archive_job import _data
+    previous = folder/"prior-failure.json" if prior else folder.parent/"prior-status.json"
+    if previous.exists() or previous.is_symlink():
+        if json.loads(_data(previous)) != current:
+            raise ValueError("发现目录中的原状态不一致。")
+    else:
+        save_json(previous, current)
+    marker = folder/"checkpoint.json"
+    if marker.exists() or marker.is_symlink():
+        prepared = json.loads(_data(marker))
+        if any(prepared.get(k) != v for k,v in checkpoint.items() if k not in ("started_at","head_at_start")):
+            raise ValueError("发现目录中的准备记录不一致。")
+    save_json(marker, checkpoint)
+    initial = lifecycle.continue_job(current, "discovery_resume", _discovery=checkpoint)
+    initial["_meter"].setdefault("events", [])
+    return initial
+
+
+def _coordinator_draft(job, request, final):
+    """Still under the original worker lock. Publish no intermediate terminal state."""
+    from android_discovery_checkpoint import freeze
+    from common import base_of
+    checkpoint = freeze(job, request, final)
+    head = base_of(Path(request["config"]["workspace"]))
+    if checkpoint["base_commit"] != head or binding(request["config"]) != binding(load_config()):
+        raise ValueError("交给开发者前项目或基线已变化。")
+    checkpoint.update(attempt=1, reuse_scope=True)
+    return _discovery_round(job, final, checkpoint, head)
 
 
 def resume_android_slice(run_id, pin_id=None, base_commit=None, focus_id=None):
@@ -569,11 +624,13 @@ _BATCH_PIN_FIELDS = ("base_commit", "module", "acceptance_count", "clarification
 
 _OFFLINE_FIELDS = {
     "_android_slice": ("focus_id", "base_commit", "module", "draft_sha256", "acceptance_ids",
-                       "acceptance_count", "clarification_count"),
+                       "acceptance_count", "clarification_count", "changes", "test_route"),
     "_android_batch": _BATCH_PIN_FIELDS,
     "_android_entry": (*_BATCH_PIN_FIELDS, "integration_count"),
 }
 _OFFLINE_RESULT = {"_android_slice":"slice_passed", "_android_batch":"batch_passed", "_android_entry":"entry_passed"}
+_NATIVE_DRAFT_RESULT = "native_draft_passed"
+_ANDROID_VERIFIED = {*_OFFLINE_RESULT.values(), _NATIVE_DRAFT_RESULT}
 _NEXT_ANDROID_STAGE = {"development_draft":"_android_slice", "slice_passed":"_android_batch",
                        "batch_passed":"_android_entry"}
 
@@ -589,7 +646,7 @@ def _next_android_stage(record):
 def continue_android_offline(run_id, expected_attempt=None):
     """Advance a verified offline checkpoint on the same job, without write-back."""
     if expected_attempt is not None and (type(expected_attempt) is not int or expected_attempt < 2):
-        raise ValueError("重新验证跨模块入口须使用状态返回的轮号。")
+        raise ValueError("重新验收须使用状态返回的轮号。")
     _resume_android_offline(run_id, None, None, None, sequence=True, expected_attempt=expected_attempt)
     return status(run_id)
 
@@ -625,13 +682,15 @@ def _resume_android_offline(run_id, pin_id, base_commit, checkpoint, *, focus_id
         if sequence:
             if expected_attempt is not None:
                 checkpoint = lifecycle.offline_stage(current)
-                if checkpoint != "_android_entry" or not current.get("_android_sequence"):
-                    raise ValueError("原单没有从普通聊天接入的跨模块入口记录。")
+                native = (checkpoint == "_android_slice"
+                          and current[checkpoint].get("test_route", {}).get("kind") == "gradle")
+                if (checkpoint != "_android_entry" and not native) or not current.get("_android_sequence"):
+                    raise ValueError("原单没有可按轮号重新验收的记录。")
                 previous_attempt = current[checkpoint]["attempt"]
                 if expected_attempt <= previous_attempt:
                     return
                 if expected_attempt != previous_attempt + 1:
-                    raise ValueError("跨模块入口的重验轮号已改变，请重新查看状态。")
+                    raise ValueError("重新验收的轮号已改变，请重新查看状态。")
             elif not in_worker and current.get("_android_sequence"):
                 return  # The same continuation is a read, including after it finishes.
             else:
@@ -647,7 +706,7 @@ def _resume_android_offline(run_id, pin_id, base_commit, checkpoint, *, focus_id
             raise ValueError("已有后续验收记录，不能通过旧入口重复启动。")
         prior = current.get(checkpoint)
         if prior:
-            if not earlier and focus_id != prior.get("focus_id"):
+            if not earlier and not sequence and focus_id != prior.get("focus_id"):
                 raise ValueError("验收编号与已确认的子任务不一致。")
             if (pin_id and base_commit == prior["base_commit"]
                     and pin_id in (prior["pin_id"], prior.get("retry_id"))):
@@ -663,7 +722,7 @@ def _resume_android_offline(run_id, pin_id, base_commit, checkpoint, *, focus_id
                     raise ValueError("执行器仍在使用此工单。") from None
             if prior:
                 outcome = current.get("result", {}).get("status")
-                if outcome in _OFFLINE_RESULT.values():
+                if outcome in _ANDROID_VERIFIED:
                     # A fresh preview may restart invalidated evidence only. A replay of
                     # the old confirmation above remains a read, even if evidence is stale.
                     outcome = _live_status(job, config, request)["result"]["status"]
@@ -693,6 +752,13 @@ def _resume_android_offline(run_id, pin_id, base_commit, checkpoint, *, focus_id
                     raise ValueError("只允许从 Android 原单的首步开发草稿继续。")
                 frozen = freeze_draft(job, request, original, focus_id=focus_id)
             pin = dict(frozen, attempt=prior["attempt"] + 1 if prior else 1)
+            if pin.get("test_route", {}).get("kind") == "gradle":
+                from android_native_draft import build_config, identity
+
+                build_digest = identity(build_config(config))
+                if prior and prior.get("build_config_sha256") != build_digest:
+                    raise ValueError("登记的 Gradle 环境已改变，不能沿用本轮验收。")
+                pin["build_config_sha256"] = build_digest
             if prior:
                 pin["retry_id"] = lifecycle.request_digest(current)
             token = pin.get("retry_id", pin["pin_id"])
@@ -967,9 +1033,15 @@ def _live_status(job, config, request=None, *, usage_only=False):
     # Offline approvals must match the current stage, even for usage and confirmation replays.
     stage = lifecycle.offline_stage(res)
     outcome = res.get("result", {}).get("status")
-    if outcome in _OFFLINE_RESULT.values():
+    if outcome in _ANDROID_VERIFIED:
         try:
-            valid = (stage and res.get("_discovery") and (res["state"] == "finished" or res.get("_android_advancing"))
+            if outcome == _NATIVE_DRAFT_RESULT:
+                from android_native_draft import verify_current
+
+                valid = (stage == "_android_slice" and res.get("_discovery") and res["state"] == "finished"
+                         and verify_current(job, request, res))
+            else:
+                valid = (stage and res.get("_discovery") and (res["state"] == "finished" or res.get("_android_advancing"))
                      and outcome == _OFFLINE_RESULT[stage]
                      and all(res.get(k) for k in lifecycle.OFFLINE_STAGES[:lifecycle.OFFLINE_STAGES.index(stage)+1])
                      and _offline_engine(stage).verify(lifecycle.artifacts(job, res), res["result"]) is True)
@@ -986,6 +1058,14 @@ def _live_status(job, config, request=None, *, usage_only=False):
     recovery = model_recovery.progress(res)
     if lifecycle.review_action(res):
         res["next_review_attempt"] = lifecycle.review_attempt(res)
+    from coordinator_resume import eligible
+    resumable = eligible(request, res)
+    attempt = res.pop("_coordinator_attempt", None)
+    res.pop("_coordinator_preflight", None)
+    res.pop("_coordinator_preflight_failed", None)
+    res.pop("_coordinator_history", None)
+    if resumable or attempt:
+        res.update(can_resume_coordinator=resumable, coordinator_attempt=attempt or 1)
     folder = lifecycle.artifacts(job, res)
     confirmation = res.pop("_confirmed_preview", None)
     copy_repair = res.pop("_copy_repair", None)
@@ -1018,11 +1098,16 @@ def _live_status(job, config, request=None, *, usage_only=False):
                 ("base_commit","attempt","started_at","head_at_start","acceptance_count","clarification_count")}
         if stage:
             public_pin = {k:offline_pin.get(k) for k in (*_OFFLINE_FIELDS[stage], "attempt", "started_at")}
+            if stage == "_android_slice" and offline_pin.get("test_route") and discovery:
+                public_pin["draft_file"] = str(lifecycle.artifacts(job, {"_discovery":discovery})/"draft.patch")
             response[stage[1:]] = dict(public_pin, writeback_allowed=False)
         response["android_offline"] = {"sequence":bool(sequence), "stopped_reason":sequence_error}
         if stage == "_android_entry" and sequence and (res["state"] == "failed"
                 or report.get("status") in {"blocked", "needs_changes"}):
             response["android_offline"]["retry_entry_attempt"] = offline_pin["attempt"] + 1
+        if (stage == "_android_slice" and sequence and offline_pin.get("test_route", {}).get("kind") == "gradle"
+                and (res["state"] == "failed" or report.get("status") in {"blocked","needs_changes","needs_revalidation"})):
+            response["android_offline"]["retry_draft_attempt"] = offline_pin["attempt"] + 1
         if stage == "_android_entry" and sequence and report.get("status") != "needs_revalidation":
             from archive_job import _json
             try:
@@ -1202,6 +1287,8 @@ def get_usage(run_id):
 def work(run_id):
     while True:
         final = _work_stage(run_id)
+        if final["state"] == "running" and final.get("_discovery"):
+            continue
         if not (final.get("_android_sequence") and _next_android_stage(final)):
             return
         try:
@@ -1217,6 +1304,9 @@ def _work_stage(run_id):
     req=read_json(job/"request.json")
     path=job/"status.json"
     running=read_json(path) if path.exists() else {}
+    # A clarification may have intervened between the explicit retry and discovery.
+    recovering = (req.get("automatic") is True and bool(running.get("_coordinator_history"))
+                  and "_discovery" not in running and "_review_repair" not in running)
     raw=running.get("_meter")
     meter=job_usage.JobMeter(raw,lambda: save_json(path,running)) if raw is not None else None
     try:
@@ -1226,7 +1316,16 @@ def _work_stage(run_id):
         if "_review_repair" not in running and "_discovery" not in running:
             req["config"]["coordinator_strategy"] = configured_strategy(req["config"])
         if stage := lifecycle.offline_stage(running):
-            result = _offline_engine(stage).resume(job, req, running[stage], meter)
+            if stage == "_android_slice" and running[stage].get("test_route", {}).get("kind") == "gradle":
+                from android_native_draft import resume
+
+                sys.path.insert(0, str(HERE/"adapters/android"))
+                try:
+                    result = resume(job, req, running[stage], meter, load_config())
+                finally:
+                    sys.path.pop(0)
+            else:
+                result = _offline_engine(stage).resume(job, req, running[stage], meter)
         elif "_discovery" in running:
             from android_scope import resume
             result = resume(job, req, running["_discovery"], meter)
@@ -1285,6 +1384,9 @@ def _work_stage(run_id):
         final={"state":"finished","result":result}
     except Exception as exc:
         final={"state":"failed","error":getattr(exc,"public_message",None) or f"后台任务失败（{type(exc).__name__}）。"}
+    if running.get("_coordinator_preflight") and final["state"] == "failed":
+        final["_coordinator_preflight_failed"] = True
+        final["error"] = "协调者执行前复核失败，未调用模型。请检查冻结资料和原基线，恢复后一并核对工单号和新轮次。"
     if "_request_sha256" in running:
         final["_request_sha256"] = running["_request_sha256"]
     if "graph_concurrency" in req:
@@ -1298,7 +1400,7 @@ def _work_stage(run_id):
         final["_review_repair"]=running["_review_repair"]
     if "_confirmed_preview" in running:
         final["_confirmed_preview"]=running["_confirmed_preview"]
-    for key in ("_copy_repair", "copy_diagnosis", "_discovery", "_android_sequence", *lifecycle.OFFLINE_STAGES):
+    for key in ("_coordinator_attempt", "_coordinator_history", "_copy_repair", "copy_diagnosis", "_discovery", "_android_sequence", *lifecycle.OFFLINE_STAGES):
         if key in running:
             final[key] = running[key]
     if meter is not None:
@@ -1307,6 +1409,14 @@ def _work_stage(run_id):
         meter.finish()
         final["_meter"]=raw
     final["run_id"] = run_id
+    report = final.get("result", {})
+    if (recovering and report.get("scope_plan_sha256") and report.get("profile") == "android"
+            and report.get("status") == "blocked" and report.get("failed_stage") == "discovery"):
+        try:
+            final = _coordinator_draft(job, req, final)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            # Keep the original discovery report verifiable and allow manual checkpoint checks.
+            final["error"] = "多模块首步交接核验失败，已保留发现记录，未派发开发者。"
     save_json(path,final)
     return final
 

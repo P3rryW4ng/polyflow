@@ -17,6 +17,36 @@ from provider_common import ModelCallError, reconnect_notice, token_count
 
 # Codex checks the decoded turn/start text, not its UTF-8 wire size or token count.
 MAX_INPUT_CHARS = 1_048_576
+SETUP_TIMEOUT_SECONDS = 150
+TURN_IDLE_SECONDS = 150
+TURN_TOTAL_SECONDS = 900
+OUTPUT_DELTAS = {"item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"}
+
+
+class _TurnTimer:
+    """Keep only timings and counts. A configured fixed deadline retains its original semantics."""
+    def __init__(self, override):
+        self.idle = TURN_IDLE_SECONDS if override is None else None
+        self.total = TURN_TOTAL_SECONDS if override is None else override
+        self.started = self.last = time.monotonic()
+        self.limit = self.started + self.total
+        self.count = 0
+        self.max_gap = 0
+
+    @property
+    def deadline(self):
+        return self.limit if self.idle is None else min(self.limit, self.last + self.idle)
+
+    def progress(self, now):
+        self.max_gap = max(self.max_gap, now - self.last)
+        self.last = now
+        self.count += 1
+
+    def receipt(self, now):
+        return {"idle_timeout_seconds": self.idle, "total_timeout_seconds": self.total,
+                "elapsed_ms": round((now - self.started) * 1000), "progress_events": self.count,
+                "last_progress_ms": round((self.last - self.started) * 1000) if self.count else None,
+                "max_idle_ms": round(max(self.max_gap, now - self.last) * 1000)}
 
 
 def _input_stage(role, documents):
@@ -173,6 +203,7 @@ class Session:
     reconnecting = None
     final_envelope = None
     input_stage = "岗位"
+    turn_timer = None
 
     def __init__(self, cwd, disabled_servers=()):
         explicit = os.environ.get("ROLE_CODEX_BIN")
@@ -185,7 +216,7 @@ class Session:
         self.process = subprocess.Popen(command(binary, disabled_servers), cwd=cwd, stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         self.events = queue.Queue()
-        self.deadline = time.monotonic() + 150
+        self.deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS
         self.seq = 0
         self.message = None
         self.finished = None
@@ -226,14 +257,15 @@ class Session:
 
     def send(self, message):
         # Large attachments can fill the pipe before next() gets to check the deadline.
+        deadline = self.turn_timer.deadline if self.turn_timer else self.deadline
         data = memoryview((json.dumps(message, ensure_ascii=False) + "\n").encode())
         fd = self.process.stdin.fileno()
         os.set_blocking(fd, False)
         with selectors.DefaultSelector() as ready:
             ready.register(fd, selectors.EVENT_WRITE)
             while data:
-                remaining = self.deadline - time.monotonic()
-                if remaining <= 0 or not ready.select(remaining):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not ready.select(remaining) or time.monotonic() >= deadline:
                     raise ModelCallError("Codex app-server 发送超时。", kind="timeout")
                 try:
                     sent = os.write(fd, data)
@@ -264,10 +296,17 @@ class Session:
         return failure
 
     def _wait_error(self):
-        if self.reconnecting is None:
-            return ModelCallError("Codex app-server 等待超时。", kind="timeout")
-        return self._respect_reconnect_delay(
-            ModelCallError("Codex 响应流中断，等待重连超时。", kind="stream_disconnected"))
+        timer = self.turn_timer
+        if timer is None:
+            detail = "app-server 等待超时"
+        elif timer.deadline == timer.limit:
+            detail = f"模型回合总时限已到（{timer.total} 秒）"
+        else:
+            detail = f"模型回合空闲超时（{timer.idle} 秒未收到有效输出）"
+        if self.reconnecting is not None:
+            return self._respect_reconnect_delay(ModelCallError(
+                f"Codex 响应流中断，等待重连超时。{detail}。", kind="stream_disconnected"))
+        return ModelCallError(f"Codex {detail}。", kind="timeout")
 
     def _handle_error(self, params):
         tid = params.get("turnId")
@@ -287,7 +326,7 @@ class Session:
             return
         if not params["willRetry"] or not _disconnect(error):
             raise ModelCallError("Codex 模型回合失败，请检查当前登录、网络和模型可用性。")
-        # Let the CLI try to recover within the original turn. Its deadline never moves.
+        # A reconnect notice never buys more time for this turn.
         previous_tid, until = self.reconnecting or (tid, 0)
         if previous_tid != tid:
             raise ModelCallError("Codex 重连事件未通过回合核对。")
@@ -299,13 +338,18 @@ class Session:
             self._notify_reconnect()
 
     def next(self):
-        remaining = self.deadline - time.monotonic()
+        deadline = self.turn_timer.deadline if self.turn_timer else self.deadline
+        remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise self._wait_error()
         try:
             msg = self.events.get(timeout=remaining)
         except queue.Empty:
             raise self._wait_error() from None
+        # A queued event can win the wake-up race at or after either deadline.
+        now = time.monotonic()
+        if now >= deadline:
+            raise self._wait_error()
         if not isinstance(msg, dict):
             raise ModelCallError("Codex app-server 已结束或协议异常。")
         method = msg.get("method")
@@ -318,6 +362,11 @@ class Session:
             raise ModelCallError("Codex 返回了其他线程的事件。")
         if method == "error":
             self._handle_error(params)
+        if (method in OUTPUT_DELTAS and self.turn_timer and self.turn_id and self.finished is None
+                and params.get("threadId") == self.thread_id and params.get("turnId") == self.turn_id
+                and "error" not in msg and "error" not in params
+                and isinstance(params.get("delta"), str) and params["delta"].strip()):
+            self.turn_timer.progress(now)
         if method in {"item/started", "item/completed"}:
             item = params.get("item", {})
             kind = item.get("type")
@@ -404,6 +453,8 @@ class Session:
                 or info.get("thread", {}).get("ephemeral") is not True):
             raise ModelCallError("Codex 线程的模型、临时状态、审批策略或指令来源未通过检查。")
         self.thread_id = info["thread"]["id"]
+        if not isinstance(self.thread_id, str) or not self.thread_id:
+            raise ModelCallError("Codex 未返回有效线程编号。")
         names = set()
         params = {"threadId": self.thread_id, "limit": 100}
         while True:
@@ -421,16 +472,15 @@ class Session:
             params["cursor"] = page["nextCursor"]
         if names:
             raise InheritedServers(names)
-        if turn_timeout is not None:
-            self.deadline = time.monotonic() + turn_timeout
         effort = os.environ.get("POLYFLOW_CODEX_REASONING_EFFORT")
         if effort is not None and effort not in {"minimal", "low", "medium", "high", "xhigh"}:
             raise ModelCallError("POLYFLOW_CODEX_REASONING_EFFORT 的设置无效。")
+        turn_started_at = utc_now()
+        self.turn_timer = _TurnTimer(turn_timeout)
         start = self.rpc("turn/start", {
             "threadId": self.thread_id, "model": model, "environments": [],
             "input": [{"type": "text", "text": payload.text}],
             "outputSchema": schema, **({"effort": effort} if effort is not None else {})})
-        turn_started_at = utc_now()
         self.turn_id = start["turn"]["id"]
         if not isinstance(self.turn_id, str) or not self.turn_id:
             raise ModelCallError("Codex 未返回有效回合编号。")
@@ -445,6 +495,7 @@ class Session:
             self.finished = start["turn"]
         while self.finished is None:
             self.next()
+        timing = self.turn_timer.receipt(time.monotonic())
         turn_ended_at = utc_now()
         if self.finished.get("id") == self.turn_id and self.finished.get("status") == "failed":
             failure = _terminal_failure(self.finished.get("error"), self.finished, self.final_envelope or {})
@@ -465,7 +516,10 @@ class Session:
             "usage": self.observed_usage(),
             "reachable_mcp_services": 0, "input_documents": payload.document_names, "input_chars": len(payload.text),
             "turn_started_at": turn_started_at, "turn_ended_at": turn_ended_at,
+            "turn_timing": timing,
             "reasoning_effort": effort if effort is not None else info.get("reasoningEffort"),
+            "reasoning_effort_source": ("environment" if effort is not None else
+                                        "thread/start.reasoningEffort" if info.get("reasoningEffort") else None),
         }
         return value, receipt
 
@@ -505,7 +559,8 @@ def execute(cwd, model, role, documents, schema, instructions):
     setting = os.environ.get("POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS")
     turn_timeout = None
     if setting is not None:
-        if not setting.isascii() or not setting.isdecimal() or len(setting) > 3 or not 1 <= int(setting) <= 900:
+        if (not setting.isascii() or not setting.isdecimal() or len(setting) > 3
+                or not 1 <= int(setting) <= TURN_TOTAL_SECONDS):
             raise ModelCallError("POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS 须为 1 至 900 的整数。")
         turn_timeout = int(setting)
     payload = _RoleInput(role, {"role": role, "documents": documents})

@@ -228,7 +228,7 @@ def main():
     p=cmd("chat")
     p.add_argument("operation",choices=("on","off","status","start","answer","confirm-preview",
                                         "preview-copy","confirm-copy","retry-copy","repair-android",
-                                        "resume-graph","continue-offline","roles","set-role-strategy"))
+                                        "resume-graph","resume-coordinator","continue-offline","roles","set-role-strategy"))
     p.add_argument("--graph-concurrency",type=int,choices=(1,2))
     p.add_argument("--workflow", choices=(*server.WORKFLOWS, "auto"), action=_SelectWorkflow, default=server.DEFAULT_WORKFLOW)
     p.add_argument("--role",choices=server.ROLES)
@@ -242,7 +242,11 @@ def main():
     p.add_argument("--preview-id",action="append",help="该次预览的完整标识。")
     p.add_argument("--approval-id",action="append",help="已展示的副本写回确认标识。")
     p.add_argument("--expected-attempt", type=int, action="append",
-                   help="续办所依据的执行轮号。依赖图和副本回归必须传入，Android 默认 1。")
+                   help="续办所依据的执行轮号。协调者、依赖图和副本回归重试必须传入，Android 终审续修默认 1。")
+    p=cmd("resume-coordinator")
+    p.add_argument("run_id")
+    p.add_argument("--expected-attempt",required=True,type=int,action="append",
+                   help="公开状态中已结束的协调者轮号 coordinator_attempt")
     p=cmd("resume-graph")
     p.add_argument("run_id")
     p.add_argument("--expected-attempt",required=True,type=int)
@@ -325,6 +329,10 @@ def main():
                                     workflow=args.workflow, graph_concurrency=args.graph_concurrency)
         elif args.action=="resume-graph":
             result=server.resume_graph(args.run_id, args.expected_attempt)
+        elif args.action=="resume-coordinator":
+            if len(args.expected_attempt) != 1 or args.expected_attempt[0] < 1:
+                raise ValueError("重试协调者须提供一次 --expected-attempt，轮号须为正整数。")
+            result=server.resume_coordinator(args.run_id, expected_attempt=args.expected_attempt[0])
         elif args.action=="resume-android-entry":
             result=server.resume_android_entry(args.run_id, args.pin_id, args.base_commit)
         elif args.action=="resume-android-batch":
@@ -337,12 +345,13 @@ def main():
             result=server.resume_android_repair(args.run_id,args.retry_of)
         elif args.action=="chat":
             from chat_session import (answer_bound_job, chat_id, confirm_bound_copy, confirm_bound_preview, continue_offline_job, control,
-                                      dispatch_job, preview_bound_copy, resume_bound_job, request_uuid, retry_bound_copy)
+                                      dispatch_job, preview_bound_copy, resume_bound_coordinator, resume_bound_job,
+                                      request_uuid, retry_bound_copy)
             identity=chat_id(os.environ.get("CODEX_THREAD_ID"))
             config=server.load_config()
             state=server.state_dir()
-            if args.operation not in ("repair-android","continue-offline","resume-graph","retry-copy") and args.expected_attempt is not None:
-                raise ValueError("只有 Android 续修、跨模块入口重验、依赖图重试和副本回归重试支持 --expected-attempt。")
+            if args.operation not in ("repair-android","continue-offline","resume-graph","resume-coordinator","retry-copy") and args.expected_attempt is not None:
+                raise ValueError("只有 Android 续修、跨模块入口重验、协调者重试、依赖图重试和副本回归重试支持 --expected-attempt。")
             if len(args.expected_attempt or []) > 1:
                 raise ValueError("只能提供一次 --expected-attempt。")
             attempt = args.expected_attempt[0] if args.expected_attempt else None
@@ -352,7 +361,8 @@ def main():
                 raise ValueError("只有确认预览支持 --preview-id。")
             if args.operation not in ("confirm-copy", "retry-copy") and args.approval_id:
                 raise ValueError("只有确认写回副本和继续副本回归支持 --approval-id。")
-            if args.operation not in ("confirm-preview", "preview-copy", "confirm-copy", "retry-copy", "continue-offline") and args.run_id:
+            if args.operation not in ("confirm-preview", "preview-copy", "confirm-copy", "retry-copy",
+                                      "resume-coordinator", "continue-offline") and args.run_id:
                 raise ValueError("该聊天命令不支持 --run-id。")
             if args.operation!="start" and (args.title is not None or args.request_id is not None or args.file
                                              or args.workflow is not server.DEFAULT_WORKFLOW or args.graph_concurrency is not None):
@@ -392,6 +402,10 @@ def main():
                     result=confirm_bound_copy(state, identity, args.run_id[0], args.approval_id[0], server.confirm_copy)
             elif args.operation=="resume-graph":
                 result=resume_bound_job(state,identity,server.resume_graph,expected_attempt=attempt)
+            elif args.operation=="resume-coordinator":
+                if len(args.run_id or []) != 1 or attempt is None:
+                    raise ValueError("重试协调者须各提供一次 --run-id 和 --expected-attempt。")
+                result=resume_bound_coordinator(state,identity,args.run_id[0],attempt,server.resume_coordinator)
             elif args.operation=="continue-offline":
                 if len(args.run_id or []) != 1:
                     raise ValueError("续办须提供一次原工单号。")

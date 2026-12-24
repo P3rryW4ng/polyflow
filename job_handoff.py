@@ -149,6 +149,9 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
     elif state == "finished" and result == "batch_passed" and response.get("android_batch"):
         phase, message = result, "离线子任务统一回归与独立评审通过，整单未验收，不可写回"
         code = response["artifacts_dir"]
+    elif state == "finished" and result == "native_draft_passed" and response.get("android_slice"):
+        phase, message = result, "局部项目原生单测与独立评审通过，待整单集成和设备验收，未写回"
+        code = response["artifacts_dir"]
     elif state == "finished" and result == "slice_passed" and response.get("android_slice"):
         phase, message = result, "离线子任务测试与独立评审通过，整单未验收，不可写回"
         code = response["artifacts_dir"]
@@ -290,8 +293,32 @@ def summarize(job, config, response, *, original_writeback=None, review_mismatch
             if ids:
                 lines.append(f"{label} · {'、'.join(ids)}")
     elif part := response.get("android_slice"):
+        if code in (None, UNKNOWN) and part.get("draft_file"):
+            code = part["draft_file"]
         lines.append(f"子任务第 {part['attempt']} 次启动，模块 {part['module']}" +
                      (f"，聚焦 {part['focus_id']}" if part.get("focus_id") else ""))
+        if route := part.get("test_route"):
+            lines.append(f"测试方式：{ {'gradle':'项目原生 Gradle', 'offline-jvm':'离线 Kotlin/JVM'}.get(route['kind'], route['kind'])} · {route['reason']}")
+            if route.get("task"):
+                lines.append("单测任务：" + route["task"])
+            if part.get("changes"):
+                lines.append("草稿文件：" + "、".join(row["path"] for row in part["changes"]))
+            if report.get("validation_scope"):
+                lines.append("局部验收范围：" + report["validation_scope"])
+            if report.get("limits"):
+                lines.append("验收边界：" + report["limits"])
+            labels = {"history":"历史", "baseline":"原版", "candidate":"候选", "control":"错误对照"}
+            for name, counts in report.get("phase_results", {}).items():
+                lines.append(f"{labels[name]} JUnit：执行 {counts['executed']} 项，失败 {counts['failures']} 项，跳过 {counts['skipped']} 项。")
+            if part["attempt"] > 1:
+                lines.append("已保留前轮产物，本轮从原工单续办。")
+            if report.get("failure_kind") and report.get("reason"):
+                lines.append(f"受阻环节 {report.get('failed_stage', '未知')} · {report['failure_kind']} · {report['reason']}")
+        if phase == "native_draft_passed":
+            tests = report["tests"]
+            lines.extend([f"候选 JUnit 执行 {tests['executed']} 项，失败 {tests['failures']} 项，跳过 {tests['skipped']} 项。",
+                          f"候选标识：{report['change_id']}", f"测试证据号：{report['evidence_id']}",
+                          "终审：" + report["reason"]])
         if phase == "slice_passed" and report.get("iteration"):
             lines.append(f"第 {report['iteration']} 轮通过，自动返工 {report['iteration']-1} 次。")
         if phase == "slice_passed":

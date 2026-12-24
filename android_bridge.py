@@ -86,7 +86,9 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
                                 "优先核对同时匹配需求的实现和独立测试；区分实现归属、调用方和同名错误。"
                                 "evidence_files 只填所选模块资料中提供的路径，说明它们如何支持选择。"},schema)
         from android_scope import select
-        select_scope.layered = lambda catalog: select(repo, rooms, contract, catalog, out/"android"/"scope")
+        multiple = {}
+        select_scope.layered = lambda catalog: select(repo, rooms, contract, catalog, out/"android"/"scope",
+                                                      multiple=multiple)
         settings={key:config[key] for key in ("gradle_version","java_home","sdk_root","gradle_bin","readonly_modules_cache",
                                               "require_red","developer_context_mode","developer_explain") if key in config}
         bound_ids = {item["target_id"] for item in contract["bindings"]}
@@ -111,6 +113,8 @@ def run_android_job(repo,base,rooms,contract,standards,out,config,*,before_revie
                                                  "parent_commit", "change_id", "evidence_id","model_discovery",
                                                  "gradle_tasks","baseline_probe","gradle_environment","reproduction") if key in result}
         failure.update(reason=result.get("reason", "请查阅 Android 适配器报告。"), android_report="android/report.json")
+        if result.get("failed_stage") == "discovery" and result["status"] == "blocked":
+            failure.update(multiple)
         rooms.check(failure)
         return failure
     if result["base_commit"] != base or not public_review:

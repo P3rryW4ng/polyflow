@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from android_draft_pin import freeze_draft, load_draft
+from android_draft_pin import freeze_draft, load_draft, source_delta
 from common import WorkflowError, git, make_patch, read, save, sha
 from lifecycle import artifacts, request_digest
 
@@ -154,6 +154,77 @@ class DraftPinTests(unittest.TestCase):
         self.frozen["standards"]["machine_rules"]["protected_paths"].append(NEW)
         with self.assertRaises(WorkflowError):
             self.pin()
+
+    def native_draft(self, *, mixed=True, two_modified=False, declared=None):
+        model = self.frozen["model"]["projects"][0]
+        model["tests"] = ["testDebugUnitTest", "testReleaseUnitTest"]
+        self.frozen["standards"]["machine_rules"]["max_changed_files"] = 3
+        original = {ORIGINAL:(b"class Count\n",False)}
+        changed = {ORIGINAL:(b"import other.Module\nclass Count(val n: Int)\n",False)}
+        if mixed:
+            changed[NEW] = (KOTLIN.encode(),False)
+        if two_modified:
+            (self.repo/NEW).write_text(KOTLIN)
+            git(self.repo,"add",NEW)
+            base = git(self.repo,"write-tree").stdout.decode().strip()
+            self.previous["_discovery"]["base_commit"] = base
+            self.previous["result"]["base_commit"] = base
+            save(self.folder/"checkpoint.json", self.previous["_discovery"])
+            path = self.folder/"developer-reads-1.json"
+            reads = read(path)
+            reads[NEW] = dict(bytes=len(KOTLIN.encode()),sha256=sha(KOTLIN.encode()))
+            (self.folder/"developer-reads-2.json").write_bytes(path.read_bytes())
+            save(self.folder/"developer-reads-2.json",reads)
+            calls_path = self.folder/"calls.json"
+            calls = read(calls_path)
+            save(calls_path,calls+calls)
+            original[NEW] = (KOTLIN.encode(),False)
+            changed[NEW] = (b"class Display(val count: Long)\n",False)
+        with tempfile.TemporaryDirectory() as temp:
+            diff = make_patch(Path(temp)/"store",original,changed)
+        (self.folder/"draft.patch").write_bytes(diff)
+        record = self.previous["result"]
+        names = sorted(changed) if declared is None else declared
+        record.update(changed_sources=names,draft_sha256=sha(diff))
+        save(self.folder/"report.json",record)
+        save(self.folder/"developer.json",dict(decision="keep scope",changed_sources=names,
+             base_commit=record["base_commit"],draft_sha256=sha(diff),changes=source_delta(original,changed)))
+
+    def test_native_pin_binds_modified_and_added_bytes(self):
+        for mixed in (False,True):
+            with self.subTest(mixed=mixed):
+                self.native_draft(mixed=mixed)
+                pin = self.pin("A")
+                self.assertEqual(pin["test_route"]["task"],":lib:testDebugUnitTest")
+                self.assertEqual(pin["changes"][0]["before_sha256"],sha(b"class Count\n"))
+                self.assertEqual(pin["changes"][0]["operation"],"modify")
+                if mixed:
+                    self.assertEqual(pin["changes"][1]["operation"],"add")
+                    self.assertIsNone(pin["changes"][1]["before_sha256"])
+                verified = load_draft(self.job,self.request,pin,self.previous)
+                self.assertEqual(set(verified["sources"]),{ORIGINAL,NEW} if mixed else {ORIGINAL})
+
+    def test_native_pin_accepts_two_existing_files(self):
+        self.native_draft(two_modified=True)
+        pin = self.pin("A")
+        self.assertEqual([item["operation"] for item in pin["changes"]], ["modify","modify"])
+        self.assertEqual(pin["changes"][1]["before_sha256"],sha(KOTLIN.encode()))
+
+    def test_native_pin_rejects_unlisted_files_wrong_digest_and_base(self):
+        self.native_draft(declared=[ORIGINAL])
+        with self.assertRaisesRegex(WorkflowError,"未声明"):
+            self.pin("A")
+        self.native_draft()
+        path = self.folder/"developer.json"
+        forged = read(path)
+        forged["changes"][1]["after_sha256"] = "a"*64
+        save(path,forged)
+        with self.assertRaisesRegex(WorkflowError,"逐文件摘要"):
+            self.pin("A")
+        self.native_draft()
+        pin = self.pin("A")
+        with self.assertRaises(WorkflowError):
+            load_draft(self.job,self.request,{**pin,"base_commit":"a"*40},self.previous)
 
     def test_symlinked_identical_patch_cannot_be_used(self):
         path = self.folder/"draft.patch"

@@ -104,7 +104,7 @@ def continue_job(previous, reason, **checkpoint):
     """Preserve the decision history while dropping any previous approval."""
     record = {"state": "running", "run_id": previous["run_id"],
               "_meter": job_usage.continue_meter(previous, reason)}
-    for key in ("_answer", "_previous_answers", "_request_sha256"):
+    for key in ("_answer", "_previous_answers", "_request_sha256", "_coordinator_attempt", "_coordinator_history"):
         if key in previous:
             record[key] = previous[key]
     return {**record, **checkpoint}

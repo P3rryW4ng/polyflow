@@ -113,6 +113,8 @@ def terminal(snapshot):
         return "ended", "跨模块入口离线回归与独立评审通过，未做设备验收，整单未验收，未写回。"
     if phase == outcome == "batch_passed":
         return "ended", "离线子任务统一回归和独立评审通过，整单未验收，未写回。"
+    if phase == outcome == "native_draft_passed":
+        return "ended", "局部原生 Gradle 单测和独立评审通过，整单仍待验收，未写回。"
     if phase == outcome == "slice_passed":
         return "ended", "离线子任务测试与独立评审通过，整单未验收，未写回。"
     if phase == outcome == "development_draft":

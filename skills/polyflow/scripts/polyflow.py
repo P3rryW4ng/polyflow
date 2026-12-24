@@ -250,6 +250,12 @@ def chat(runtime, release, identity, workspace, state, operation, *args):
 
 def show_mode(result, preview_only):
     result["preview_only"] = preview_only
+    if result.get("can_resume_coordinator") is True:
+        attempt = result.get("coordinator_attempt")
+        if result.get("enabled") is True and not preview_only and type(attempt) is int and attempt > 0:
+            result["reply"] += f"\n协调者第 {attempt} 轮已停止。如需继续，请回复「确认在原单重试协调者」。"
+        else:
+            result["can_resume_coordinator"] = False
     if preview_only:
         result["reply"] += "\n本聊天新工单：只读影响预览，不自动开发。"
         if (result.get("automatic") or result.get("workflow") != IMPACT_PREVIEW) and any(
@@ -320,7 +326,7 @@ def bound_command(root, identity, args):
         raise ValueError("当前聊天没有已安装且绑定的 Polyflow 项目，请先发送 $polyflow on。")
 
     runtime = runtime_dir(root, release)
-    if preview_only and args.command in ("resume-graph", "repair-android", "continue-offline"):
+    if preview_only and args.command in ("resume-graph", "resume-coordinator", "repair-android", "continue-offline"):
         raise ValueError("当前聊天仅限只读影响预览，不能继续开发。")
     request = []
     if args.command == "start":
@@ -331,12 +337,16 @@ def bound_command(root, identity, args):
         if len(args.run_id) != 1 or len(args.preview_id) != 1:
             raise ValueError("确认预览须各提供一次 --run-id 和 --preview-id。")
         request = ["--run-id="+args.run_id[0], "--preview-id="+args.preview_id[0]]
-    elif args.command in ("preview-copy", "confirm-copy", "retry-copy", "continue-offline"):
+    elif args.command in ("preview-copy", "confirm-copy", "retry-copy", "resume-coordinator", "continue-offline"):
         if len(args.run_id) != 1:
             raise ValueError("须提供一次 --run-id。")
         request = ["--run-id="+args.run_id[0]]
         if args.command == "continue-offline" and args.expected_attempt is not None:
             request.append(f"--expected-attempt={args.expected_attempt}")
+        if args.command == "resume-coordinator":
+            if len(args.expected_attempt) != 1 or args.expected_attempt[0] < 1:
+                raise ValueError("重试协调者须提供一次 --expected-attempt，轮号须为正整数。")
+            request.append(f"--expected-attempt={args.expected_attempt[0]}")
         if args.command in ("confirm-copy", "retry-copy"):
             if len(args.approval_id) != 1:
                 raise ValueError("须提供一次 --approval-id。")
@@ -355,9 +365,9 @@ def bound_command(root, identity, args):
     elif args.command in ("repair-android", "resume-graph") and args.expected_attempt is not None:
         request.append(f"--expected-attempt={args.expected_attempt}")
     result = chat(runtime, release, identity, workspace, state, args.command, *request)
+    if args.command in ("resume-coordinator", "continue-offline") and result["run_id"] != args.run_id[0]:
+        raise ValueError("续办回执的工单号与原单不一致。")
     if args.command == "continue-offline":
-        if result["run_id"] != args.run_id[0]:
-            raise ValueError("续办回执的工单号与原单不一致。")
         result["reply"] = f"绑定工单：{result['run_id']}\n" + result["handoff"]["reply"]
         return result
     if args.command in ("preview-copy", "confirm-copy", "retry-copy"):
@@ -456,6 +466,10 @@ def main():
     repair.add_argument("--expected-attempt", type=int, help="继续修复所依据的 Android 执行轮号，默认为 1")
     resume = commands.add_parser("resume-graph")
     resume.add_argument("--expected-attempt", type=int, required=True)
+    coordinator = commands.add_parser("resume-coordinator")
+    coordinator.add_argument("--run-id", action="append", required=True, help="当前聊天已展示的原工单号")
+    coordinator.add_argument("--expected-attempt", type=int, action="append", required=True,
+                             help="当前聊天已展示的协调者轮号 coordinator_attempt")
     offline = commands.add_parser("continue-offline")
     offline.add_argument("--run-id", action="append", required=True)
     offline.add_argument("--expected-attempt", type=int)
@@ -496,7 +510,7 @@ def main():
         else:
             # Activation must not change the selected mode between reading it and dispatching a job.
             dispatch = args.command in {"start", "answer", "confirm-preview", "preview-copy", "confirm-copy", "retry-copy",
-                                        "repair-android", "resume-graph", "continue-offline"}
+                                        "repair-android", "resume-graph", "resume-coordinator", "continue-offline"}
             with install_lock(root, shared=True) if dispatch and root.exists() else nullcontext():
                 result = bound_command(root, identity, args)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:

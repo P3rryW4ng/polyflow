@@ -6,9 +6,9 @@
 
 ## 安装与使用
 
-需要 macOS、Python 3.11+、Git、Codex 和已登录的 Codex CLI。从与[发行包](https://github.com/P3rryW4ng/polyflow/releases)相同的标签安装完整的 [Skill 目录](skills/polyflow)，在普通聊天发送 `$polyflow on`，按 Codex 提示批准安装。从 v0.2.0 或更早版本升级请先替换整份 Skill，再用同一条命令更新运行时。[安装 Skill 与首次开启](docs/guide.md#从普通-codex-聊天开启)
+需要 macOS、Python 3.11+、Git、Codex 和已登录的 Codex CLI。从与[发行包](https://github.com/P3rryW4ng/polyflow/releases)相同的标签安装完整的 [Skill 目录](skills/polyflow)，在普通聊天发送 `$polyflow on`，按 Codex 提示批准安装。升级请先替换匹配版本的完整 Skill，再在原聊天用同一条命令更新运行时。[安装 Skill 与首次开启](docs/guide.md#从普通-codex-聊天开启)
 
-**v0.2.2 本地候选**　普通聊天可以从已核对的 Android 离线检查点在原单继续，按依赖验收可独立运行的任务并验证一个可定位的跨模块入口。正式发布版仍为 v0.2.1。[候选的安装、续办和边界](docs/guide.md#在普通聊天继续-android-离线工单)
+**v0.2.3 发布候选**　以正式 v0.2.2 为基线，新增初次协调超时后同号恢复、同模块多文件草稿接续、开发前预检和项目原生 Gradle 单测。真实 Android 试验覆盖钱包配置映射和门禁的局部补丁，设备和整单集成仍待验证。[本地候选安装、升级与验证范围](docs/guide.md#验证-v023-候选的安装与升级)
 
 **文档自动模式**　在展馆示例根目录开启新聊天，发送 `$polyflow on`，核对项目后把一份或多份需求资料放在同一条消息里发出。Polyflow 在原聊天报告工单号、测试和终审结果。若有业务歧义，它会先提问。[自动模式与限制](docs/guide.md#文档自动模式)
 

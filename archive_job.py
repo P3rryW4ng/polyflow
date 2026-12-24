@@ -620,6 +620,8 @@ def archive(job, config, release, confirmed=False):
         except BlockingIOError:
             _reject("后台任务仍在运行。")
         request, report, allowed, identity = _delivery(job, config, folder, commit)
+        from coordinator_resume import history_files
+        allowed.update(history_files(job, _json(job/"status.json")))
         allowed.update(Path(name) for name in ("request.json","status.json","active.lock"))
         ledger = job / managed_worktrees.LEDGER
         resource_fields = {}

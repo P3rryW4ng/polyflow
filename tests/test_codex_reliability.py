@@ -22,6 +22,28 @@ READY = [
 START = {"id": 4, "result": {"turn": {"id": "turn", "status": "inProgress"}}}
 BUSY = {"codexErrorInfo": "serverOverloaded", "message": "private server details"}
 NOTICE = {"threadId": "thread", "turnId": "turn", "willRetry": True, "error": BUSY}
+DELIVERY = {"method": "item/completed", "params": {"threadId": "thread", "turnId": "turn",
+            "item": {"type": "agentMessage", "text": '{"ok":true}'}}}
+
+
+def delta(method="item/agentMessage/delta", **changes):
+    return {"method": method, "params": dict({"threadId": "thread", "turnId": "turn",
+            "itemId": "one", "delta": "private output"}, **changes)}
+
+
+class TimedEvents:
+    """Run the actual RPC loop against a virtual queue, including arrivals exactly at timeout."""
+    def __init__(self, setup, events):
+        self.now = 0
+        self.frames = [(setup, message) for message in READY]
+        self.frames.extend((setup + offset, message) for offset, message in events)
+
+    def get(self, timeout):
+        if not self.frames or self.frames[0][0] > self.now + timeout:
+            self.now += timeout
+            raise queue.Empty
+        self.now, event = self.frames.pop(0)
+        return event
 
 
 def completed(error=None, tid="turn"):
@@ -55,6 +77,90 @@ class CodexReliabilityTests(unittest.TestCase):
         self.process.terminate.assert_called_once()
         self.process.wait.assert_called_once()
         return error
+
+    def timed(self, *events, setup=0, override=None, effort=None):
+        self.clock = TimedEvents(setup, events)
+        with patch.object(codex, "time") as timer, patch.object(codex, "threading"), \
+                patch.object(codex.queue, "Queue", return_value=self.clock), patch.dict(os.environ):
+            timer.monotonic.side_effect = lambda: self.clock.now
+            timer.monotonic_ns.side_effect = lambda: round(self.clock.now * 1_000_000_000)
+            for key, value in (("POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS", override),
+                               ("POLYFLOW_CODEX_REASONING_EFFORT", effort)):
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = str(value)
+            return self.execute()
+
+    def timeout(self, when, label, *events, kind="timeout", **options):
+        with self.assertRaisesRegex(ModelCallError, label) as caught:
+            self.timed(*events, **options)
+        self.assertEqual(self.clock.now, when)
+        self.assertEqual(caught.exception.kind, kind)
+        self.assertNotIn("private", caught.exception.public_message)
+        self.process.wait.assert_called_once()
+        return caught.exception
+
+    def test_progress_across_the_old_150_second_limit_delivers_once(self):
+        events = [(0, START), (120, delta("item/reasoning/summaryTextDelta")),
+                  (245, delta("item/reasoning/textDelta")), (350, delta()),
+                  (379, DELIVERY), (380, completed())]
+        self.timeout(150, "总时限", *events, override=150)
+        result, receipt = self.timed(*events)
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(receipt["turn_timing"], {
+            "idle_timeout_seconds": 150, "total_timeout_seconds": 900, "elapsed_ms": 380000,
+            "progress_events": 3, "last_progress_ms": 350000, "max_idle_ms": 125000})
+        self.assertNotIn("private output", repr(receipt))
+        self.assertIsNone(receipt["reasoning_effort_source"])
+
+    def test_setup_and_turn_start_have_separate_bounded_waits(self):
+        self.timeout(150, "app-server 等待超时", setup=150)
+        _, receipt = self.timed((140, START), (149, DELIVERY), (149.999, completed()), setup=149)
+        timing = receipt["turn_timing"]
+        self.assertEqual(timing["elapsed_ms"], 149999)
+        self.assertEqual(timing["max_idle_ms"], 149999)
+        self.assertEqual(timing["progress_events"], 0)
+        self.assertIsNone(timing["last_progress_ms"])
+        self.timeout(299, "空闲超时", (100, delta()), (140, START), (150, delta()), setup=149)
+        self.timeout(299, "空闲超时", (150, START), setup=149)
+
+    def test_only_matching_nonempty_output_refreshes_idle_timeout(self):
+        noise = [delta("heartbeat"), delta("thread/tokenUsage/updated"), delta("item/plan/delta"),
+                 delta(turnId="foreign"), delta(turnId=None), delta(threadId=None), delta(error=BUSY),
+                 dict(delta(), error=BUSY), delta(delta=False), delta(delta=3), delta(delta=None),
+                 delta(delta=""), delta(delta=" \n "), DELIVERY]
+        self.timeout(150, "空闲超时", (0, START), *((100 + i, event) for i, event in enumerate(noise)))
+        with self.assertRaisesRegex(ModelCallError, "其他线程"):
+            self.timed((0, START), (140, delta(threadId="other")))
+        self.timeout(299, "空闲超时", (0, START), (149, delta()), (298, DELIVERY), (299, completed()))
+        self.timeout(299, "空闲超时", (0, START), (149, delta()), (299, delta()))
+        self.timeout(299, "空闲超时", (0, START), (149, delta()))
+
+    def test_reconnect_does_not_extend_idle_timeout_or_lose_the_remaining_delay(self):
+        error = self.timeout(150, "空闲超时", (0, START), (140, disconnect(503, retryAfterSeconds=30)),
+                             kind="stream_disconnected")
+        self.assertEqual(error.retry_after_seconds, 20)
+
+    def test_total_limit_holds_even_with_continued_output(self):
+        active = [(0, START)] + [(i, delta()) for i in range(100, 900, 100)]
+        _, receipt = self.timed(*active, (899, DELIVERY), (899.999, completed()))
+        self.assertEqual(receipt["turn_timing"]["elapsed_ms"], 899999)
+        self.timeout(900, "总时限", *active, (899, DELIVERY), (900, completed()))
+        self.timeout(900, "总时限", *active, (900, delta()))
+        self.timeout(900, "总时限", *active, (950, completed()))
+
+    def test_explicit_fixed_limit_and_effort_sources(self):
+        self.timeout(2, "总时限", (0, START), (1, delta()), (2, delta()), override=2)
+        with patch.dict(READY[1]["result"], reasoningEffort="high"):
+            _, receipt = self.timed((0, START), (410, DELIVERY), (419, completed()), override=420)
+            self.assertEqual(receipt["turn_timing"]["total_timeout_seconds"], 420)
+            self.assertIsNone(receipt["turn_timing"]["idle_timeout_seconds"])
+            self.assertEqual(receipt["reasoning_effort"], "high")
+            self.assertEqual(receipt["reasoning_effort_source"], "thread/start.reasoningEffort")
+            _, receipt = self.timed((0, START), (1, DELIVERY), (1, completed()), effort="low")
+            self.assertEqual(receipt["reasoning_effort"], "low")
+            self.assertEqual(receipt["reasoning_effort_source"], "environment")
 
     def test_busy_error_stops_cli_before_the_outer_scheduler_can_retry(self):
         usage = {"method": "thread/tokenUsage/updated", "params": {"threadId": "thread",

@@ -6,9 +6,9 @@ Describe a feature in one Codex chat. Polyflow is a local Python scheduler that 
 
 ## Install and run
 
-Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete [Skill directory](skills/polyflow) from the tag matching the [release](https://github.com/P3rryW4ng/polyflow/releases). Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. When upgrading from v0.2.0 or earlier, replace the entire Skill first and use the same command to update the runtime. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
+Use macOS, Python 3.11+, Git, Codex, and a signed-in Codex CLI. Install the complete [Skill directory](skills/polyflow) from the tag matching the [release](https://github.com/P3rryW4ng/polyflow/releases). Send `$polyflow on` in an ordinary chat and approve installation when Codex asks. For an upgrade, replace the entire Skill with the matching version, then use the same command in the original chat to update the runtime. [Install and enable the Skill](docs/guide.en.md#enable-polyflow-in-an-ordinary-codex-chat)
 
-**Local v0.2.2 candidate** An ordinary chat can continue an Android job from a verified offline checkpoint, process independent work in dependency order and verify one resolvable cross-module entry point. v0.2.1 remains the published version. [Candidate setup, continuation and limits](docs/guide.en.md#continue-an-offline-android-job-in-an-ordinary-chat)
+**v0.2.3 release candidate** Based on the published v0.2.2, this candidate adds same-job recovery after an initial coordinator timeout, multi-file draft continuation in one Android module, pre-development checks and project-native Gradle unit tests. The Android trial covers a partial wallet configuration and gating patch. Device behavior and full-job integration remain open. [Candidate install, upgrade and verification scope](docs/guide.en.md#verify-a-v023-candidate-install-or-upgrade)
 
 **Automatic document mode** Open a new chat at the gallery project root and send `$polyflow on`. Check the detected project, then attach one or more documents in a single message. Polyflow reports the job ID, tests and review in that chat. It asks for clarification if a business decision is missing. [Automatic mode and limits](docs/guide.en.md#automatic-document-mode)
 

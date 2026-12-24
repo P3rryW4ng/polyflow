@@ -2,9 +2,19 @@
 
 [Quick start](../README.en.md) · [中文](guide.md)
 
+## Verify a v0.2.3 candidate install or upgrade
+
+The published baseline is v0.2.2. For a candidate trial, use the local ZIP and manifest in a separate install directory. For a clean install, install the complete `skills/polyflow/` directory from the candidate source. When upgrading from v0.2.2, replace the full Skill first, then send `$polyflow on` in the same ordinary Codex chat. Check the source, version and SHA-256 before approving the host prompt. After publication, use the Skill from the matching tag and the GitHub Latest release source.
+
+## Multi-file Android drafts and project-native tests
+
+The local v0.2.3 candidate can resume an existing draft containing multiple production files in one module. Ask Polyflow to continue the existing job in the enabled chat. `$polyflow status` shows affected files, the test route, the Gradle task and any blocker. The native route runs historical tests first, then runs the same acceptance tests on the original code, the candidate and a compiling negative control. Its independent review binds the tested patch and evidence IDs.
+
+Gradle uses the project's registered offline settings and locked dependencies. Ambiguous test variants or missing dependencies can block execution. The live trial covered wallet configuration mapping, gate events, independent templates for two scenarios, message fallback and the existing gate recovery assertion. Actual device rendering, external protocols and the rest of the job require separate evidence. See the [project-native test flow](architecture.md#本地候选的原生测试路线).
+
 ## Versions and scope
 
-Check [installation and upgrades](#enable-polyflow-in-an-ordinary-codex-chat) first. Automatic document dispatch, read-only previews, same-job confirmation and copy regression require the matching Skill and runtime from v0.2.0 onward. GitHub Latest is v0.2.1. Local v0.2.2 candidate features are identified separately below.
+Check [installation and upgrades](#enable-polyflow-in-an-ordinary-codex-chat) first. Automatic document dispatch, read-only previews, same-job confirmation and copy regression require the matching Skill and runtime from v0.2.0 onward. The maintenance baseline is v0.2.2. The coordinator timeout changes below are local candidate features.
 
 To test the source build, use the [Skill directory](../skills/polyflow/SKILL.md) and runtime from the same commit. Run `python3 build_release.py VERSION OUTPUT_DIRECTORY` at the repository root with a three-part numeric version and a new empty directory. In the environment of an isolated test chat, point `POLYFLOW_RELEASE_DIR` at that directory and `POLYFLOW_SKILL_HOME` at a separate installation directory. Check the package source and project path when enabling.
 
@@ -191,7 +201,7 @@ Polyflow v0.1.4 resumes an ordinary job in the same chat. For a request with a M
 
 ### Continue an offline Android job in an ordinary chat
 
-This entry point is in the local v0.2.2 candidate. For an upgrade, replace the entire `skills/polyflow/` directory with the candidate copy first. In the original chat, send `$polyflow on` and verify the source, SHA-256 and target version before approving. For an isolated trial use a separate `POLYFLOW_SKILL_HOME` and the local release directory. Existing jobs retain their state and running workers keep their original runtime. For a clean install, start with the matching Skill and use the same activation step.
+This entry point ships with v0.2.2. For an upgrade, first replace the entire `skills/polyflow/` directory with the matching copy. In the original chat, send `$polyflow on` and verify the source, SHA-256 and target version before approving. For an isolated trial use a separate `POLYFLOW_SKILL_HOME` and the local release directory. Existing jobs retain their state and running workers keep their original runtime. For a clean install, start with the matching Skill and use the same activation step.
 
 Explicitly ask to continue the original job and supply its ID in a normal chat for the registered project. The runtime validates the original request, clarifications, fixed Git baseline, prior candidate and executed test evidence. It advances from a registered development draft, an approved offline slice, or an approved batch. If initial large-project discovery stopped before a draft, use the maintenance checkpoint procedure below. A new request with no historical checkpoint follows ordinary dispatch.
 
@@ -283,7 +293,7 @@ Use `$polyflow status` for a snapshot of active roles and models, elapsed time, 
 
 ## When a role times out or the server is busy
 
-**Local candidate only. This feature has not shipped.** Once a job has been accepted, its Codex worker waits automatically. Use `$polyflow status` to see the cause, attempt count, next model and remaining seconds. Do not resubmit the requirement. The primary model gets one retry. If both attempts fail, a previously authorized backup can make one final attempt. Each new call starts on the primary.
+Once a job has been accepted, its Codex worker waits automatically. Use `$polyflow status` to see the cause, attempt count, next model and remaining seconds. Do not resubmit the requirement. The primary model gets one retry. If both attempts fail, a previously authorized backup can make one final attempt. Each new call starts on the primary.
 
 Set `STATE` to the state directory of a registered project. Run the first command to list models. Set `PRIMARY` and `BACKUP` to two different concrete Codex model IDs before running the other two commands.
 
@@ -299,7 +309,22 @@ Explicit retry intervals in seconds or milliseconds take precedence, with a mini
 
 A typed interruption can trigger an in-turn Codex reconnect. Repeated disconnects do not extend the original deadline. A final disconnect or reconnect timeout preserves any remaining explicit delay before applying the retry limits.
 
-The [offline example](../examples/model-recovery/README.md) exercises recovery within one worker. This does not recover a disconnected host chat, a terminated worker or a previously closed job.
+The [offline example](../examples/model-recovery/README.md) exercises recovery within one worker. After a worker stops, automatic recovery ends. The next section describes the conditions for explicit recovery.
+
+### Resume an initial requirements timeout
+
+This local candidate after v0.2.2 needs the matching Skill and runtime. In the original enabled chat, run `$polyflow status`. After automatic retries run out, use “retry the coordinator on this job” if offered. The Skill reads the attempt number. Replaying the same request returns that attempt's result. This covers a regular Git Android feature with classic-v1 that timed out before producing its first contract. Clarifications, discovery and reviews have separate continuation paths.
+
+For an installed CLI, read `coordinator_attempt` from status. Run the second command only with explicit confirmation and `can_resume_coordinator` set to true.
+
+```sh
+python3 -I manage.py --state "$STATE" status "$RUN_ID"
+python3 -I manage.py --state "$STATE" resume-coordinator "$RUN_ID" --expected-attempt "$ATTEMPT"
+```
+
+Each model turn ends after 150 seconds without valid output or 900 seconds overall. Setup has a separate 150-second limit. Heartbeats, whitespace and reconnect notices leave the idle timer unchanged. An explicit `POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS` keeps the legacy fixed limit. Resume never authorizes write-back.
+
+If a resumed automatic job has multiple implementation modules, Polyflow checks the selected sources, acceptance evidence and first step. A verified plan goes to the developer on the same job. The resulting `development_draft` has no tests, final approval or write-back yet. Ambiguous requirements pause for clarification. Changes to the pinned records or baseline stop the handoff.
 
 ## Try the TypeScript shipping example
 
@@ -391,7 +416,7 @@ python3 manage.py --state ../polyflow-state models
 - **Private instructions.** The four public templates are in `private-roles/`. To use internal instructions, pass `--private-root` with a separate directory outside the tool and project repositories containing `coordinator.md`, `developer.md`, `tester.md` and `reviewer.md`. Each role receives its own document and the shared standards.
 - **Project support.** Built-in adapters handle dependency-free Python projects using `unittest` and Node.js projects using `node:test`, with existing tests. Single-package TypeScript requires macOS, Node.js, npm, `sandbox-exec`, existing Vitest tests, and one identifiable `vitest run` script and configuration. Locked packages need integrity hashes from the official npm registry. Tests run without external network access. [TypeScript example and full conditions](#try-the-typescript-shipping-example) The Android adapter handles statically discoverable Kotlin, Java, and layout XML and runs Gradle unit tests. It needs a JDK, Android SDK, matching Gradle distribution, and offline dependencies. Version 0.1.4 also verifies composite-build discovery, registered locked dependencies, and same-job rework for one directly changed module. [Ordinary Android rework scope](#rework-an-ordinary-android-job-after-review) For a standard single-module Go project, add `--adapter "$PWD/adapters/go_standard.py"` at initialization.
 
-Codex role calls have a default deadline of 150 seconds. For longer deliveries, set `POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS` in the environment that starts Polyflow. It accepts integers from 1 to 900. The custom time budget starts after role isolation checks, when the model turn begins.
+Version 0.2.2 uses a fixed 150-second deadline for Codex roles. The local candidate uses [idle and total limits](#resume-an-initial-requirements-timeout). Set `POLYFLOW_CODEX_TURN_TIMEOUT_SECONDS` to an integer from 1 to 900 in the environment that starts Polyflow if you need a fixed deadline. The custom time budget starts after role isolation checks, when the model turn begins.
 
 ### Choose how the coordinator analyzes requirements
 

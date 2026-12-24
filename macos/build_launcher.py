@@ -17,13 +17,13 @@ PROJECT = MACOS.parent
 KIT_FILES = """
 AGENTS.md standards.md sample-policy.json
 lifecycle.py delivery.py decision_review.py role_strategies.py role_notes.py orchestration.py
-manage.py server.py common.py workflow.py coordinator_strategy.py review_context.py subtask_flow.py dual_subtasks.py dual_recovery.py graph_plan.py task_graph.py workspace.py rooms.py model_recovery.py providers.py
+manage.py server.py common.py workflow.py coordinator_resume.py coordinator_strategy.py review_context.py subtask_flow.py dual_subtasks.py dual_recovery.py graph_plan.py task_graph.py workspace.py rooms.py model_recovery.py providers.py
 provider_claude.py provider_codex.py provider_common.py apply_change.py writeback_target.py archive_job.py revision_archive.py managed_worktrees.py job_usage.py job_progress.py job_handoff.py chat_session.py
 project.py typescript_vitest.py typescript_trace.py policy.py semantics.py intake.py extensions.py go_symbols.go
 examples/task-graph/vitest_forward.cjs examples/task-graph/vitest_domain.cjs
 compatibility.py preflight_probe.py
 impact_preview.py impact_suite.py impact_execution.py impact_writeback.py copy_regression.py copy_repair.py copy_typecheck.py copy_business.py business_diagnosis.py typescript_history.py examples/task-graph/vitest_inventory.cjs examples/task-graph/vitest_routes.cjs
-android_bridge.py android_scope.py android_discovery_checkpoint.py android_draft_pin.py android_slice.py android_kotlin_runner.py
+android_bridge.py android_scope.py android_discovery_checkpoint.py android_draft_pin.py android_test_route.py android_native_draft.py android_slice.py android_kotlin_runner.py
 android_batch.py android_batch_pin.py android_batch_plan.py android_batch_regression.py
 android_entry.py android_entry_pin.py android_entry_types.py android_entry_runner.py android_entry_probe.py android_entry_discovery.py
 android_maintenance.py android_review_repair.py adapters/go_standard.py

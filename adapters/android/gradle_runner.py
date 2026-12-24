@@ -16,12 +16,13 @@ def _quoted(path):
     return json.dumps(str(path), ensure_ascii=False)
 
 
-def _profile(readable, writable, project_dirs=()):
+def _profile(readable, writable, project_dirs=(), generated=()):
     reads = " ".join("(subpath " + _quoted(p) + ")" for p in readable + writable)
     writes = " ".join("(subpath " + _quoted(p) + ")" for p in writable)
     # Gradle 9 checks W_OK on the project directory itself, including empty
     # parent projects. Keep their source files outside the writable subpaths.
     directory_access = " ".join("(literal " + _quoted(p) + ")" for p in project_dirs)
+    generated_access = " ".join("(literal " + _quoted(p) + ")" for p in generated)
     return f"""(version 1)
 (deny default)
 (import "system.sb")
@@ -35,6 +36,7 @@ def _profile(readable, writable, project_dirs=()):
     (literal "/private/etc/localtime") (literal "/private/etc/protocols"))
 (allow file-write* {writes} (literal "/dev/null") (subpath "/dev/fd"))
 {f"(allow file-write-data {directory_access})" if directory_access else ""}
+{f"(allow file-write-data {generated_access})" if generated_access else ""}
 (allow network-bind network-inbound (local ip "localhost:*"))
 (allow network-outbound (remote ip "localhost:*"))
 """
@@ -209,8 +211,16 @@ def execute_sandboxed(workspace, config, module, arguments, log, *, read_only=()
         git_binary = Path(config["android_gradle"]["git_bin"]) if project else None
         if git_binary:
             readable.append(git_binary)
+        generated = []
+        if project:
+            from gradle_project import _checked_file, within
+
+            for name, digest in project["generated_files"].items():
+                path = within(workspace, name)
+                _checked_file(path, digest, name)
+                generated.append(path)
         profile = scratch / "gradle.sb"
-        profile.write_text(_profile(readable, writable, sorted(dirs)))
+        profile.write_text(_profile(readable, writable, sorted(dirs), generated))
         env = {"JAVA_HOME": str(java), "ANDROID_HOME": str(sdk), "ANDROID_SDK_ROOT": str(sdk),
                "ANDROID_USER_HOME": str(scratch / "android-home"), "GRADLE_RO_DEP_CACHE": str(deps.parent),
                "GRADLE_USER_HOME": str(scratch / "gradle-home"), "HOME": str(scratch / "home"),
@@ -235,6 +245,8 @@ def execute_sandboxed(workspace, config, module, arguments, log, *, read_only=()
             sandbox_git(command[:3],workspace,git_binary,env,project)
             command.extend("-P"+key+"="+value for key,value in sorted(project["properties"].items()))
         command.extend(arguments)
+        if config.get("record_command"):
+            log.with_name("gradle-command.json").write_text(json.dumps(command, ensure_ascii=False)+"\n")
         with log.open("wb") as stream:
             proc = subprocess.Popen(command, env=env, cwd=workspace, stdout=stream, stderr=subprocess.STDOUT,
                                     start_new_session=True)

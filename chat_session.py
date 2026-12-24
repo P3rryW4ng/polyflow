@@ -87,7 +87,8 @@ def control(command, state, identity, status, *, allow_preview_confirmation=Fals
                 # The Skill's version identifies the installed runtime, not the current patch.
                 if "version" in snapshot:
                     result["job_version"] = snapshot["version"]
-                for field in ("workflow", "automatic", "copy_regression", "copy_repair", "copy_diagnosis", "model_recovery", "android_offline"):
+                for field in ("workflow", "automatic", "copy_regression", "copy_repair", "copy_diagnosis",
+                              "model_recovery", "android_offline", "coordinator_attempt", "can_resume_coordinator"):
                     if field in snapshot:
                         result[field] = snapshot[field]
                 if "progress" in snapshot:
@@ -226,6 +227,12 @@ def retry_bound_copy(state, identity, run_id, approval_id, expected_attempt, con
     if type(expected_attempt) is not int or expected_attempt < 1:
         raise ValueError("继续副本回归须提供已展示的失败轮号，必须是正整数。")
     return _consume_bound(state, identity, run_id, consume, approval_id, expected_attempt)
+
+
+def resume_bound_coordinator(state, identity, run_id, expected_attempt, consume):
+    if type(expected_attempt) is not int or expected_attempt < 1:
+        raise ValueError("重试协调者须提供已展示的轮号，必须是正整数。")
+    return _consume_bound(state, identity, run_id, consume, expected_attempt)
 
 
 def resume_bound_job(state, identity, consume, *, expected_attempt):

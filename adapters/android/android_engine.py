@@ -378,7 +378,7 @@ def test_delivery_schema(acceptance_ids):
     return schema
 
 
-def expected_methods(value, edited, originals, direct, acceptance_ids=None):
+def expected_methods(value, edited, originals, direct, acceptance_ids=None, *, require_new=True):
     declared = value.get("expected_tests")
     if not isinstance(declared, list) or not 1 <= len(declared) <= 100:
         raise WorkflowError("测试者须标明实际请求执行的测试类和方法。")
@@ -432,7 +432,7 @@ def expected_methods(value, edited, originals, direct, acceptance_ids=None):
             new[task].add(key)
     if covered != required:
         raise WorkflowError("独立测试缺少行为验收项：" + ", ".join(sorted(required - covered)))
-    if not all(new.values()):
+    if require_new and not all(new.values()):
         raise WorkflowError("每个直接变更模块均需新增一个可由该模块 JUnit XML 识别的测试方法。")
     return requested, new
 

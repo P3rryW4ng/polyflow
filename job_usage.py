@@ -18,7 +18,7 @@ def outcome(record):
     value = record.get("result", {}).get("status")
     if value is None or value in {"passed","subtasks_passed","dual_subtasks_passed","needs_changes","needs_clarification","paused_before_development","blocked",
                                   "adapter_needed","not_reproduced","regression_failed","merge_conflict","subtask_dependency",
-                                  "dependency_failed","resolution_failed","impact_preview","impact_unresolved","development_draft","slice_passed","batch_passed","entry_passed","needs_revalidation"}:
+                                  "dependency_failed","resolution_failed","impact_preview","impact_unresolved","development_draft","native_draft_passed","slice_passed","batch_passed","entry_passed","needs_revalidation"}:
         return value
     return "other"
 
@@ -29,7 +29,7 @@ def problem(record, operations=()):
         return {"kind": "worker_failed", "stage": "worker"}
     report = record.get("result", {})
     status = outcome(record)
-    if status is None or status in {"passed", "subtasks_passed", "dual_subtasks_passed", "paused_before_development", "impact_preview", "development_draft", "slice_passed", "batch_passed", "entry_passed"}:
+    if status is None or status in {"passed", "subtasks_passed", "dual_subtasks_passed", "paused_before_development", "impact_preview", "development_draft", "native_draft_passed","slice_passed", "batch_passed", "entry_passed"}:
         return None
     kind = report.get("failure_kind")
     if kind not in {"build_or_runner_unavailable", "failing_test", "declared_tests_not_observed",

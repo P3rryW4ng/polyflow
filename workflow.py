@@ -423,6 +423,10 @@ def load_clarification(out, checkpoint):
 def run_ordinary_job(job, request, running, *, meter=None):
     out = job/"artifacts"
     options = {}
+    if running.get("_coordinator_preflight"):
+        from coordinator_resume import verified_inputs
+        options = verified_inputs(job, request, running)
+        running.pop("_coordinator_preflight")
     if "_answer" in running:
         checkpoint = running["_clarification_checkpoint"]
         previous = load_clarification(out, checkpoint)
@@ -450,14 +454,14 @@ def run_ordinary_job(job, request, running, *, meter=None):
 
 
 def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None,
-            clarification_history=None,expected_base=None,workflow="feature",automatic=False):
+            clarification_history=None,expected_base=None,workflow="feature",automatic=False,retry_input=None):
     preview = workflow == "impact-preview"
     execution = None if preview else Execution(workflow)
     out=Path(out).resolve()
     if out.exists() and any(out.iterdir()):
         paused = {"sources.json","contract.json","public-symbols.json","project.json",
                   "standards.json","report.json","clarifications.json"}
-        if not clarification_history or any(p.name not in paused or p.is_symlink() or not p.is_file() for p in out.iterdir()):
+        if (not clarification_history and retry_input is None) or any(p.name not in paused or p.is_symlink() or not p.is_file() for p in out.iterdir()):
             raise WorkflowError("作业目录需为空，或仅包含等待澄清的材料。")
     out.mkdir(parents=True,exist_ok=True)
     report={"status":"blocked","workflow":workflow,"workflow_steps":[] if preview else execution.steps}; stage="inspect"; rooms=None
@@ -499,6 +503,10 @@ def run_job(config,title,files,out,*,checkpoint=None,source_docs=None,meter=None
             stage="coordinator"
             symbols=public_index(repo,base,plan)
             save(out/"public-symbols.json",symbols)
+            if retry_input is not None:
+                from coordinator_strategy import contract_input
+                if sha(canonical(contract_input(docs, standards, plan, symbols))) != retry_input:
+                    raise WorkflowError("恢复前原单协调者输入发生变化。")
             report["coordinator_run"]={}
             contract=prepare_contract(rooms,docs,standards,plan,symbols,
                                       strategy=configured_strategy(config),trace=report["coordinator_run"],
